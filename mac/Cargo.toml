@@ -1,0 +1,52 @@
+[package]
+name = "t-shirt"
+description = "The T-Shirt browser for macOS."
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "t-shirt"
+path = "src/main.rs"
+bench = false
+
+[lints]
+workspace = true
+
+[features]
+# Lets a script on the standard input click, type and take pictures. Used for testing.
+automation = ["servo/testbinding"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dirs = { workspace = true }
+dpi = { workspace = true }
+euclid = { workspace = true }
+image = { workspace = true }
+libc = { workspace = true }
+http = { workspace = true }
+linktree = { path = "../core" }
+log = { workspace = true, features = ["release_max_level_info"] }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = ["default", "objc2-uniform-type-identifiers"] }
+objc2-core-foundation = { workspace = true }
+objc2-core-graphics = { workspace = true }
+objc2-foundation = { workspace = true, features = ["default"] }
+raw-window-handle = { workspace = true }
+rustls = { workspace = true, features = ["aws-lc-rs"] }
+servo = { workspace = true, default-features = false, features = [
+    "brotli-compression-stream",
+    "bundled",
+    "clipboard",
+    "js_jit",
+    "subtlecrypto",
+    "webgl",
+] }
+serde_json = { workspace = true }
+servo-allocator = { workspace = true, features = ["use-jemalloc"] }
+objc2-uniform-type-identifiers = "0.3"
+url = { workspace = true }

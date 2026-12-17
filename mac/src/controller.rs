@@ -1,0 +1,481 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Receives everything that the views of a window report.
+
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+use linktree::{NodeId, NodeKind, Place, markdown};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSControl, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo,
+    NSFilePromiseProvider, NSFilePromiseProviderDelegate, NSPasteboardTypeString,
+    NSPasteboardWriting, NSSplitView, NSSplitViewDelegate, NSTableColumn, NSTableRowView,
+    NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewDropOperation,
+    NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView,
+    NSWindowDelegate,
+};
+use objc2_foundation::{NSError, NSNotification, NSObject, NSString, NSURL, ns_string};
+use objc2_uniform_type_identifiers::UTType;
+
+use crate::app::App;
+use crate::cell::{ROW_HEIGHT, RowBackground, RowCell, SPACED_ROW_HEIGHT};
+use crate::run_loop::defer;
+use crate::sidebar::{ROW_TYPE, RowDrag};
+use crate::ui;
+use crate::window::{BrowserWindow, MIN_SIDEBAR_WIDTH};
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and this does not implement `Drop`.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSWindowController"]
+    #[ivars = RefCell<Weak<BrowserWindow>>]
+    pub struct WindowController;
+
+    // SAFETY: There are no requirements.
+    unsafe impl NSObjectProtocol for WindowController {}
+
+    // SAFETY: The methods of this and the other protocols have the right signatures.
+    unsafe impl NSWindowDelegate for WindowController {
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _: &NSNotification) {
+            self.later(|app, window| {
+                window.sidebar.finish_editing(app, window, false);
+                app.window_closed(window);
+            });
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn did_exit_full_screen(&self, _: &NSNotification) {
+            self.later(|_, window| window.did_exit_fullscreen());
+        }
+
+        #[unsafe(method(windowDidEndLiveResize:))]
+        fn did_end_live_resize(&self, _: &NSNotification) {
+            self.later(|app, _| app.save_windows());
+        }
+
+        #[unsafe(method(windowDidMove:))]
+        fn did_move(&self, _: &NSNotification) {
+            self.later(|app, _| app.save_windows());
+        }
+    }
+
+    unsafe impl NSSplitViewDelegate for WindowController {
+        #[unsafe(method(splitView:constrainMinCoordinate:ofSubviewAt:))]
+        fn min_position(&self, _: &NSSplitView, _: f64, _: isize) -> f64 {
+            MIN_SIDEBAR_WIDTH
+        }
+
+        #[unsafe(method(splitView:constrainMaxCoordinate:ofSubviewAt:))]
+        fn max_position(&self, split: &NSSplitView, _: f64, _: isize) -> f64 {
+            (split.frame().size.width * 0.6).min(600.0)
+        }
+
+        #[unsafe(method(splitView:shouldAdjustSizeOfSubview:))]
+        fn should_adjust(&self, split: &NSSplitView, view: &NSView) -> bool {
+            // Only the page grows and shrinks with the window.
+            let panes = split.subviews();
+            panes.len() < 2 ||
+                panes
+                    .firstObject()
+                    .is_none_or(|first| !std::ptr::eq(&*first, view))
+        }
+
+        #[unsafe(method(splitViewDidResizeSubviews:))]
+        fn did_resize(&self, _: &NSNotification) {
+            if let Some(window) = self.window() {
+                window.sidebar_resized();
+            }
+        }
+    }
+
+    unsafe impl NSTableViewDataSource for WindowController {
+        #[unsafe(method(numberOfRowsInTableView:))]
+        fn number_of_rows(&self, _: &NSTableView) -> isize {
+            self.window()
+                .map_or(0, |window| window.rows.borrow().len() as isize)
+        }
+
+        #[unsafe(method_id(tableView:pasteboardWriterForRow:))]
+        fn pasteboard_writer(
+            &self,
+            _: &NSTableView,
+            row: isize,
+        ) -> Option<Retained<ProtocolObject<dyn NSPasteboardWriting>>> {
+            self.pasteboard_writer_(row)
+        }
+
+        #[unsafe(method(tableView:validateDrop:proposedRow:proposedDropOperation:))]
+        fn validate_drop(
+            &self,
+            _: &NSTableView,
+            info: &ProtocolObject<dyn NSDraggingInfo>,
+            row: isize,
+            operation: NSTableViewDropOperation,
+        ) -> NSDragOperation {
+            let found = App::get().zip(self.window());
+            let Some((app, window)) = found else {
+                return NSDragOperation::None;
+            };
+            let ids = dragged_rows(info);
+            if ids.is_empty() {
+                return NSDragOperation::Copy;
+            }
+            let library = app.library.borrow();
+            let tree = library.tree();
+            let place = self.drop_place(&window, tree, info, row, operation);
+            let is_allowed = ids.iter().all(|id| {
+                let is_project = tree
+                    .get(*id)
+                    .is_some_and(|node| node.kind == NodeKind::Project);
+                match place.parent {
+                    Some(parent) => !is_project && !tree.is_within(parent, *id),
+                    None => true,
+                }
+            });
+            match is_allowed {
+                true => NSDragOperation::Move,
+                false => NSDragOperation::None,
+            }
+        }
+
+        #[unsafe(method(tableView:acceptDrop:row:dropOperation:))]
+        fn accept_drop(
+            &self,
+            _: &NSTableView,
+            info: &ProtocolObject<dyn NSDraggingInfo>,
+            row: isize,
+            operation: NSTableViewDropOperation,
+        ) -> bool {
+            self.accept_drop_(info, row, operation)
+        }
+    }
+
+    unsafe impl NSTableViewDelegate for WindowController {
+        #[unsafe(method_id(tableView:viewForTableColumn:row:))]
+        fn view_for_row(
+            &self,
+            table: &NSTableView,
+            _: Option<&NSTableColumn>,
+            row: isize,
+        ) -> Option<Retained<NSView>> {
+            self.view_for_row_(table, row)
+        }
+
+        #[unsafe(method_id(tableView:rowViewForRow:))]
+        fn row_view(&self, _: &NSTableView, _: isize) -> Option<Retained<NSTableRowView>> {
+            Some(Retained::into_super(RowBackground::new(self.mtm())))
+        }
+
+        #[unsafe(method(tableView:heightOfRow:))]
+        fn height_of_row(&self, _: &NSTableView, row: isize) -> f64 {
+            let is_spaced = App::get().zip(self.window()).is_some_and(|(app, window)| {
+                usize::try_from(row).is_ok_and(|row| window.is_row_spaced(&app, row))
+            });
+            match is_spaced {
+                true => SPACED_ROW_HEIGHT,
+                false => ROW_HEIGHT,
+            }
+        }
+
+        #[unsafe(method(tableViewSelectionDidChange:))]
+        fn selection_did_change(&self, _: &NSNotification) {
+            let Some(window) = self.window() else {
+                return;
+            };
+            if window.sidebar.is_updating.get() {
+                return;
+            }
+            let selected = window.sidebar.selected_rows();
+            let ids: Vec<_> = {
+                let rows = window.rows.borrow();
+                selected
+                    .iter()
+                    .filter_map(|row| Some(rows.get(*row)?.id))
+                    .collect()
+            };
+            let is_mouse = objc2_app_kit::NSEvent::pressedMouseButtons() != 0;
+            self.later(move |app, window| match ids[..] {
+                [id] => {
+                    window.select(app, id);
+                    if is_mouse {
+                        window.focus_content();
+                    }
+                },
+                // Clicking next to the rows does not close the page.
+                [] => window.sidebar.show_selection(app, window),
+                _ => {},
+            });
+        }
+    }
+
+    unsafe impl NSControlTextEditingDelegate for WindowController {
+        #[unsafe(method(controlTextDidChange:))]
+        fn text_did_change(&self, notification: &NSNotification) {
+            let field = text_field(notification);
+            self.later(move |app, window| {
+                if field.is_some_and(|field| window.sidebar.is_editor(&field)) {
+                    window.sidebar.editor_changed(app, window);
+                }
+            });
+        }
+
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn text_did_end_editing(&self, notification: &NSNotification) {
+            let field = text_field(notification);
+            self.later(move |app, window| {
+                let Some(field) = field else {
+                    return;
+                };
+                if window.sidebar.is_editor(&field) {
+                    window.sidebar.editor_left(app, window);
+                } else if window.is_note_title(&field) {
+                    window.note_title_changed(app);
+                }
+            });
+        }
+
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn do_command(&self, control: &NSControl, _: &NSTextView, command: Sel) -> bool {
+            self.do_command_(control, command)
+        }
+    }
+
+    unsafe impl NSTextFieldDelegate for WindowController {}
+
+    unsafe impl NSTextDelegate for WindowController {
+        #[unsafe(method(textDidChange:))]
+        fn note_did_change(&self, _: &NSNotification) {
+            if let Some(window) = self.window() {
+                window.note_typed();
+            }
+        }
+    }
+
+    unsafe impl NSTextViewDelegate for WindowController {}
+
+    unsafe impl NSFilePromiseProviderDelegate for WindowController {
+        #[unsafe(method_id(filePromiseProvider:fileNameForType:))]
+        fn file_name(&self, provider: &NSFilePromiseProvider, _: &NSString) -> Retained<NSString> {
+            let name = provider
+                .downcast_ref::<RowDrag>()
+                .map_or("Tees", |drag| &drag.ivars().file_name);
+            let name: String = name
+                .chars()
+                .map(|character| match character {
+                    '/' | ':' => '-',
+                    _ => character,
+                })
+                .take(80)
+                .collect();
+            ui::string(&format!("{}.md", name.trim().trim_start_matches('.')))
+        }
+
+        #[unsafe(method(filePromiseProvider:writePromiseToURL:completionHandler:))]
+        fn write_file(
+            &self,
+            provider: &NSFilePromiseProvider,
+            url: &NSURL,
+            done: &block2::DynBlock<dyn Fn(*mut NSError)>,
+        ) {
+            let markdown = provider
+                .downcast_ref::<RowDrag>()
+                .and_then(|drag| drag.ivars().markdown.as_deref())
+                .unwrap_or_default();
+            let path = url.path().map(|path| path.to_string()).unwrap_or_default();
+            let error = std::fs::write(path, markdown).err().map(|error| {
+                log::error!("Could not export: {error}");
+                NSError::new(error.raw_os_error().unwrap_or(1) as isize, ns_string!("NSPOSIXErrorDomain"))
+            });
+            let error = error.map_or(std::ptr::null_mut(), Retained::autorelease_ptr);
+            done.call((error,));
+        }
+    }
+
+    impl WindowController {
+        #[unsafe(method(doubleClicked:))]
+        fn double_clicked(&self, table: &NSTableView) {
+            let row = usize::try_from(table.clickedRow()).ok();
+            self.later(move |app, window| {
+                let id = row.and_then(|row| Some(window.rows.borrow().get(row)?.id));
+                if let Some(id) = id {
+                    window.double_click(app, id);
+                }
+            });
+        }
+    }
+);
+
+impl WindowController {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(RefCell::default());
+        // SAFETY: This is the right signature for `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub fn attach(&self, window: &Rc<BrowserWindow>) {
+        *self.ivars().borrow_mut() = Rc::downgrade(window);
+    }
+
+    fn window(&self) -> Option<Rc<BrowserWindow>> {
+        self.ivars().borrow().upgrade()
+    }
+
+    fn later(&self, action: impl FnOnce(&App, &Rc<BrowserWindow>) + 'static) {
+        let window = self.ivars().borrow().clone();
+        defer(move |app| {
+            if let Some(window) = window.upgrade() {
+                action(app, &window);
+            }
+        });
+    }
+
+    fn drop_place(
+        &self,
+        window: &BrowserWindow,
+        tree: &linktree::LinkTree,
+        info: &ProtocolObject<dyn NSDraggingInfo>,
+        row: isize,
+        operation: NSTableViewDropOperation,
+    ) -> Place {
+        let point = window
+            .sidebar
+            .table
+            .convertPoint_fromView(info.draggingLocation(), None);
+        let rows = window.rows.borrow();
+        let row = usize::try_from(row).unwrap_or(rows.len());
+        window
+            .sidebar
+            .drop_place(tree, &rows, row, operation, point.x)
+    }
+}
+
+fn text_field(notification: &NSNotification) -> Option<Retained<NSTextField>> {
+    let object: Retained<AnyObject> = notification.object()?;
+    object.downcast().ok()
+}
+
+/// The rows that are being dragged, if they come from this app.
+fn dragged_rows(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<NodeId> {
+    let kind = ui::string(ROW_TYPE);
+    info.draggingPasteboard()
+        .pasteboardItems()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.stringForType(&kind)?.to_string().parse().ok())
+        .map(NodeId)
+        .collect()
+}
+
+/// The parts of the methods above that return early, which the macro does not allow.
+impl WindowController {
+    fn pasteboard_writer_(
+        &self,
+        row: isize,
+    ) -> Option<Retained<ProtocolObject<dyn NSPasteboardWriting>>> {
+        let (app, window) = (App::get()?, self.window()?);
+        if window.sidebar.is_editing() {
+            return None;
+        }
+        let content = window
+            .sidebar
+            .drag(&app, &window, usize::try_from(row).ok()?)?;
+        let drag = RowDrag::new(content);
+        let kind = UTType::typeWithFilenameExtension(ns_string!("md"))
+            .map_or_else(|| ui::string("public.plain-text"), |kind| kind.identifier());
+        drag.setFileType(&kind);
+        drag.setDelegate(Some(ProtocolObject::from_ref(self)));
+        Some(ProtocolObject::from_retained(drag))
+    }
+
+    fn accept_drop_(
+        &self,
+        info: &ProtocolObject<dyn NSDraggingInfo>,
+        row: isize,
+        operation: NSTableViewDropOperation,
+    ) -> bool {
+        let found = App::get().zip(self.window());
+        let Some((app, window)) = found else {
+            return false;
+        };
+        let place = self.drop_place(&window, app.library.borrow().tree(), info, row, operation);
+        let ids = dragged_rows(info);
+        if !ids.is_empty() {
+            self.later(move |app, window| window.move_rows(app, &ids, place));
+            return true;
+        }
+        // Text and links from elsewhere become rows as well.
+        let text = info
+            .draggingPasteboard()
+            // SAFETY: The constant is always there.
+            .stringForType(unsafe { NSPasteboardTypeString })
+            .map(|text| text.to_string())
+            .unwrap_or_default();
+        let entries = markdown::parse(&text);
+        if entries.is_empty() {
+            return false;
+        }
+        self.later(move |app, window| {
+            let has_project = entries
+                .iter()
+                .any(|entry| entry.node.kind == NodeKind::Project);
+            let place = match has_project {
+                true => Place {
+                    parent: None,
+                    index: 0,
+                },
+                false => place,
+            };
+            let added = app.edit(|library| library.add_all(entries, place));
+            if let Some(id) = added.ok().and_then(|ids| ids.first().copied()) {
+                window.select(app, id);
+            }
+        });
+        true
+    }
+
+    fn view_for_row_(&self, table: &NSTableView, row: isize) -> Option<Retained<NSView>> {
+        let (app, window) = (App::get()?, self.window()?);
+        let row = *window.rows.borrow().get(usize::try_from(row).ok()?)?;
+        // SAFETY: The owner is not used, as there is no file to load the view from.
+        let reused = unsafe { table.makeViewWithIdentifier_owner(ns_string!("row"), None) }
+            .and_then(|view| view.downcast::<RowCell>().ok());
+        let cell = reused.unwrap_or_else(|| RowCell::new(self.mtm()));
+        window.sidebar.configure(&app, &window, &cell, &row);
+        Some(Retained::into_super(cell))
+    }
+
+    fn do_command_(&self, control: &NSControl, command: Sel) -> bool {
+        let is_confirmed = command == sel!(insertNewline:);
+        let is_cancelled = command == sel!(cancelOperation:);
+        let field = control
+            .downcast_ref::<NSTextField>()
+            .map(objc2::Message::retain);
+        let (Some(field), Some(window)) = (field, self.window()) else {
+            return false;
+        };
+        if !is_confirmed && !is_cancelled {
+            return false;
+        }
+        if window.sidebar.is_editor(&field) {
+            self.later(move |app, window| {
+                window.sidebar.finish_editing(app, window, is_confirmed);
+            });
+            return true;
+        }
+        if window.is_note_title(&field) && is_confirmed {
+            self.later(|app, window| {
+                window.note_title_changed(app);
+                window.focus_note_text();
+            });
+            return true;
+        }
+        false
+    }
+}

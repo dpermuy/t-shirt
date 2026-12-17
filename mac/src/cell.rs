@@ -1,0 +1,449 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! The views that make up a row of the sidebar.
+
+use std::cell::{Cell, RefCell};
+
+use linktree::{Node, NodeId, NodeKind};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
+};
+use objc2_app_kit::{
+    NSBezierPath, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightMedium,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSImageScaling, NSLineBreakMode,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSTableRowView, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+    NSUserInterfaceItemIdentification, NSView,
+};
+use objc2_foundation::{
+    NSAttributedString, NSDictionary, NSMutableAttributedString, NSObjectProtocol, NSRect, NSSize,
+    NSString, ns_string,
+};
+
+use crate::run_loop::defer;
+use crate::ui::{self, rect};
+
+pub const ROW_HEIGHT: f64 = 28.0;
+/// Projects, and whatever follows them without being part of them, keep some distance.
+pub const SPACED_ROW_HEIGHT: f64 = 36.0;
+const INDENT: f64 = 16.0;
+
+define_class!(
+    /// Draws the highlight of a selected row.
+    // SAFETY: The overridden methods have no special requirements, and this does not implement
+    // `Drop`.
+    #[unsafe(super = NSTableRowView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSRowBackground"]
+    pub struct RowBackground;
+
+    impl RowBackground {
+        /// Keeps the text from turning white.
+        #[unsafe(method(isEmphasized))]
+        fn is_emphasized(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(drawSelectionInRect:))]
+        fn draw_selection(&self, _: NSRect) {
+            let size = self.bounds().size;
+            // Projects have some space above them that is not part of the row.
+            let top = (size.height - ROW_HEIGHT).max(0.0);
+            let shape = rect(8.0, top + 1.0, size.width - 16.0, ROW_HEIGHT - 2.0);
+            NSColor::labelColor().colorWithAlphaComponent(0.11).setFill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, 6.0, 6.0).fill();
+        }
+    }
+);
+
+impl RowBackground {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: This is the right signature for `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Everything that a row shows.
+pub struct RowContent<'a> {
+    pub node: &'a Node,
+    pub indent: usize,
+    pub has_children: bool,
+    pub is_expanded: bool,
+    pub is_awake: bool,
+    pub is_loading: bool,
+    pub icon: Option<Retained<NSImage>>,
+}
+
+pub struct Parts {
+    node: Cell<Option<NodeId>>,
+    indent: Cell<f64>,
+    has_arrow: Cell<bool>,
+    is_project: Cell<bool>,
+    is_hovered: Cell<bool>,
+    arrow: Retained<NSButton>,
+    icon: Retained<NSButton>,
+    spinner: Retained<NSProgressIndicator>,
+    label: Retained<NSTextField>,
+    lock: Retained<NSButton>,
+    add: Retained<NSButton>,
+    more: Retained<NSButton>,
+    close: Retained<NSButton>,
+    /// A text field that covers the label while the user changes it.
+    editor: RefCell<Option<Retained<NSTextField>>>,
+}
+
+define_class!(
+    // SAFETY: The overridden methods have no special requirements, and this does not implement
+    // `Drop`.
+    #[unsafe(super = NSView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSRowCell"]
+    #[ivars = Parts]
+    pub struct RowCell;
+
+    // SAFETY: There are no requirements.
+    unsafe impl NSObjectProtocol for RowCell {}
+
+    impl RowCell {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            // SAFETY: This passes on the same argument.
+            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            self.place_parts();
+        }
+
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            // SAFETY: There are no arguments.
+            let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
+            for area in self.trackingAreas() {
+                self.removeTrackingArea(&area);
+            }
+            let options = NSTrackingAreaOptions::MouseEnteredAndExited |
+                NSTrackingAreaOptions::ActiveInActiveApp |
+                NSTrackingAreaOptions::InVisibleRect;
+            // SAFETY: The view is the owner, and understands these events.
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    NSRect::ZERO,
+                    options,
+                    Some(self),
+                    None,
+                )
+            };
+            self.addTrackingArea(&area);
+            // Scrolling moves rows away without the mouse noticing.
+            let is_hovered = self.window().is_some_and(|window| {
+                let point = window.mouseLocationOutsideOfEventStream();
+                let point = self.convertPoint_fromView(point, None);
+                self.mouse_inRect(point, self.visibleRect())
+            });
+            self.set_hovered(is_hovered);
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _: &NSEvent) {
+            self.set_hovered(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _: &NSEvent) {
+            self.set_hovered(false);
+        }
+    }
+);
+
+#[derive(Clone, Copy)]
+enum CellAction {
+    Toggle,
+    Icon,
+    Lock,
+    Add,
+    More,
+    Close,
+}
+
+fn cell_button(
+    name: &str,
+    help: &str,
+    action: CellAction,
+    mtm: MainThreadMarker,
+) -> Retained<NSButton> {
+    ui::icon_button(name, help, mtm, move |sender: &AnyObject| {
+        let cell = sender
+            .downcast_ref::<NSView>()
+            // SAFETY: The superview is only used here, while it exists.
+            .and_then(|view| unsafe { view.superview() })
+            .and_then(|view| view.downcast::<RowCell>().ok());
+        if let Some(cell) = cell {
+            cell.act(action);
+        }
+    })
+}
+
+impl RowCell {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let icon = cell_button("globe", "Set Icon", CellAction::Icon, mtm);
+        icon.setImageScaling(NSImageScaling::ScaleProportionallyDown);
+        let spinner = NSProgressIndicator::new(mtm);
+        spinner.setStyle(NSProgressIndicatorStyle::Spinning);
+        spinner.setControlSize(objc2_app_kit::NSControlSize::Small);
+        spinner.setDisplayedWhenStopped(false);
+        let this = Self::alloc(mtm).set_ivars(Parts {
+            node: Cell::default(),
+            indent: Cell::default(),
+            has_arrow: Cell::default(),
+            is_project: Cell::default(),
+            is_hovered: Cell::default(),
+            arrow: cell_button("chevron.right", "Expand", CellAction::Toggle, mtm),
+            icon,
+            spinner,
+            label: ui::label("", 13.0, mtm),
+            lock: cell_button("lock.fill", "Locked", CellAction::Lock, mtm),
+            add: cell_button("plus", "New Subtee", CellAction::Add, mtm),
+            more: cell_button("ellipsis", "More", CellAction::More, mtm),
+            close: cell_button("xmark", "Delete", CellAction::Close, mtm),
+            editor: RefCell::default(),
+        });
+        // SAFETY: This is the right signature for `init`.
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        this.setIdentifier(Some(ns_string!("row")));
+        let parts = this.ivars();
+        this.addSubview(&parts.arrow);
+        this.addSubview(&parts.icon);
+        this.addSubview(&parts.spinner);
+        this.addSubview(&parts.label);
+        for button in [&parts.lock, &parts.add, &parts.more, &parts.close] {
+            this.addSubview(button);
+        }
+        this
+    }
+
+    pub fn node(&self) -> Option<NodeId> {
+        self.ivars().node.get()
+    }
+
+    pub fn configure(&self, content: &RowContent, editor: Option<Retained<NSTextField>>) {
+        let parts = self.ivars();
+        let node = content.node;
+        let is_project = node.kind == NodeKind::Project;
+        parts.node.set(Some(node.id));
+        parts.indent.set(8.0 + content.indent as f64 * INDENT);
+        parts.has_arrow.set(content.has_children);
+        parts.is_project.set(is_project);
+
+        let (symbol, help) = match (content.has_children, content.is_expanded) {
+            (true, true) => ("chevron.down", "Collapse"),
+            (true, false) => ("chevron.right", "Expand"),
+            (false, _) => ("circle.fill", ""),
+        };
+        let size = match content.has_children {
+            true => 9.0,
+            false => 3.0,
+        };
+        parts.arrow.setImage(ui::symbol(symbol, size).as_deref());
+        parts.arrow.setToolTip(Some(&ui::string(help)));
+        parts.arrow.setEnabled(content.has_children);
+        parts.arrow.setHidden(is_project && !content.has_children);
+
+        let title = match node.emoji.as_str() {
+            "" => NSAttributedString::new(),
+            emoji => styled(
+                emoji,
+                &NSFont::systemFontOfSize(14.0),
+                &NSColor::labelColor(),
+            ),
+        };
+        let default_symbol = match node.kind {
+            NodeKind::Folder => "folder",
+            NodeKind::Note => "doc.text",
+            _ => "globe",
+        };
+        let image = match (&content.icon, node.emoji.is_empty()) {
+            (_, false) => None,
+            (Some(icon), true) if node.kind == NodeKind::Page => Some(icon.clone()),
+            _ => ui::symbol(default_symbol, 12.0),
+        };
+        parts.icon.setImage(image.as_deref());
+        parts.icon.setAttributedTitle(&title);
+        match content.is_loading {
+            // SAFETY: The sender is not used.
+            true => unsafe { parts.spinner.startAnimation(None) },
+            false => unsafe { parts.spinner.stopAnimation(None) },
+        }
+        parts
+            .icon
+            .setHidden(content.is_loading || (is_project && node.emoji.is_empty()));
+
+        parts
+            .label
+            .setAttributedStringValue(&row_text(node, content.is_awake));
+        parts.label.setToolTip(Some(&ui::string(node.label())));
+
+        let has_drifted = node
+            .locked
+            .as_ref()
+            .is_some_and(|locked| node.kind == NodeKind::Page && *locked != node.url);
+        parts.lock.setHidden(!node.is_locked());
+        match has_drifted {
+            true => ui::set_symbol(&parts.lock, "arrow.uturn.backward", "Return to Locked Page"),
+            false => ui::set_symbol(&parts.lock, "lock.fill", "Locked"),
+        }
+
+        let is_same = match (&*parts.editor.borrow(), &editor) {
+            (Some(old), Some(new)) => std::ptr::eq(&**old, &**new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !is_same {
+            let old = parts.editor.replace(editor.clone());
+            if let Some(old) = old {
+                old.removeFromSuperview();
+            }
+            if let Some(editor) = editor {
+                self.addSubview(&editor);
+            }
+        }
+        self.place_parts();
+    }
+
+    fn place_parts(&self) {
+        let parts = self.ivars();
+        let size = self.frame().size;
+        let top = size.height - ROW_HEIGHT;
+        let middle = |height: f64| top + (ROW_HEIGHT - height) / 2.0;
+        let mut left = parts.indent.get() + 6.0;
+        parts.arrow.setFrame(rect(left, middle(18.0), 16.0, 18.0));
+        left += 20.0;
+        if !parts.icon.isHidden() || !parts.is_project.get() {
+            parts.icon.setFrame(rect(left, middle(20.0), 20.0, 20.0));
+            parts
+                .spinner
+                .setFrame(rect(left + 2.0, middle(16.0), 16.0, 16.0));
+            left += 26.0;
+        }
+
+        let is_editing = parts.editor.borrow().is_some();
+        let shows_buttons = parts.is_hovered.get() && !is_editing;
+        let mut right = size.width - 14.0;
+        for button in [&parts.close, &parts.more, &parts.add] {
+            button.setHidden(!shows_buttons);
+            if shows_buttons {
+                right -= 20.0;
+                button.setFrame(rect(right, middle(20.0), 20.0, 20.0));
+            }
+        }
+        if !parts.lock.isHidden() {
+            right -= 20.0;
+            parts.lock.setFrame(rect(right, middle(20.0), 20.0, 20.0));
+        }
+        let height = match parts.is_project.get() {
+            true => 15.0,
+            false => 17.0,
+        };
+        parts
+            .label
+            .setFrame(rect(left, middle(height), right - left - 4.0, height));
+        parts.label.setHidden(is_editing);
+        if let Some(editor) = &*parts.editor.borrow() {
+            editor.setFrame(rect(
+                left - 3.0,
+                middle(22.0),
+                size.width - left - 10.0,
+                22.0,
+            ));
+        }
+    }
+
+    fn set_hovered(&self, is_hovered: bool) {
+        if self.ivars().is_hovered.replace(is_hovered) != is_hovered {
+            self.place_parts();
+        }
+    }
+
+    fn act(&self, action: CellAction) {
+        let (Some(id), Some(ns_window)) = (self.node(), self.window()) else {
+            return;
+        };
+        let cell = self.retain();
+        defer(move |app| {
+            let Some(window) = app.window_for(&ns_window) else {
+                return;
+            };
+            match action {
+                CellAction::Toggle => window.toggle_expanded(app, id),
+                CellAction::Icon => window.sidebar.toggle_icon(app, &window, id),
+                CellAction::Lock => window.sidebar.return_to_locked_page(app, &window, id),
+                CellAction::Add => {
+                    window.add_row(
+                        app,
+                        NodeKind::Page,
+                        linktree::Place {
+                            parent: Some(id),
+                            index: 0,
+                        },
+                    );
+                },
+                CellAction::More => {
+                    let menu = window.sidebar.row_menu(app, &window, vec![id]);
+                    let button = &cell.ivars().more;
+                    let below = objc2_foundation::NSPoint::new(0.0, button.frame().size.height);
+                    menu.popUpMenuPositioningItem_atLocation_inView(None, below, Some(button));
+                },
+                CellAction::Close => window.delete(app, vec![id], false),
+            }
+        });
+    }
+}
+
+fn styled(text: &str, font: &NSFont, color: &NSColor) -> Retained<NSAttributedString> {
+    // SAFETY: The constants are always there, and the values have the types that they ask for.
+    unsafe {
+        // The text brings its own rules for what happens when there is not enough space.
+        let paragraph = NSMutableParagraphStyle::new();
+        paragraph.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let attributes = NSDictionary::<NSString, AnyObject>::from_slices::<NSString>(
+            &[
+                NSFontAttributeName,
+                NSForegroundColorAttributeName,
+                NSParagraphStyleAttributeName,
+            ],
+            &[font as &AnyObject, color as &AnyObject, &paragraph],
+        );
+        NSAttributedString::new_with_attributes(&ui::string(text), &attributes)
+    }
+}
+
+fn row_text(node: &Node, is_awake: bool) -> Retained<NSAttributedString> {
+    // SAFETY: The constants are always there.
+    let (medium, semibold) = unsafe { (NSFontWeightMedium, NSFontWeightSemibold) };
+    if node.kind == NodeKind::Project {
+        let font = NSFont::systemFontOfSize_weight(11.0, semibold);
+        let text = node.label().to_uppercase();
+        return styled(&text, &font, &NSColor::secondaryLabelColor());
+    }
+    let font = NSFont::systemFontOfSize_weight(13.0, medium);
+    let color = match is_awake || node.kind != NodeKind::Page {
+        true => NSColor::labelColor().colorWithAlphaComponent(0.85),
+        false => NSColor::labelColor().colorWithAlphaComponent(0.6),
+    };
+    let result = NSMutableAttributedString::new();
+    result.appendAttributedString(&styled(node.label(), &font, &color));
+    if !node.detail().is_empty() {
+        let detail = format!("  {}", node.detail());
+        let font = NSFont::systemFontOfSize(13.0);
+        result.appendAttributedString(&styled(&detail, &font, &NSColor::tertiaryLabelColor()));
+    }
+    Retained::into_super(result)
+}

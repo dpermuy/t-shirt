@@ -1,0 +1,649 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Drives the app for tests, with commands from the standard input. Positions count from the top
+//! left of the front window. This is only built with the `automation` feature.
+
+use std::cell::Cell;
+use std::io::BufRead;
+
+use linktree::Shortcut;
+use objc2::rc::Retained;
+use objc2::{AnyThread, MainThreadOnly};
+use objc2_app_kit::{
+    NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSEvent,
+    NSEventModifierFlags, NSEventType, NSMenu, NSTableViewDropOperation, NSWindow,
+};
+use objc2_core_foundation::CGRect;
+use objc2_core_graphics::{CGEvent, CGEventFlags, CGWindowImageOption, CGWindowListOption};
+use objc2_foundation::{NSDictionary, NSIndexSet, NSPoint, NSProcessInfo, NSSize};
+
+use crate::app::App;
+use crate::page_view::PageView;
+use crate::run_loop::defer_from_any_thread;
+use crate::ui;
+
+thread_local! {
+    /// The position of the item to choose from the next menu.
+    static CHOICE: Cell<Option<isize>> = const { Cell::new(None) };
+}
+
+/// Choose an item as asked before, instead of showing a menu that would get in the way of whoever
+/// uses the Mac.
+pub fn choose_from(menu: &NSMenu) {
+    let Some(index) = CHOICE.take() else {
+        println!("menu without a choice");
+        return;
+    };
+    for item in menu.itemArray() {
+        println!("item {}", item.title());
+    }
+    // `performActionForItemAtIndex` does nothing the first time that a background app uses it.
+    let item = menu.itemAtIndex(index).filter(|item| item.isEnabled());
+    if let Some(item) = item &&
+        let Some(action) = item.action()
+    {
+        // SAFETY: These are the target and action that the app gave to the item.
+        unsafe {
+            let target = item.target();
+            let app = NSApplication::sharedApplication(item.mtm());
+            app.sendAction_to_from(action, target.as_deref(), Some(&item));
+        }
+    }
+}
+
+pub fn start() {
+    std::thread::spawn(|| {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            defer_from_any_thread(move |app| {
+                run(app, &line);
+            });
+        }
+    });
+}
+
+fn run(app: &App, line: &str) {
+    let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let numbers: Vec<f64> = rest
+        .split_whitespace()
+        .filter_map(|number| number.parse().ok())
+        .collect();
+    let ns_app = NSApplication::sharedApplication(app.mtm);
+    if command == "reopen" {
+        // What clicking the icon in the Dock does when no window is open.
+        use objc2_app_kit::NSApplicationDelegate;
+        if let Some(delegate) = ns_app.delegate() {
+            delegate.applicationShouldHandleReopen_hasVisibleWindows(&ns_app, false);
+        }
+        return;
+    }
+    let key_window = || {
+        ns_app
+            .keyWindow()
+            .or_else(|| Some(app.front_window()?.ns.clone()))
+    };
+    let Some(ns_window) = key_window() else {
+        println!("no window");
+        return;
+    };
+    let flags = match rest {
+        _ if rest.ends_with("cmd") => NSEventModifierFlags::Command,
+        _ if rest.ends_with("shift") => NSEventModifierFlags::Shift,
+        _ => NSEventModifierFlags::empty(),
+    };
+    match (command, &numbers[..]) {
+        ("click", [x, y, ..]) => {
+            mouse(
+                &ns_app,
+                &ns_window,
+                NSEventType::MouseMoved,
+                *x,
+                *y,
+                flags,
+                0,
+            );
+            mouse(
+                &ns_app,
+                &ns_window,
+                NSEventType::LeftMouseDown,
+                *x,
+                *y,
+                flags,
+                1,
+            );
+            mouse(
+                &ns_app,
+                &ns_window,
+                NSEventType::LeftMouseUp,
+                *x,
+                *y,
+                flags,
+                1,
+            );
+        },
+        ("doubleclick", [x, y]) => {
+            for count in [1, 2] {
+                mouse(
+                    &ns_app,
+                    &ns_window,
+                    NSEventType::LeftMouseDown,
+                    *x,
+                    *y,
+                    flags,
+                    count,
+                );
+                mouse(
+                    &ns_app,
+                    &ns_window,
+                    NSEventType::LeftMouseUp,
+                    *x,
+                    *y,
+                    flags,
+                    count,
+                );
+            }
+        },
+        ("middleclick", [x, y]) => {
+            mouse(
+                &ns_app,
+                &ns_window,
+                NSEventType::OtherMouseDown,
+                *x,
+                *y,
+                flags,
+                1,
+            );
+            mouse(
+                &ns_app,
+                &ns_window,
+                NSEventType::OtherMouseUp,
+                *x,
+                *y,
+                flags,
+                1,
+            );
+        },
+        ("move", [x, y]) => {
+            mouse(
+                &ns_app,
+                &ns_window,
+                NSEventType::MouseMoved,
+                *x,
+                *y,
+                flags,
+                0,
+            );
+        },
+        ("key", _) => match rest {
+            "return" => key(
+                &ns_app,
+                &ns_window,
+                "\r",
+                0x24,
+                NSEventModifierFlags::empty(),
+            ),
+            "escape" => key(
+                &ns_app,
+                &ns_window,
+                "\u{1b}",
+                0x35,
+                NSEventModifierFlags::empty(),
+            ),
+            "tab" => key(
+                &ns_app,
+                &ns_window,
+                "\t",
+                0x30,
+                NSEventModifierFlags::empty(),
+            ),
+            _ => match rest.parse::<Shortcut>() {
+                Ok(shortcut) => press(&ns_app, &ns_window, &shortcut),
+                Err(()) => println!("unknown key"),
+            },
+        },
+        ("type", _) => {
+            for character in rest.chars() {
+                let code = key_code(&character.to_lowercase().to_string());
+                let text = character.to_string();
+                key(
+                    &ns_app,
+                    &ns_window,
+                    &text,
+                    code,
+                    NSEventModifierFlags::empty(),
+                );
+            }
+        },
+        ("mark", _) => {
+            // What an input method does while a word is not finished.
+            use objc2_app_kit::NSTextInputClient;
+            if let Some(window) = app.front_window() {
+                let text = ui::string(rest);
+                let range = objc2_foundation::NSRange::new(rest.encode_utf16().count(), 0);
+                let none = objc2_foundation::NSRange::new(objc2_foundation::NSNotFound as usize, 0);
+                // SAFETY: The text is a string.
+                unsafe {
+                    window
+                        .page_view
+                        .setMarkedText_selectedRange_replacementRange(&text, range, none);
+                }
+            }
+        },
+        ("commit", _) => {
+            use objc2_app_kit::NSTextInputClient;
+            if let Some(window) = app.front_window() {
+                let none = objc2_foundation::NSRange::new(objc2_foundation::NSNotFound as usize, 0);
+                // SAFETY: The text is a string.
+                unsafe {
+                    window
+                        .page_view
+                        .insertText_replacementRange(&ui::string(rest), none);
+                }
+            }
+        },
+        ("resize", [width, height]) => {
+            let mut frame = ns_window.frame();
+            frame.size = NSSize::new(*width, *height);
+            ns_window.setFrame_display(frame, true);
+        },
+        ("open", _) => {
+            if let Some(window) = app.front_window() {
+                window.open_new(app, rest);
+            }
+        },
+        ("import", _) => {
+            let text = std::fs::read_to_string(rest).unwrap_or_default();
+            let top = linktree::Place {
+                parent: None,
+                index: 0,
+            };
+            let _ = app.edit(|library| library.add_all(linktree::markdown::parse(&text), top));
+        },
+        ("export", _) => {
+            let library = app.library.borrow();
+            let ids = library.tree().children(None).to_vec();
+            print!("{}", linktree::markdown::export(library.tree(), &ids));
+        },
+        ("js", _) => {
+            let page = app.front_window().and_then(|window| window.current_page());
+            match page {
+                Some(page) => page.webview.evaluate_javascript(rest, |result| {
+                    println!("{result:?}");
+                }),
+                None => println!("no page"),
+            }
+            crate::run_loop::wake();
+        },
+        ("sheet", [button]) => {
+            // Press a button of the dialog that is open.
+            let sheet = ns_window.attachedSheet().unwrap_or(ns_window);
+            let codes = objc2_app_kit::NSAlertFirstButtonReturn + *button as isize;
+            match sheet.sheetParent() {
+                Some(parent) => parent.endSheet_returnCode(&sheet, codes),
+                None => println!("no dialog"),
+            }
+        },
+        ("shot", _) => println!("shot {}", take_picture(&ns_window, rest)),
+        ("drop", [from, to, x]) => {
+            // Let go of a row above another one, with the mouse at a horizontal position.
+            let Some(window) = app.front_window() else {
+                return;
+            };
+            let rows = window.rows.borrow().clone();
+            let on = rest.ends_with("on");
+            let operation = match on {
+                true => NSTableViewDropOperation::On,
+                false => NSTableViewDropOperation::Above,
+            };
+            let place = window.sidebar.drop_place(
+                app.library.borrow().tree(),
+                &rows,
+                *to as usize,
+                operation,
+                *x,
+            );
+            window.move_rows(app, &[rows[*from as usize].id], place);
+        },
+        ("drag", [row]) => {
+            // Put what dragging a row offers to other apps on a pasteboard, and describe it.
+            use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSTableViewDataSource};
+            let Some(window) = app.front_window() else {
+                return;
+            };
+            let writer = window
+                .controller
+                .tableView_pasteboardWriterForRow(&window.sidebar.table, *row as isize);
+            if let Some(writer) = writer {
+                let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+                let items = objc2_foundation::NSArray::from_retained_slice(&[writer]);
+                pasteboard.writeObjects(&items);
+                let types = pasteboard.types().map(|types| {
+                    types
+                        .iter()
+                        .map(|name| name.to_string())
+                        .collect::<Vec<_>>()
+                });
+                println!("{types:?}");
+                // SAFETY: The constant is always there.
+                let text = pasteboard.stringForType(unsafe { NSPasteboardTypeString });
+                println!("{}", text.map(|text| text.to_string()).unwrap_or_default());
+            }
+            println!("end");
+        },
+        ("crash", _) => {
+            if let Some(window) = app.front_window() &&
+                let Some(page) = window.current_page()
+            {
+                *page.crash.borrow_mut() = Some("Test".to_owned());
+                window.show_content(app);
+            }
+        },
+        ("choose", [index]) => CHOICE.set(Some(*index as isize)),
+        ("rightclick", [x, y]) => {
+            mouse(
+                &ns_app,
+                &ns_window,
+                NSEventType::RightMouseDown,
+                *x,
+                *y,
+                flags,
+                1,
+            );
+            mouse(
+                &ns_app,
+                &ns_window,
+                NSEventType::RightMouseUp,
+                *x,
+                *y,
+                flags,
+                1,
+            );
+        },
+        ("note", _) => {
+            // Type into the note as if it had the focus.
+            if let Some(window) = app.front_window() {
+                window.focus_note_text();
+                if let Some(text) = window
+                    .ns
+                    .firstResponder()
+                    .and_then(|view| view.downcast::<objc2_app_kit::NSTextView>().ok())
+                {
+                    use objc2_app_kit::NSTextInputClient;
+                    let none =
+                        objc2_foundation::NSRange::new(objc2_foundation::NSNotFound as usize, 0);
+                    // SAFETY: The text is a string.
+                    unsafe { text.insertText_replacementRange(&ui::string(rest), none) };
+                }
+            }
+        },
+        ("rowmenu", [row]) => {
+            let Some(window) = app.front_window() else {
+                return;
+            };
+            let id = window.rows.borrow()[*row as usize].id;
+            let targets = match window.targets() {
+                targets if targets.len() > 1 => targets,
+                _ => vec![id],
+            };
+            let menu = window.sidebar.row_menu(app, &window, targets);
+            let titles: Vec<_> = menu
+                .itemArray()
+                .iter()
+                .map(|item| {
+                    format!(
+                        "{}{}",
+                        item.title(),
+                        if item.isEnabled() { "" } else { " (off)" }
+                    )
+                })
+                .collect();
+            println!("{titles:?}");
+        },
+        ("closewindow", _) => ns_window.performClose(None),
+        ("panelshot", _) => {
+            // The settings or import window, or a dialog.
+            let sheet = ns_window.attachedSheet();
+            let panel = app.panels.borrow().last().map(|(_, window)| window.clone());
+            let window = sheet.or(panel).unwrap_or(ns_window);
+            println!("shot {}", take_picture(&window, rest));
+        },
+        ("menu", _) => {
+            // Perform a command by its name, whatever is in front.
+            let command = linktree::Command::ALL
+                .iter()
+                .find(|command| command.name() == rest);
+            match command {
+                Some(command) => crate::menu::perform_command(app, *command),
+                None => println!("unknown command"),
+            }
+        },
+        ("viewshot", _) => {
+            // Draws the native views, which also works for windows that cannot be seen.
+            let bitmap = ns_window.contentView().and_then(|view| {
+                let bitmap = view.bitmapImageRepForCachingDisplayInRect(view.bounds())?;
+                view.cacheDisplayInRect_toBitmapImageRep(view.bounds(), &bitmap);
+                Some(bitmap)
+            });
+            println!(
+                "shot {}",
+                bitmap.is_some_and(|bitmap| save_picture(&bitmap, rest))
+            );
+        },
+        ("state", _) => print_state(app),
+        ("quit", _) => ns_app.terminate(None),
+        _ => println!("unknown command"),
+    }
+}
+
+fn mouse(
+    app: &NSApplication,
+    window: &NSWindow,
+    kind: NSEventType,
+    x: f64,
+    y: f64,
+    flags: NSEventModifierFlags,
+    clicks: isize,
+) {
+    let height = window.frame().size.height;
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        NSPoint::new(x, height - y),
+        flags,
+        NSProcessInfo::processInfo().systemUptime(),
+        window.windowNumber(),
+        None,
+        0,
+        clicks,
+        1.0,
+    );
+    let Some(event) = event else {
+        return;
+    };
+    // The first click on a window in the background only brings it to the front. Tests have to
+    // work while somebody uses another app, so give the click to the view directly.
+    let view = window
+        .contentView()
+        .filter(|_| !app.isActive() || !window.isKeyWindow())
+        .and_then(|view| view.hitTest(event.locationInWindow()));
+    match (view, kind) {
+        (Some(view), NSEventType::LeftMouseDown) => {
+            if let Some(app) = App::get() &&
+                let Some(browser) = app.window_for(window)
+            {
+                // Lists ignore the mouse altogether in this case.
+                let table = &browser.sidebar.table;
+                let point = table.convertPoint_fromView(event.locationInWindow(), None);
+                let row = table.rowAtPoint(point);
+                if view.isDescendantOf(table) && view.downcast_ref::<NSButton>().is_none() {
+                    if let Ok(row) = usize::try_from(row) {
+                        let extend = flags.contains(NSEventModifierFlags::Command);
+                        let row = NSIndexSet::indexSetWithIndex(row);
+                        table.selectRowIndexes_byExtendingSelection(&row, extend);
+                    }
+                    return;
+                }
+            }
+            let is_page = view.downcast_ref::<PageView>().is_some();
+            if !is_page {
+                // Other views wait for the button to be released before they return.
+                let up = NSEventType::LeftMouseUp;
+                let up = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                    up,
+                    event.locationInWindow(),
+                    flags,
+                    event.timestamp(),
+                    window.windowNumber(),
+                    None,
+                    0,
+                    clicks,
+                    1.0,
+                );
+                if let Some(up) = up {
+                    app.postEvent_atStart(&up, true);
+                }
+            }
+            view.mouseDown(&event);
+        },
+        (Some(view), NSEventType::LeftMouseUp) => view.mouseUp(&event),
+        (Some(view), NSEventType::RightMouseDown) => view.rightMouseDown(&event),
+        (Some(view), NSEventType::RightMouseUp) => view.rightMouseUp(&event),
+        (Some(view), NSEventType::OtherMouseDown) => view.otherMouseDown(&event),
+        (Some(view), NSEventType::OtherMouseUp) => view.otherMouseUp(&event),
+        (Some(view), _) => view.mouseMoved(&event),
+        _ => app.postEvent_atStart(&event, false),
+    }
+}
+
+fn press(app: &NSApplication, window: &NSWindow, shortcut: &Shortcut) {
+    let mut flags = NSEventModifierFlags::empty();
+    flags.set(NSEventModifierFlags::Command, shortcut.main);
+    flags.set(NSEventModifierFlags::Control, shortcut.control);
+    flags.set(NSEventModifierFlags::Option, shortcut.option);
+    flags.set(NSEventModifierFlags::Shift, shortcut.shift);
+    let (text, code) = match shortcut.key.as_str() {
+        "up" => ("\u{F700}", 0x7e),
+        "down" => ("\u{F701}", 0x7d),
+        "left" => ("\u{F702}", 0x7b),
+        "right" => ("\u{F703}", 0x7c),
+        key => (key, key_code(key)),
+    };
+
+    if text.starts_with('\u{F700}') || text.starts_with(['\u{F701}', '\u{F702}', '\u{F703}']) {
+        flags |= NSEventModifierFlags::Function | NSEventModifierFlags::NumericPad;
+    }
+    let _ = (window, text);
+    // Let the system work out the characters, as they depend on the modifiers in odd ways.
+    for is_down in [true, false] {
+        let event = CGEvent::new_keyboard_event(None, code, is_down);
+        CGEvent::set_flags(event.as_deref(), CGEventFlags(flags.0 as u64));
+        let event = event.and_then(|event| NSEvent::eventWithCGEvent(&event));
+        if let Some(event) = event {
+            app.postEvent_atStart(&event, false);
+        }
+    }
+}
+
+fn key(app: &NSApplication, window: &NSWindow, text: &str, code: u16, flags: NSEventModifierFlags) {
+    for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            kind,
+            NSPoint::ZERO,
+            flags,
+            NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(),
+            None,
+            &ui::string(text),
+            &ui::string(text),
+            false,
+            code,
+        );
+        if let Some(event) = event {
+            app.postEvent_atStart(&event, false);
+        }
+    }
+}
+
+/// The code of a key on an American keyboard.
+fn key_code(key: &str) -> u16 {
+    const KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0 `";
+    KEYS.chars()
+        .position(|other| key.starts_with(other))
+        .unwrap_or(0xff) as u16
+}
+
+fn take_picture(window: &NSWindow, path: &str) -> bool {
+    #[allow(deprecated)] // The replacement needs a permission, even for the app's own windows.
+    let image = objc2_core_graphics::CGWindowListCreateImage(
+        // SAFETY: The constant is always there.
+        CGRect::new(
+            objc2_core_foundation::CGPoint::new(f64::INFINITY, f64::INFINITY),
+            objc2_core_foundation::CGSize::new(0.0, 0.0),
+        ),
+        CGWindowListOption::OptionIncludingWindow,
+        window.windowNumber() as u32,
+        CGWindowImageOption::BoundsIgnoreFraming | CGWindowImageOption::NominalResolution,
+    );
+    let Some(image) = image else {
+        return false;
+    };
+    let bitmap: Retained<NSBitmapImageRep> =
+        NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+    save_picture(&bitmap, path)
+}
+
+fn save_picture(bitmap: &NSBitmapImageRep, path: &str) -> bool {
+    // SAFETY: There are no properties.
+    let data = unsafe {
+        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    };
+    data.is_some_and(|data| std::fs::write(path, data.to_vec()).is_ok())
+}
+
+fn print_state(app: &App) {
+    for (number, window) in app.windows().iter().enumerate() {
+        let frame = window.ns.frame();
+        println!(
+            "window {number} {}x{} page={} editing={} panel={:?}",
+            frame.size.width,
+            frame.size.height,
+            !window.page_view.isHidden(),
+            window.sidebar.is_editing(),
+            window.panel.borrow().as_ref().map(|panel| panel.kind)
+        );
+        let library = app.library.borrow();
+        for row in window.rows.borrow().iter() {
+            let Some(node) = library.tree().get(row.id) else {
+                continue;
+            };
+            let page = window.page(row.id);
+            println!(
+                "{}{}{} {:?} {}{} <{}>{}{}",
+                match window.selected.get() == Some(row.id) {
+                    true => "> ",
+                    false => "  ",
+                },
+                "    ".repeat(row.depth),
+                match (row.has_children, row.is_expanded) {
+                    (true, true) => "v",
+                    (true, false) => ">",
+                    _ => "-",
+                },
+                node.kind,
+                node.emoji,
+                node.label(),
+                node.url,
+                match &page {
+                    Some(page) if page.is_loading.get() => " loading",
+                    Some(_) => " awake",
+                    None => "",
+                },
+                match node.is_locked() {
+                    true => " locked",
+                    false => "",
+                },
+            );
+        }
+    }
+    println!("end");
+}
