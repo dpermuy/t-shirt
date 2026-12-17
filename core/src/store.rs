@@ -1,0 +1,452 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::library::{Deletion, LibraryError};
+use crate::{LinkTree, Node, NodeId, NodeKind, Place};
+
+/// Increase this and extend [`migrate`] whenever the tables change.
+const SCHEMA_VERSION: i64 = 1;
+
+/// How long deleted rows can be brought back.
+const DELETIONS_KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Everything about a window that is restored on the next launch.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct WindowState {
+    pub selected: Option<NodeId>,
+    pub collapsed: Vec<NodeId>,
+    pub focused: bool,
+    pub scroll: f64,
+    pub sidebar_width: f64,
+    pub sidebar_hidden: bool,
+    /// The position and size of the window on the screen.
+    pub frame: Option<[f64; 4]>,
+}
+
+/// A page that was opened at some point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visit {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    /// Seconds since 1970.
+    pub time: i64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DownloadState {
+    Running,
+    Finished,
+    Failed,
+}
+
+/// An entry in the list of downloads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Download {
+    pub id: i64,
+    pub url: String,
+    pub path: PathBuf,
+    pub state: DownloadState,
+}
+
+/// The file that the library is kept in.
+pub struct Store {
+    connection: Connection,
+}
+
+impl From<rusqlite::Error> for LibraryError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Self::InUse,
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => Self::Damaged,
+            _ => Self::Other(error.to_string()),
+        }
+    }
+}
+
+impl Store {
+    pub(crate) fn open(path: &Path) -> Result<Self, LibraryError> {
+        if let Some(directory) = path.parent() {
+            std::fs::create_dir_all(directory)
+                .map_err(|error| LibraryError::Other(error.to_string()))?;
+        }
+        Self::prepare(Connection::open(path)?, Some(path))
+    }
+
+    pub(crate) fn in_memory() -> Result<Self, LibraryError> {
+        Self::prepare(Connection::open_in_memory()?, None)
+    }
+
+    fn prepare(mut connection: Connection, path: Option<&Path>) -> Result<Self, LibraryError> {
+        // Nothing else may write to the file while the app has the tree in memory.
+        connection.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        let health: String = connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        if health != "ok" {
+            return Err(LibraryError::Damaged);
+        }
+        connection.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+
+        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(LibraryError::TooNew);
+        }
+        if version < SCHEMA_VERSION {
+            if let Some(path) = path.filter(|_| version > 0) {
+                let copy = path.with_extension(format!("version-{version}.backup"));
+                connection.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+            }
+            let transaction = connection.transaction()?;
+            migrate(&transaction, version)?;
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            transaction.commit()?;
+        }
+
+        let oldest = now() - DELETIONS_KEPT_FOR.as_secs() as i64;
+        connection.execute("DELETE FROM deletions WHERE time < ?1", [oldest])?;
+        // Anything that was still running when the app quit is not running any more.
+        connection.execute(
+            "UPDATE downloads SET state = 'Failed' WHERE state = 'Running'",
+            [],
+        )?;
+        Ok(Self { connection })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn execute_for_test(&self, sql: &str) {
+        self.connection.execute_batch(sql).unwrap();
+    }
+
+    pub(crate) fn load_tree(&self) -> Result<LinkTree, LibraryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, parent, kind, url, title, name, emoji, text, locked, links
+             FROM nodes ORDER BY position",
+        )?;
+        let nodes = statement
+            .query_map([], read_node)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut by_parent = std::collections::HashMap::<_, Vec<_>>::new();
+        for node in nodes {
+            by_parent.entry(node.parent).or_default().push(node);
+        }
+        let mut tree = LinkTree::default();
+        let mut pending = vec![None];
+        let add = |tree: &mut LinkTree, parent, nodes: Vec<Node>, pending: &mut Vec<_>| {
+            for node in nodes {
+                pending.push(Some(node.id));
+                let place = Place {
+                    parent,
+                    index: usize::MAX,
+                };
+                // This only fails for a project with a parent, which is never written.
+                let _ = tree.insert(node, place);
+            }
+        };
+        while let Some(parent) = pending.pop() {
+            if let Some(nodes) = by_parent.remove(&parent) {
+                add(&mut tree, parent, nodes, &mut pending);
+            }
+        }
+        // Rows whose parent is missing cannot be written either, but losing them would be worse
+        // than showing them in an unexpected place.
+        while let Some(parent) = by_parent.keys().next().copied() {
+            let nodes = by_parent.remove(&parent).unwrap_or_default();
+            add(&mut tree, None, nodes, &mut pending);
+            while let Some(parent) = pending.pop() {
+                if let Some(nodes) = by_parent.remove(&parent) {
+                    add(&mut tree, parent, nodes, &mut pending);
+                }
+            }
+        }
+        Ok(tree)
+    }
+
+    /// Write changes to the tree, all or nothing.
+    pub(crate) fn save(
+        &mut self,
+        nodes: &[(&Node, usize)],
+        removed: &[NodeId],
+        next_id: i64,
+        deletion: Option<&Deletion>,
+        undone: Option<i64>,
+    ) -> Result<(), LibraryError> {
+        let transaction = self.connection.transaction()?;
+        for id in removed {
+            transaction.execute("DELETE FROM nodes WHERE id = ?1", [id.0])?;
+        }
+        {
+            let mut statement = transaction.prepare_cached(
+                "INSERT OR REPLACE INTO nodes
+                 (id, parent, position, kind, url, title, name, emoji, text, locked, links)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            )?;
+            for (node, position) in nodes {
+                statement.execute(params![
+                    node.id.0,
+                    node.parent.map(|parent| parent.0),
+                    *position as i64,
+                    kind_name(node.kind),
+                    node.url,
+                    node.title,
+                    node.name,
+                    node.emoji,
+                    node.text,
+                    node.locked,
+                    to_json(&node.links)?,
+                ])?;
+            }
+        }
+        if let Some(deletion) = deletion {
+            transaction.execute(
+                "INSERT INTO deletions (time, data) VALUES (?1, ?2)",
+                params![now(), to_json(deletion)?],
+            )?;
+        }
+        if let Some(id) = undone {
+            transaction.execute("DELETE FROM deletions WHERE id = ?1", [id])?;
+        }
+        write_value(&transaction, "next_id", &next_id)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Replace the whole tree. This is used to catch up after a failed [`Self::save`].
+    pub(crate) fn save_all(&mut self, tree: &LinkTree, next_id: i64) -> Result<(), LibraryError> {
+        let nodes: Vec<_> = tree
+            .all()
+            .into_iter()
+            .filter_map(|id| Some((tree.get(id)?, tree.place_of(id)?.index)))
+            .collect();
+        let saved = self.load_tree()?;
+        let removed: Vec<_> = saved
+            .all()
+            .into_iter()
+            .filter(|id| tree.get(*id).is_none())
+            .collect();
+        self.save(&nodes, &removed, next_id, None, None)
+    }
+
+    pub(crate) fn last_deletion(&self) -> Result<Option<(i64, Deletion)>, LibraryError> {
+        let row: Option<(i64, String)> = self
+            .connection
+            .query_row(
+                "SELECT id, data FROM deletions ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(id, data)| Ok((id, from_json(&data)?)))
+            .transpose()
+    }
+
+    /// Read something that was saved with [`Self::set_value`].
+    pub fn value<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, LibraryError> {
+        let data: Option<String> = self
+            .connection
+            .query_row("SELECT data FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        data.map(|data| from_json(&data)).transpose()
+    }
+
+    pub fn set_value<T: Serialize>(&self, key: &str, value: &T) -> Result<(), LibraryError> {
+        write_value(&self.connection, key, value)
+    }
+
+    pub fn add_visit(&self, url: &str, title: &str) -> Result<(), LibraryError> {
+        let last: Option<(i64, String)> = self
+            .connection
+            .query_row(
+                "SELECT id, url FROM visits ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match last {
+            // Loading the same page again, or learning its title, is not another visit.
+            Some((id, last_url)) if last_url == url => self.connection.execute(
+                "UPDATE visits SET title = ?2, time = ?3 WHERE id = ?1",
+                params![id, title, now()],
+            )?,
+            _ => self.connection.execute(
+                "INSERT INTO visits (url, title, time) VALUES (?1, ?2, ?3)",
+                params![url, title, now()],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// The most recent visits, newest first.
+    pub fn visits(&self, limit: usize) -> Result<Vec<Visit>, LibraryError> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id, url, title, time FROM visits ORDER BY id DESC LIMIT ?1")?;
+        let visits = statement.query_map([limit as i64], |row| {
+            Ok(Visit {
+                id: row.get(0)?,
+                url: row.get(1)?,
+                title: row.get(2)?,
+                time: row.get(3)?,
+            })
+        })?;
+        Ok(visits.collect::<Result<_, _>>()?)
+    }
+
+    pub fn clear_visits(&self) -> Result<(), LibraryError> {
+        self.connection.execute("DELETE FROM visits", [])?;
+        Ok(())
+    }
+
+    pub fn add_download(&self, url: &str, path: &Path) -> Result<i64, LibraryError> {
+        self.connection.execute(
+            "INSERT INTO downloads (url, path, state) VALUES (?1, ?2, 'Running')",
+            params![url, path.to_string_lossy()],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    pub fn set_download_state(&self, id: i64, state: DownloadState) -> Result<(), LibraryError> {
+        self.connection.execute(
+            "UPDATE downloads SET state = ?2 WHERE id = ?1",
+            params![id, format!("{state:?}")],
+        )?;
+        Ok(())
+    }
+
+    /// Every download in the list, newest first.
+    pub fn downloads(&self) -> Result<Vec<Download>, LibraryError> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id, url, path, state FROM downloads ORDER BY id DESC")?;
+        let downloads = statement.query_map([], |row| {
+            Ok(Download {
+                id: row.get(0)?,
+                url: row.get(1)?,
+                path: PathBuf::from(row.get::<_, String>(2)?),
+                state: match row.get::<_, String>(3)?.as_str() {
+                    "Running" => DownloadState::Running,
+                    "Finished" => DownloadState::Finished,
+                    _ => DownloadState::Failed,
+                },
+            })
+        })?;
+        Ok(downloads.collect::<Result<_, _>>()?)
+    }
+
+    /// Take a download off the list. This does not touch the file.
+    pub fn remove_download(&self, id: i64) -> Result<(), LibraryError> {
+        self.connection
+            .execute("DELETE FROM downloads WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Take every download that is not running off the list.
+    pub fn clear_downloads(&self) -> Result<(), LibraryError> {
+        self.connection
+            .execute("DELETE FROM downloads WHERE state != 'Running'", [])?;
+        Ok(())
+    }
+}
+
+fn migrate(transaction: &Transaction, from: i64) -> Result<(), LibraryError> {
+    if from < 1 {
+        transaction.execute_batch(
+            "CREATE TABLE nodes (
+                id INTEGER PRIMARY KEY,
+                parent INTEGER,
+                position INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                name TEXT NOT NULL,
+                emoji TEXT NOT NULL,
+                text TEXT NOT NULL,
+                locked TEXT,
+                links TEXT NOT NULL
+            );
+            CREATE TABLE deletions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                time INTEGER NOT NULL,
+                data TEXT NOT NULL
+            );
+            CREATE TABLE visits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                time INTEGER NOT NULL
+            );
+            CREATE TABLE downloads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL,
+                path TEXT NOT NULL,
+                state TEXT NOT NULL
+            );
+            CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL);",
+        )?;
+    }
+    Ok(())
+}
+
+fn kind_name(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Project => "Project",
+        NodeKind::Page => "Page",
+        NodeKind::Folder => "Folder",
+        NodeKind::Note => "Note",
+    }
+}
+
+fn read_node(row: &Row) -> rusqlite::Result<Node> {
+    Ok(Node {
+        id: NodeId(row.get(0)?),
+        parent: row.get::<_, Option<i64>>(1)?.map(NodeId),
+        kind: match row.get::<_, String>(2)?.as_str() {
+            "Project" => NodeKind::Project,
+            "Folder" => NodeKind::Folder,
+            "Note" => NodeKind::Note,
+            _ => NodeKind::Page,
+        },
+        url: row.get(3)?,
+        title: row.get(4)?,
+        name: row.get(5)?,
+        emoji: row.get(6)?,
+        text: row.get(7)?,
+        locked: row.get(8)?,
+        links: serde_json::from_str(&row.get::<_, String>(9)?).unwrap_or_default(),
+    })
+}
+
+fn write_value<T: Serialize>(
+    connection: &Connection,
+    key: &str,
+    value: &T,
+) -> Result<(), LibraryError> {
+    connection.execute(
+        "INSERT OR REPLACE INTO settings (key, data) VALUES (?1, ?2)",
+        params![key, to_json(value)?],
+    )?;
+    Ok(())
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<String, LibraryError> {
+    serde_json::to_string(value).map_err(|error| LibraryError::Other(error.to_string()))
+}
+
+fn from_json<T: DeserializeOwned>(data: &str) -> Result<T, LibraryError> {
+    serde_json::from_str(data).map_err(|error| LibraryError::Other(error.to_string()))
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs() as i64)
+}

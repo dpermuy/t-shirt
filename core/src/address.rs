@@ -1,0 +1,209 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+use url::{Host, Url};
+
+/// A place to send text that is not an address.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SearchEngine {
+    pub name: &'static str,
+    /// The address of the results, up to and including the name of the query parameter.
+    prefix: &'static str,
+}
+
+pub const SEARCH_ENGINES: &[SearchEngine] = &[
+    SearchEngine {
+        name: "Google",
+        prefix: "https://www.google.com/search?q=",
+    },
+    SearchEngine {
+        name: "Bing",
+        prefix: "https://www.bing.com/search?q=",
+    },
+    SearchEngine {
+        name: "Brave",
+        prefix: "https://search.brave.com/search?q=",
+    },
+    SearchEngine {
+        name: "DuckDuckGo",
+        prefix: "https://duckduckgo.com/?q=",
+    },
+    SearchEngine {
+        name: "Kagi",
+        prefix: "https://kagi.com/search?q=",
+    },
+    SearchEngine {
+        name: "Startpage",
+        prefix: "https://www.startpage.com/do/search?query=",
+    },
+];
+
+impl SearchEngine {
+    pub fn named(name: &str) -> Self {
+        *SEARCH_ENGINES
+            .iter()
+            .find(|engine| engine.name == name)
+            .unwrap_or(&SEARCH_ENGINES[0])
+    }
+
+    pub fn search(&self, text: &str) -> Url {
+        let query: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
+        Url::parse(&format!("{}{query}", self.prefix)).expect("The prefixes are valid")
+    }
+}
+
+/// The schemes that a person can type or import.
+fn is_allowed(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https" | "file" | "about" | "data")
+}
+
+/// Turn what was typed into an address field into an address, searching for anything that does
+/// not look like one. Returns `None` if there is nothing to open, or if it would be unsafe.
+pub fn parse_address(input: &str, engine: &SearchEngine) -> Option<Url> {
+    let input = input.trim();
+    if input.is_empty() {
+        return None;
+    }
+    if input.starts_with('/') &&
+        let Ok(url) = Url::from_file_path(input)
+    {
+        return Some(url);
+    }
+    if input.chars().any(char::is_whitespace) && !input.contains("://") {
+        // No address has spaces, but `javascript:alert(1 + 1)` does.
+        return match input.to_ascii_lowercase().starts_with("javascript:") {
+            true => None,
+            false => Some(engine.search(input)),
+        };
+    }
+    if let Ok(url) = Url::parse(input) {
+        if is_allowed(&url) {
+            return Some(url);
+        }
+        if matches!(url.scheme(), "javascript" | "vbscript" | "blob") {
+            return None;
+        }
+        // Anything else is something like `localhost:8080` or `define:word`.
+    }
+    match looks_like_host(input) {
+        Some(url) => Some(url),
+        None => Some(engine.search(input)),
+    }
+}
+
+fn looks_like_host(input: &str) -> Option<Url> {
+    let url = Url::parse(&format!("https://{input}")).ok()?;
+    if !url.username().is_empty() {
+        return None;
+    }
+    let is_local = match url.host()? {
+        Host::Domain("localhost") => true,
+        Host::Domain(domain) => {
+            let (_, last) = domain.trim_end_matches('.').rsplit_once('.')?;
+            let is_suffix = last.len() >= 2 && last.chars().any(char::is_alphabetic);
+            if !is_suffix {
+                return None;
+            }
+            domain.ends_with(".localhost") || domain.ends_with(".local")
+        },
+        // The parser turns numbers such as `42` into addresses, but people do not mean that.
+        Host::Ipv4(address) => {
+            if !input.starts_with(&address.to_string()) {
+                return None;
+            }
+            address.is_private() || address.is_loopback()
+        },
+        Host::Ipv6(address) => address.is_loopback(),
+    };
+    match is_local {
+        // Development servers rarely have certificates.
+        true => Url::parse(&format!("http://{input}")).ok(),
+        false => Some(url),
+    }
+}
+
+/// If an address is the result page of a known search engine, what was searched for.
+pub fn searched_text(url: &str) -> Option<String> {
+    let engine = SEARCH_ENGINES.iter().find(|engine| {
+        let path = engine.prefix.split('?').next().unwrap_or_default();
+        url.strip_prefix(path)
+            .is_some_and(|rest| rest.starts_with('?'))
+    })?;
+    let key = engine.prefix.split_once('?')?.1.trim_end_matches('=');
+    let url = Url::parse(url).ok()?;
+    url.query_pairs()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.into_owned())
+        .filter(|text| !text.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(input: &str) -> Option<String> {
+        parse_address(input, &SEARCH_ENGINES[0]).map(String::from)
+    }
+
+    #[test]
+    fn addresses() {
+        for (input, expected) in [
+            ("https://example.com/a b", "https://example.com/a%20b"),
+            (" example.com ", "https://example.com/"),
+            ("example.com/path?q=1#x", "https://example.com/path?q=1#x"),
+            ("localhost:8080/x", "http://localhost:8080/x"),
+            ("127.0.0.1:3000", "http://127.0.0.1:3000/"),
+            ("192.168.1.1", "http://192.168.1.1/"),
+            ("8.8.8.8", "https://8.8.8.8/"),
+            ("münchen.de", "https://xn--mnchen-3ya.de/"),
+            ("about:blank", "about:blank"),
+            ("/tmp/a.html", "file:///tmp/a.html"),
+        ] {
+            assert_eq!(parse(input).as_deref(), Some(expected), "{input}");
+        }
+    }
+
+    #[test]
+    fn searches() {
+        for (input, expected) in [
+            ("new wave cinema", "new+wave+cinema"),
+            ("rust", "rust"),
+            ("42", "42"),
+            ("3.14", "3.14"),
+            ("what is example.com", "what+is+example.com"),
+            ("me@example.com", "me%40example.com"),
+            ("a&b=c", "a%26b%3Dc"),
+            ("define:word", "define%3Aword"),
+        ] {
+            let expected = format!("https://www.google.com/search?q={expected}");
+            assert_eq!(parse(input), Some(expected), "{input}");
+        }
+    }
+
+    #[test]
+    fn refused() {
+        for input in [
+            "",
+            "  ",
+            "javascript:alert(1)",
+            "JavaScript:alert(1 + 1)",
+            "vbscript:x",
+        ] {
+            assert_eq!(parse(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn search_text_is_recovered() {
+        for engine in SEARCH_ENGINES {
+            let url = engine.search("new wave & more");
+            assert_eq!(
+                searched_text(url.as_str()).as_deref(),
+                Some("new wave & more")
+            );
+        }
+        assert_eq!(searched_text("https://example.com/search?q=a"), None);
+        assert_eq!(searched_text("https://www.google.com/search"), None);
+    }
+}

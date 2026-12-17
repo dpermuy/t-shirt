@@ -1,0 +1,280 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Small helpers for building views.
+
+use std::cell::{Cell, RefCell};
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSButton, NSColor, NSControl, NSEvent, NSEventModifierFlags,
+    NSFont, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem, NSPasteboard,
+    NSPasteboardTypeString, NSTextField, NSView, NSWindow,
+};
+use objc2_foundation::{
+    NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer, NSURL, ns_string,
+};
+
+pub fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+    NSRect::new(
+        NSPoint::new(x, y),
+        NSSize::new(width.max(0.0), height.max(0.0)),
+    )
+}
+
+pub fn string(text: &str) -> Retained<NSString> {
+    NSString::from_str(text)
+}
+
+/// One of Apple's icons.
+pub fn symbol(name: &str, size: f64) -> Option<Retained<NSImage>> {
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&string(name), None)?;
+    let configuration = NSImageSymbolConfiguration::configurationWithPointSize_weight(size, 0.2);
+    image.imageWithSymbolConfiguration(&configuration)
+}
+
+pub fn label(text: &str, size: f64, mtm: MainThreadMarker) -> Retained<NSTextField> {
+    let label = NSTextField::labelWithString(&string(text), mtm);
+    label.setFont(Some(&NSFont::systemFontOfSize(size)));
+    label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    label
+}
+
+type Action = Box<dyn Fn(&AnyObject)>;
+
+define_class!(
+    /// The target of a control or menu item, which calls a closure.
+    // SAFETY: NSObject has no subclassing requirements, and this does not implement `Drop`.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSActionTarget"]
+    #[ivars = Action]
+    pub struct ActionTarget;
+
+    impl ActionTarget {
+        #[unsafe(method(invoke:))]
+        fn invoke(&self, sender: &AnyObject) {
+            (self.ivars())(sender);
+        }
+    }
+
+    // SAFETY: There are no requirements.
+    unsafe impl NSObjectProtocol for ActionTarget {}
+);
+
+impl ActionTarget {
+    fn new(action: impl Fn(&AnyObject) + 'static, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Box::new(action));
+        // SAFETY: This is the right signature for `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Call a closure when a control is used. Controls do not keep their target alive, so the target
+/// is attached to the control.
+pub fn on_action(control: &NSControl, action: impl Fn(&AnyObject) + 'static) {
+    let target = ActionTarget::new(action, control.mtm());
+    static KEY: u8 = 0;
+    // SAFETY: The target understands the action. The key is unique, and the association keeps the
+    // target alive for as long as the control.
+    unsafe {
+        control.setTarget(Some(&target));
+        control.setAction(Some(sel!(invoke:)));
+        let policy = objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC;
+        objc2::ffi::objc_setAssociatedObject(
+            (control as *const NSControl).cast_mut().cast(),
+            (&raw const KEY).cast(),
+            Retained::as_ptr(&target).cast_mut().cast(),
+            policy,
+        );
+    }
+}
+
+/// A button without a border that shows one of Apple's icons.
+pub fn icon_button(
+    name: &str,
+    help: &str,
+    mtm: MainThreadMarker,
+    action: impl Fn(&AnyObject) + 'static,
+) -> Retained<NSButton> {
+    let button = NSButton::new(mtm);
+    button.setBordered(false);
+    button.setTitle(ns_string!(""));
+    set_symbol(&button, name, help);
+    on_action(&button, action);
+    button
+}
+
+pub fn set_symbol(button: &NSButton, name: &str, help: &str) {
+    button.setImage(symbol(name, 13.0).as_deref());
+    button.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    button.setToolTip(Some(&string(help)));
+    // SAFETY: Every view has this property.
+    let _: () = unsafe { msg_send![button, setAccessibilityLabel: &*string(help)] };
+}
+
+pub fn text_button(
+    title: &str,
+    mtm: MainThreadMarker,
+    action: impl Fn(&AnyObject) + 'static,
+) -> Retained<NSButton> {
+    // SAFETY: There is no target yet.
+    let button =
+        unsafe { NSButton::buttonWithTitle_target_action(&string(title), None, None, mtm) };
+    on_action(&button, action);
+    button
+}
+
+pub fn menu_item(
+    title: &str,
+    is_enabled: bool,
+    mtm: MainThreadMarker,
+    action: impl Fn(&AnyObject) + 'static,
+) -> Retained<NSMenuItem> {
+    let item = NSMenuItem::new(mtm);
+    item.setTitle(&string(title));
+    if is_enabled {
+        let target = ActionTarget::new(action, mtm);
+        // SAFETY: The target understands the action, and is kept alive by the item.
+        unsafe {
+            item.setTarget(Some(&target));
+            item.setAction(Some(sel!(invoke:)));
+            item.setRepresentedObject(Some(&target));
+        }
+    }
+    item
+}
+
+pub fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(true);
+    menu
+}
+
+pub fn copy_text(text: &str) {
+    let pasteboard = NSPasteboard::generalPasteboard();
+    pasteboard.clearContents();
+    // SAFETY: The constant is always there.
+    pasteboard.setString_forType(&string(text), unsafe { NSPasteboardTypeString });
+}
+
+/// Show a message attached to a window, or on its own if there is none. The closure is given the
+/// position of the chosen button.
+pub fn alert(
+    window: Option<&NSWindow>,
+    title: &str,
+    message: &str,
+    buttons: &[&str],
+    accessory: Option<&NSView>,
+    mtm: MainThreadMarker,
+    done: impl FnOnce(usize) + 'static,
+) {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&string(title));
+    alert.setInformativeText(&string(message));
+    for button in buttons {
+        alert.addButtonWithTitle(&string(button));
+    }
+    // Pages can open dialogs, and they must not be able to keep the app from quitting.
+    alert
+        .window()
+        .setPreventsApplicationTerminationWhenModal(false);
+    if let Some(accessory) = accessory {
+        alert.setAccessoryView(Some(accessory));
+        alert.layout();
+        alert.window().setInitialFirstResponder(Some(accessory));
+    }
+    let Some(window) = window else {
+        done((alert.runModal() - NSAlertFirstButtonReturn).max(0) as usize);
+        return;
+    };
+    let done = Cell::new(Some(done));
+    let handler = RcBlock::new(move |response: isize| {
+        if let Some(done) = done.take() {
+            done((response - NSAlertFirstButtonReturn).max(0) as usize);
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(window, Some(&handler));
+}
+
+/// Run something on the main thread after a number of seconds.
+pub fn after(seconds: f64, action: impl FnOnce() + 'static) {
+    let action = Cell::new(Some(action));
+    let block = RcBlock::new(move |_| {
+        if let Some(action) = action.take() {
+            action();
+        }
+    });
+    // SAFETY: The block stays on the main thread, as that is where the timer is added.
+    unsafe {
+        NSTimer::scheduledTimerWithTimeInterval_repeats_block(seconds, false, &block);
+    }
+}
+
+/// Open an address with whatever app the system uses for it.
+pub fn open_externally(url: &str) {
+    if let Some(url) = NSURL::URLWithString(&string(url)) {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
+    }
+}
+
+pub fn has_command(event: &NSEvent) -> bool {
+    event
+        .modifierFlags()
+        .contains(NSEventModifierFlags::Command)
+}
+
+define_class!(
+    /// A plain view whose origin is at the top left, and which calls a closure to place whatever
+    /// is inside of it.
+    // SAFETY: The overridden methods have no special requirements.
+    #[unsafe(super = NSView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSLayoutView"]
+    #[ivars = RefCell<Option<Box<dyn Fn(&LayoutView)>>>]
+    pub struct LayoutView;
+
+    impl LayoutView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            // SAFETY: This passes on the same argument.
+            let _: () = unsafe { msg_send![super(self), setFrameSize: size] };
+            self.place_subviews();
+        }
+    }
+);
+
+impl LayoutView {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(RefCell::new(None));
+        // SAFETY: This is the right signature for `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    pub fn set_layout(&self, layout: impl Fn(&LayoutView) + 'static) {
+        *self.ivars().borrow_mut() = Some(Box::new(layout));
+        self.place_subviews();
+    }
+
+    pub fn place_subviews(&self) {
+        if let Ok(layout) = self.ivars().try_borrow() &&
+            let Some(layout) = &*layout
+        {
+            layout(self);
+        }
+    }
+}
+
+/// Keep a reference to something that is only borrowed.
+pub fn keep<T: Message>(object: &T) -> Retained<T> {
+    object.retain()
+}

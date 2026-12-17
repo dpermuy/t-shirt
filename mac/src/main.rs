@@ -1,0 +1,57 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! The T-Shirt browser for macOS.
+//!
+//! Everything here runs on the main thread. [`app::App`] owns the saved link tree and Servo, each
+//! [`window::BrowserWindow`] shows the tree in a native sidebar next to a page that Servo draws.
+
+#[cfg(target_os = "macos")]
+mod app;
+#[cfg(all(target_os = "macos", feature = "automation"))]
+mod automation;
+#[cfg(target_os = "macos")]
+mod cell;
+#[cfg(target_os = "macos")]
+mod controller;
+#[cfg(target_os = "macos")]
+mod controls;
+#[cfg(target_os = "macos")]
+mod delegate;
+#[cfg(target_os = "macos")]
+mod downloads;
+#[cfg(target_os = "macos")]
+mod icons;
+#[cfg(target_os = "macos")]
+mod import;
+#[cfg(target_os = "macos")]
+mod keys;
+#[cfg(target_os = "macos")]
+mod menu;
+#[cfg(target_os = "macos")]
+mod page;
+#[cfg(target_os = "macos")]
+mod page_view;
+#[cfg(target_os = "macos")]
+mod panels;
+#[cfg(target_os = "macos")]
+mod run_loop;
+#[cfg(target_os = "macos")]
+mod settings;
+#[cfg(target_os = "macos")]
+mod sidebar;
+#[cfg(target_os = "macos")]
+mod ui;
+#[cfg(target_os = "macos")]
+mod window;
+
+#[cfg(target_os = "macos")]
+fn main() {
+    app::run();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("This version of T-Shirt only runs on macOS.");
+}

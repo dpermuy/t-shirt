@@ -1,0 +1,28 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! The portable core of the T-Shirt browser.
+//!
+//! This crate knows nothing about windows, Macs or Servo. It holds the *link tree*: every page,
+//! project, folder and note that the sidebar shows. A user interface sends changes to a
+//! [`Library`], which applies them, saves them, and allows them to be undone.
+
+mod address;
+mod library;
+pub mod markdown;
+mod navigation;
+mod outline;
+mod settings;
+mod shortcuts;
+mod store;
+mod tree;
+
+pub use address::{SEARCH_ENGINES, SearchEngine, parse_address, searched_text};
+pub use library::{Library, LibraryError, Refusal};
+pub use navigation::{LinkDecision, decide_link, may_navigate, same_page};
+pub use outline::{Outline, Row};
+pub use settings::Settings;
+pub use shortcuts::{Command, KEY_NAMES, Shortcut, Shortcuts};
+pub use store::{Download, DownloadState, Store, Visit, WindowState};
+pub use tree::{LinkBehavior, LinkTree, Node, NodeId, NodeKind, Place, TreeError};

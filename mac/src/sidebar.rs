@@ -1,0 +1,904 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! The list of rows, and changing them in place.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use linktree::{Command, LinkTree, NodeId, NodeKind, Place, Row, Shortcuts, markdown};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSButton, NSColor, NSEvent, NSFilePromiseProvider, NSFocusRingType, NSFont,
+    NSMenu, NSMenuItem, NSPasteboard, NSPasteboardType, NSPasteboardTypeString,
+    NSPasteboardWriting, NSScrollView, NSTableColumn, NSTableView, NSTableViewAnimationOptions,
+    NSTableViewDropOperation, NSTableViewStyle, NSTextField,
+};
+use objc2_foundation::{
+    NSArray, NSCopying, NSIndexSet, NSNotFound, NSPoint, NSRange, NSSize, ns_string,
+};
+
+use crate::app::App;
+use crate::cell::{RowCell, RowContent};
+use crate::run_loop::defer;
+use crate::ui::{self, LayoutView, rect};
+use crate::window::BrowserWindow;
+
+/// The kind of data that is used to drag rows within the app.
+pub const ROW_TYPE: &str = "local.t-shirt.row";
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum EditKind {
+    Address,
+    Name,
+    Icon,
+}
+
+struct Editor {
+    id: NodeId,
+    kind: EditKind,
+    field: Retained<NSTextField>,
+    /// Set if the row was just added. Holds what was selected before.
+    is_new: Option<Option<NodeId>>,
+}
+
+pub struct Sidebar {
+    pub view: Retained<LayoutView>,
+    pub table: Retained<SidebarTable>,
+    pub back: Retained<NSButton>,
+    pub forward: Retained<NSButton>,
+    buttons: Vec<(Command, &'static str, Retained<NSButton>)>,
+    scroll: Retained<NSScrollView>,
+    /// Find, downloads or history.
+    pub panel: Retained<LayoutView>,
+    pub panel_height: Rc<Cell<f64>>,
+    has_title_bar: Rc<Cell<bool>>,
+    editor: RefCell<Option<Editor>>,
+    /// Set while the app changes the selection, rather than the user.
+    pub is_updating: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: The overridden methods have no special requirements, and this does not implement
+    // `Drop`.
+    #[unsafe(super = NSTableView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSSidebarTable"]
+    pub struct SidebarTable;
+
+    // SAFETY: There are no requirements.
+    unsafe impl NSObjectProtocol for SidebarTable {}
+
+    impl SidebarTable {
+        #[unsafe(method_id(menuForEvent:))]
+        fn menu_for_event(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
+            self.menu_for_event_(event)
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            let command = match event.keyCode() {
+                0x24 => Some(Command::EditName),
+                0x33 => Some(Command::Delete),
+                0x7b => Some(Command::Collapse),
+                0x7c => Some(Command::Expand),
+                _ => None,
+            };
+            match command {
+                Some(command) => defer(move |app| crate::menu::perform_command(app, command)),
+                // SAFETY: This passes on the same argument.
+                None => unsafe { msg_send![super(self), keyDown: event] },
+            }
+        }
+    }
+);
+
+impl SidebarTable {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: This is the right signature for `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+define_class!(
+    /// Rows that are being dragged. Other apps get them as Markdown, either as text or as a file.
+    // SAFETY: The overridden methods add to what the superclass offers, and this does not
+    // implement `Drop`.
+    #[unsafe(super = NSFilePromiseProvider)]
+    #[thread_kind = objc2::AllocAnyThread]
+    #[name = "TSRowDrag"]
+    #[ivars = RowDragContent]
+    pub struct RowDrag;
+
+    // SAFETY: There are no requirements.
+    unsafe impl NSObjectProtocol for RowDrag {}
+
+    // SAFETY: The superclass implements the rest of this protocol.
+    unsafe impl NSPasteboardWriting for RowDrag {
+        #[unsafe(method_id(writableTypesForPasteboard:))]
+        fn writable_types(&self, pasteboard: &NSPasteboard) -> Retained<NSArray<NSPasteboardType>> {
+            let mut types = vec![ui::string(ROW_TYPE)];
+            if self.ivars().markdown.is_some() {
+                // SAFETY: The constant is always there, and the method has this signature.
+                let promised: Retained<NSArray<NSPasteboardType>> = unsafe {
+                    types.push(NSPasteboardTypeString.copy());
+                    msg_send![super(self), writableTypesForPasteboard: pasteboard]
+                };
+                types.extend(promised.iter());
+            }
+            NSArray::from_retained_slice(&types)
+        }
+
+        #[unsafe(method_id(pasteboardPropertyListForType:))]
+        fn property_list(&self, kind: &NSPasteboardType) -> Option<Retained<AnyObject>> {
+            self.property_list_(kind)
+        }
+    }
+);
+
+pub struct RowDragContent {
+    id: NodeId,
+    /// Everything that is being dragged. Only one of the rows has it.
+    pub markdown: Option<String>,
+    pub file_name: String,
+}
+
+impl RowDrag {
+    pub fn new(content: RowDragContent) -> Retained<Self> {
+        use objc2::AllocAnyThread;
+        let this = Self::alloc().set_ivars(content);
+        // SAFETY: This is the right signature for `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+impl Sidebar {
+    pub fn new(mtm: MainThreadMarker) -> Self {
+        let command_button = |command: Command, symbol: &str| {
+            ui::icon_button(symbol, command.title(), mtm, move |_| {
+                defer(move |app| crate::menu::perform_command(app, command));
+            })
+        };
+        let back = command_button(Command::Back, "chevron.left");
+        let forward = command_button(Command::Forward, "chevron.right");
+        let buttons = vec![
+            (
+                Command::NewProject,
+                "New Project",
+                "rectangle.stack.badge.plus",
+            ),
+            (Command::NewFolder, "New Folder", "folder.badge.plus"),
+            (Command::NewNote, "New Note", "note.text.badge.plus"),
+            (Command::NewTee, "New Tee", "plus"),
+            (Command::ToggleSidebar, "Hide Sidebar", "sidebar.left"),
+        ];
+        let buttons: Vec<_> = buttons
+            .into_iter()
+            .map(|(command, help, symbol)| (command, help, command_button(command, symbol)))
+            .collect();
+
+        let table = SidebarTable::new(mtm);
+        let column =
+            NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("rows"));
+        column.setResizingMask(objc2_app_kit::NSTableColumnResizingOptions::AutoresizingMask);
+        table.addTableColumn(&column);
+        table.setHeaderView(None);
+        table.setStyle(NSTableViewStyle::FullWidth);
+        table.setBackgroundColor(&NSColor::clearColor());
+        table.setIntercellSpacing(NSSize::new(0.0, 0.0));
+        table.setAllowsMultipleSelection(true);
+        table.setAllowsEmptySelection(true);
+        table.setFocusRingType(NSFocusRingType::None);
+        table.setVerticalMotionCanBeginDrag(true);
+        // SAFETY: The constant is always there.
+        table.registerForDraggedTypes(&NSArray::from_slice(&[&*ui::string(ROW_TYPE), unsafe {
+            NSPasteboardTypeString
+        }]));
+
+        let scroll = NSScrollView::new(mtm);
+        scroll.setDrawsBackground(false);
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setAutomaticallyAdjustsContentInsets(false);
+        scroll.setDocumentView(Some(&table));
+
+        let view = LayoutView::new(mtm);
+        let panel = LayoutView::new(mtm);
+        view.addSubview(&back);
+        view.addSubview(&forward);
+        for (_, _, button) in &buttons {
+            view.addSubview(button);
+        }
+        view.addSubview(&scroll);
+        view.addSubview(&panel);
+
+        Self {
+            view,
+            table,
+            back,
+            forward,
+            buttons,
+            scroll,
+            panel,
+            panel_height: Rc::default(),
+            has_title_bar: Rc::default(),
+            editor: RefCell::default(),
+            is_updating: Cell::default(),
+        }
+    }
+
+    pub fn attach(&self, window: &Rc<BrowserWindow>) {
+        let controller = &*window.controller;
+        // SAFETY: The controller lives as long as the window, and understands the action.
+        unsafe {
+            self.table
+                .setDataSource(Some(ProtocolObject::from_ref(controller)));
+            self.table
+                .setDelegate(Some(ProtocolObject::from_ref(controller)));
+            self.table.setTarget(Some(controller));
+            self.table.setDoubleAction(Some(sel!(doubleClicked:)));
+        }
+        self.table
+            .setDraggingSourceOperationMask_forLocal(objc2_app_kit::NSDragOperation::Copy, false);
+
+        let (back, forward) = (self.back.clone(), self.forward.clone());
+        let buttons: Vec<_> = self
+            .buttons
+            .iter()
+            .map(|(_, _, button)| button.clone())
+            .collect();
+        let (scroll, panel) = (self.scroll.clone(), self.panel.clone());
+        let (table, panel_height) = (self.table.clone(), self.panel_height.clone());
+        let has_title_bar = self.has_title_bar.clone();
+        self.view.set_layout(move |view| {
+            let NSSize { width, height } = view.frame().size;
+            // The buttons share a line with the ones of the window.
+            let (left, top) = match has_title_bar.get() {
+                true => (10.0, 4.0),
+                false => (78.0, 6.0),
+            };
+            back.setFrame(rect(left, top, 22.0, 24.0));
+            forward.setFrame(rect(left + 22.0, top, 22.0, 24.0));
+            let mut right = width - 10.0;
+            for button in buttons.iter().rev() {
+                right -= 25.0;
+                button.setFrame(rect(right, top, 24.0, 24.0));
+                // A narrow sidebar has no space for everything.
+                button.setHidden(right < left + 46.0);
+            }
+            let bottom = height - panel_height.get();
+            scroll.setFrame(rect(0.0, top + 30.0, width, bottom - top - 30.0));
+            table.sizeLastColumnToFit();
+            panel.setFrame(rect(0.0, bottom, width, panel_height.get()));
+        });
+    }
+
+    pub fn set_has_title_bar(&self, has_title_bar: bool) {
+        self.has_title_bar.set(has_title_bar);
+        self.view.place_subviews();
+    }
+
+    /// Show the current shortcuts when pointing at the buttons.
+    pub fn update_shortcuts(&self, app: &App) {
+        let library = app.library.borrow();
+        let shortcuts = Shortcuts(library.settings());
+        let set = |command: Command, title: &str, button: &NSButton| {
+            let text = match shortcuts.get(command) {
+                Some(shortcut) => format!("{title}  {}", shortcut.symbols()),
+                None => title.to_owned(),
+            };
+            button.setToolTip(Some(&ui::string(&text)));
+        };
+        for (command, title, button) in &self.buttons {
+            set(*command, title, button);
+        }
+        set(Command::Back, "Back", &self.back);
+        set(Command::Forward, "Forward", &self.forward);
+    }
+
+    pub fn scroll(&self) -> f64 {
+        self.scroll.contentView().bounds().origin.y
+    }
+
+    pub fn set_scroll(&self, position: f64) {
+        self.scroll.layoutSubtreeIfNeeded();
+        self.table.scrollPoint(NSPoint::new(0.0, position));
+    }
+
+    pub fn selected_rows(&self) -> Vec<usize> {
+        let indexes = self.table.selectedRowIndexes();
+        let next = |index: usize| (index != NSNotFound as usize).then_some(index);
+        std::iter::successors(next(indexes.firstIndex()), |index| {
+            next(indexes.indexGreaterThanIndex(*index))
+        })
+        .collect()
+    }
+
+    // Keeping up with the tree
+
+    /// Show a new list of rows, with as few changes as possible, so that text fields and the
+    /// scroll position stay what they are.
+    pub fn update(&self, app: &App, window: &Rc<BrowserWindow>, rows: Vec<Row>) {
+        let old = window.rows.replace(rows.clone());
+        let is_same = |(a, b): &(&Row, &Row)| a.id == b.id;
+        let before = old.iter().zip(&rows).take_while(is_same).count();
+        let after = old[before..]
+            .iter()
+            .rev()
+            .zip(rows[before..].iter().rev())
+            .take_while(is_same)
+            .count();
+        let removed = old.len() - before - after;
+        let added = rows.len() - before - after;
+        if removed > 0 || added > 0 {
+            self.is_updating.set(true);
+            let range =
+                |length| NSIndexSet::indexSetWithIndexesInRange(NSRange::new(before, length));
+            self.table.beginUpdates();
+            let animation = NSTableViewAnimationOptions::EffectNone;
+            self.table
+                .removeRowsAtIndexes_withAnimation(&range(removed), animation);
+            self.table
+                .insertRowsAtIndexes_withAnimation(&range(added), animation);
+            self.table.endUpdates();
+            // What is above a row decides how much space it needs.
+            let next = before + added;
+            if next < rows.len() {
+                self.table
+                    .noteHeightOfRowsWithIndexesChanged(&NSIndexSet::indexSetWithIndex(next));
+            }
+            self.select_current(window);
+            self.is_updating.set(false);
+        }
+        for (index, row) in rows.iter().enumerate() {
+            // Only the rows that can be seen have views.
+            if let Some(cell) = self.cell_at(index) {
+                self.configure(app, window, &cell, row);
+            }
+        }
+    }
+
+    pub fn update_row(&self, app: &App, window: &Rc<BrowserWindow>, id: NodeId) {
+        let found = window
+            .rows
+            .borrow()
+            .iter()
+            .copied()
+            .enumerate()
+            .find(|(_, row)| row.id == id);
+        if let Some((index, row)) = found &&
+            let Some(cell) = self.cell_at(index)
+        {
+            self.configure(app, window, &cell, &row);
+        }
+    }
+
+    fn cell_at(&self, row: usize) -> Option<Retained<RowCell>> {
+        self.table
+            .viewAtColumn_row_makeIfNecessary(0, row as isize, false)?
+            .downcast::<RowCell>()
+            .ok()
+    }
+
+    pub fn configure(&self, app: &App, window: &BrowserWindow, cell: &RowCell, row: &Row) {
+        let library = app.library.borrow();
+        let tree = library.tree();
+        let Some(node) = tree.get(row.id) else {
+            return;
+        };
+        let page = window.page(row.id);
+        let is_in_project = tree
+            .get(tree.root_of(row.id))
+            .is_some_and(|root| root.kind == NodeKind::Project);
+        let content = RowContent {
+            node,
+            indent: row.depth.saturating_sub(usize::from(is_in_project)),
+            has_children: row.has_children,
+            is_expanded: row.is_expanded,
+            is_awake: page.is_some(),
+            is_loading: page.is_some_and(|page| page.is_loading.get()),
+            icon: app.icons.get(&node.url),
+        };
+        let editor = self
+            .editor
+            .borrow()
+            .as_ref()
+            .filter(|editor| editor.id == row.id)
+            .map(|editor| editor.field.clone());
+        cell.configure(&content, editor);
+    }
+
+    fn select_current(&self, window: &BrowserWindow) {
+        let row = window
+            .rows
+            .borrow()
+            .iter()
+            .position(|row| Some(row.id) == window.selected.get());
+        match row {
+            Some(row) => self
+                .table
+                .selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(row), false),
+            // SAFETY: The sender is not used.
+            None => unsafe { self.table.deselectAll(None) },
+        }
+    }
+
+    /// Highlight the selected row, and scroll to it.
+    pub fn show_selection(&self, _: &App, window: &BrowserWindow) {
+        self.is_updating.set(true);
+        self.select_current(window);
+        self.is_updating.set(false);
+        let row = self.table.selectedRow();
+        if row >= 0 {
+            self.table.scrollRowToVisible(row);
+        }
+    }
+
+    // Changing rows in place
+
+    pub fn is_editing(&self) -> bool {
+        self.editor.borrow().is_some()
+    }
+
+    pub fn is_editor(&self, field: &NSTextField) -> bool {
+        self.editor
+            .borrow()
+            .as_ref()
+            .is_some_and(|editor| std::ptr::eq(&*editor.field, field))
+    }
+
+    /// Turn the name of a row into a text field.
+    pub fn edit(
+        &self,
+        app: &App,
+        window: &Rc<BrowserWindow>,
+        id: NodeId,
+        kind: EditKind,
+        is_new: Option<Option<NodeId>>,
+    ) {
+        self.finish_editing(app, window, false);
+        let text = {
+            let library = app.library.borrow();
+            let Some(node) = library.tree().get(id) else {
+                return;
+            };
+            match kind {
+                EditKind::Address if node.kind != NodeKind::Page => return,
+                EditKind::Address => node.url.clone(),
+                EditKind::Name if is_new.is_some() => String::new(),
+                EditKind::Name => node.label().to_owned(),
+                EditKind::Icon => String::new(),
+            }
+        };
+        let field = NSTextField::new(app.mtm);
+        field.setStringValue(&ui::string(&text));
+        field.setPlaceholderString(Some(&ui::string(match kind {
+            EditKind::Address => "Search or enter address",
+            EditKind::Name => "Name",
+            EditKind::Icon => "Pick an emoji",
+        })));
+        field.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        field.setBezelStyle(objc2_app_kit::NSTextFieldBezelStyle::RoundedBezel);
+        field.setUsesSingleLineMode(true);
+        if let Some(cell) = field.cell() {
+            cell.setScrollable(true);
+        }
+        // SAFETY: The controller lives as long as the window.
+        unsafe {
+            field.setDelegate(Some(ProtocolObject::from_ref(&*window.controller)));
+        }
+        *self.editor.borrow_mut() = Some(Editor {
+            id,
+            kind,
+            field: field.clone(),
+            is_new,
+        });
+        let library = app.library.borrow();
+        window.outline.borrow_mut().reveal(library.tree(), id);
+        drop(library);
+        window.refresh(app);
+
+        let row = window.rows.borrow().iter().position(|row| row.id == id);
+        if let Some(row) = row {
+            self.table.scrollRowToVisible(row as isize);
+            // Make sure that there is a view, so that the field is in the window.
+            self.table
+                .viewAtColumn_row_makeIfNecessary(0, row as isize, true);
+        }
+        self.update_row(app, window, id);
+        window.ns.makeFirstResponder(Some(&field));
+        if kind == EditKind::Icon {
+            NSApplication::sharedApplication(app.mtm).orderFrontCharacterPalette(None);
+        }
+    }
+
+    /// The user typed into the field. Picking an emoji is all that it takes to set an icon.
+    pub fn editor_changed(&self, app: &App, window: &Rc<BrowserWindow>) {
+        let is_done = self.editor.borrow().as_ref().is_some_and(|editor| {
+            editor.kind == EditKind::Icon &&
+                markdown::is_emoji(editor.field.stringValue().to_string().trim())
+        });
+        if is_done {
+            self.finish_editing(app, window, true);
+        }
+    }
+
+    /// The field lost the focus. Names are kept, as in the Finder, but addresses that were not
+    /// confirmed are not opened.
+    pub fn editor_left(&self, app: &App, window: &Rc<BrowserWindow>) {
+        let keeps_text = self
+            .editor
+            .borrow()
+            .as_ref()
+            .is_some_and(|editor| editor.kind == EditKind::Name);
+        self.finish_editing(app, window, keeps_text);
+    }
+
+    pub fn finish_editing(&self, app: &App, window: &Rc<BrowserWindow>, keeps_text: bool) {
+        let Some(editor) = self.editor.take() else {
+            return;
+        };
+        let text = editor.field.stringValue().to_string().trim().to_owned();
+        let had_focus = editor.field.currentEditor().is_some();
+        self.update_row(app, window, editor.id);
+        if had_focus {
+            window.ns.makeFirstResponder(None);
+        }
+        let (url, label) = {
+            let library = app.library.borrow();
+            let Some(node) = library.tree().get(editor.id) else {
+                return;
+            };
+            (node.url.clone(), node.label().to_owned())
+        };
+        match editor.kind {
+            EditKind::Address if keeps_text && !text.is_empty() => {
+                if text != url {
+                    window.go(app, editor.id, &text);
+                }
+            },
+            EditKind::Address => {
+                if let Some(previous) = editor.is_new.filter(|_| url.is_empty()) {
+                    window.discard(app, editor.id);
+                    if let Some(previous) = previous {
+                        window.select(app, previous);
+                    }
+                }
+            },
+            EditKind::Name if keeps_text && text != label => {
+                app.edit(|library| library.update(editor.id, |node| node.name = text));
+                for window in app.windows() {
+                    window.show_note_name(app);
+                }
+            },
+            EditKind::Icon if keeps_text => {
+                app.edit(|library| library.update(editor.id, |node| node.emoji = text));
+            },
+            _ => {},
+        }
+        window.focus_content();
+    }
+
+    /// Clicking an icon picks one, or removes the one that was picked.
+    pub fn toggle_icon(&self, app: &App, window: &Rc<BrowserWindow>, id: NodeId) {
+        let has_emoji = app
+            .library
+            .borrow()
+            .tree()
+            .get(id)
+            .is_some_and(|node| !node.emoji.is_empty());
+        match has_emoji {
+            true => {
+                app.edit(|library| library.update(id, |node| node.emoji = String::new()));
+            },
+            false => self.edit(app, window, id, EditKind::Icon, None),
+        }
+    }
+
+    pub fn return_to_locked_page(&self, app: &App, window: &Rc<BrowserWindow>, id: NodeId) {
+        let locked = {
+            let library = app.library.borrow();
+            library
+                .tree()
+                .get(id)
+                .filter(|node| {
+                    node.locked
+                        .as_ref()
+                        .is_some_and(|locked| *locked != node.url)
+                })
+                .and_then(|node| node.locked.clone())
+        };
+        if let Some(url) = locked {
+            window.go(app, id, &url);
+        }
+    }
+
+    // The menu of a row
+
+    pub fn row_menu(
+        &self,
+        app: &App,
+        window: &Rc<BrowserWindow>,
+        ids: Vec<NodeId>,
+    ) -> Retained<NSMenu> {
+        let mtm = app.mtm;
+        let menu = ui::menu(mtm);
+        let add =
+            |title: &str, is_enabled: bool, action: fn(&App, &Rc<BrowserWindow>, &[NodeId])| {
+                let window = Rc::downgrade(window);
+                let ids = ids.clone();
+                let item = ui::menu_item(title, is_enabled, mtm, move |_| {
+                    let (window, ids) = (window.clone(), ids.clone());
+                    defer(move |app| {
+                        if let Some(window) = window.upgrade() {
+                            action(app, &window, &ids);
+                        }
+                    });
+                });
+                menu.addItem(&item);
+            };
+        let separate = || menu.addItem(&NSMenuItem::separatorItem(mtm));
+
+        let library = app.library.borrow();
+        let tree = library.tree();
+        if ids.len() > 1 {
+            let count = ids.len();
+            add(
+                &format!("New Folder with {count} Tees"),
+                true,
+                |app, window, ids| match app.edit(|library| library.group(ids)) {
+                    Ok(folder) => {
+                        window.select(app, folder);
+                        window
+                            .sidebar
+                            .edit(app, window, folder, EditKind::Name, None);
+                    },
+                    Err(_) => {
+                        objc2_app_kit::NSBeep();
+                    },
+                },
+            );
+            add(
+                &format!("Copy {count} Tees as Markdown"),
+                true,
+                |app, _, ids| copy_markdown(app, ids),
+            );
+            separate();
+            add(
+                &format!("Delete {count} Tees…"),
+                true,
+                |app, window, ids| {
+                    window.delete(app, ids.to_vec(), true);
+                },
+            );
+            return menu;
+        }
+
+        let Some(node) = ids.first().and_then(|id| tree.get(*id)) else {
+            return menu;
+        };
+        let is_page = node.kind == NodeKind::Page;
+        let is_awake = window.page(node.id).is_some();
+        if is_page {
+            add("Edit Link", true, |app, window, ids| {
+                window
+                    .sidebar
+                    .edit(app, window, ids[0], EditKind::Address, None);
+            });
+            add("Copy Link", !node.url.is_empty(), |app, _, ids| {
+                if let Some(node) = app.library.borrow().tree().get(ids[0]) {
+                    ui::copy_text(&node.url);
+                }
+            });
+        }
+        add("Set Name", true, |app, window, ids| {
+            window
+                .sidebar
+                .edit(app, window, ids[0], EditKind::Name, None);
+        });
+        let icon_title = match node.emoji.is_empty() {
+            true => "Set Icon",
+            false => "Remove Icon",
+        };
+        add(icon_title, true, |app, window, ids| {
+            window.sidebar.toggle_icon(app, window, ids[0]);
+        });
+        separate();
+        if is_page {
+            add("Reload", is_awake, |app, window, ids| {
+                window.select(app, ids[0]);
+                window.reload(app, false);
+            });
+            let sleep = "Put to Sleep";
+            add(
+                sleep,
+                is_awake && window.selected.get() != Some(node.id),
+                |app, _, ids| {
+                    app.put_to_sleep(ids[0]);
+                },
+            );
+            separate();
+        }
+        add("New Subtee", true, |app, window, ids| {
+            let place = Place {
+                parent: Some(ids[0]),
+                index: 0,
+            };
+            window.add_row(app, NodeKind::Page, place);
+        });
+        if node.kind != NodeKind::Project {
+            add("New Side Tee", true, |app, window, ids| {
+                let place = app.library.borrow().tree().place_of(ids[0]);
+                if let Some(place) = place {
+                    let place = Place {
+                        index: place.index + 1,
+                        ..place
+                    };
+                    window.add_row(app, NodeKind::Page, place);
+                }
+            });
+        }
+        for (title, kind) in [
+            ("New Folder Inside", NodeKind::Folder),
+            ("New Note Inside", NodeKind::Note),
+        ] {
+            let action: fn(&App, &Rc<BrowserWindow>, &[NodeId]) = match kind {
+                NodeKind::Folder => {
+                    |app, window, ids| add_inside(app, window, ids, NodeKind::Folder)
+                },
+                _ => |app, window, ids| add_inside(app, window, ids, NodeKind::Note),
+            };
+            add(title, true, action);
+        }
+        add("Duplicate", true, |app, window, ids| {
+            if let Ok(copy) = app.edit(|library| library.duplicate(ids[0])) {
+                window.select(app, copy);
+            }
+        });
+        separate();
+        add("Copy as Markdown", true, |app, _, ids| {
+            copy_markdown(app, ids)
+        });
+        let lock_title = match node.is_locked() {
+            true => "Unlock",
+            false => "Lock",
+        };
+        add(lock_title, true, |app, _, ids| {
+            app.edit(|library| library.toggle_lock(ids[0]));
+        });
+        separate();
+        add("Delete", !node.is_locked(), |app, window, ids| {
+            window.delete(app, ids.to_vec(), false);
+        });
+        if !tree.children(Some(node.id)).is_empty() {
+            add(
+                "Delete with Subtees…",
+                !node.is_locked(),
+                |app, window, ids| {
+                    window.delete(app, ids.to_vec(), true);
+                },
+            );
+        }
+        menu
+    }
+
+    // Dragging
+
+    /// What a row stands for when it is dragged.
+    pub fn drag(&self, app: &App, window: &BrowserWindow, row: usize) -> Option<RowDragContent> {
+        let rows = window.rows.borrow();
+        let id = rows.get(row)?.id;
+        let selected = self.selected_rows();
+        let dragged: Vec<_> = match selected.contains(&row) {
+            true => selected
+                .iter()
+                .filter_map(|row| Some(rows.get(*row)?.id))
+                .collect(),
+            false => vec![id],
+        };
+        let is_first = !selected.contains(&row) || selected.first() == Some(&row);
+        let library = app.library.borrow();
+        let tree = library.tree();
+        Some(RowDragContent {
+            id,
+            markdown: is_first.then(|| markdown::export(tree, &dragged)),
+            file_name: tree.get(id)?.label().to_owned(),
+        })
+    }
+
+    /// Find out where something would end up if it was dropped now. The horizontal position of
+    /// the mouse decides between the rows that end at the same place.
+    pub fn drop_place(
+        &self,
+        tree: &LinkTree,
+        rows: &[Row],
+        row: usize,
+        operation: NSTableViewDropOperation,
+        x: f64,
+    ) -> Place {
+        if operation == NSTableViewDropOperation::On &&
+            let Some(row) = rows.get(row)
+        {
+            return Place {
+                parent: Some(row.id),
+                index: 0,
+            };
+        }
+        let top = Place {
+            parent: None,
+            index: 0,
+        };
+        let Some(above) = row.checked_sub(1).and_then(|row| rows.get(row)) else {
+            return top;
+        };
+        let below = rows.get(row);
+        if let Some(below) = below.filter(|below| below.depth > above.depth) {
+            return tree.place_of(below.id).unwrap_or(top);
+        }
+        let shallowest = below.map_or(0, |below| below.depth);
+        let is_in_project = tree
+            .get(tree.root_of(above.id))
+            .is_some_and(|root| root.kind == NodeKind::Project);
+        let wanted = ((x - 14.0) / 16.0).floor().max(0.0) as usize + usize::from(is_in_project);
+        let depth = wanted.clamp(shallowest, above.depth.max(shallowest));
+        let sibling = std::iter::once(above.id)
+            .chain(tree.ancestors(above.id))
+            .nth(above.depth - depth)
+            .and_then(|id| tree.place_of(id));
+        sibling.map_or(top, |place| Place {
+            index: place.index + 1,
+            ..place
+        })
+    }
+}
+
+fn add_inside(app: &App, window: &Rc<BrowserWindow>, ids: &[NodeId], kind: NodeKind) {
+    let place = Place {
+        parent: Some(ids[0]),
+        index: 0,
+    };
+    window.add_row(app, kind, place);
+}
+
+fn copy_markdown(app: &App, ids: &[NodeId]) {
+    ui::copy_text(&markdown::export(app.library.borrow().tree(), ids));
+}
+
+/// The parts of the methods above that return early, which the macro does not allow.
+impl SidebarTable {
+    fn menu_for_event_(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
+        let app = App::get()?;
+        let window = app.window_for(&*self.window()?)?;
+        let point = self.convertPoint_fromView(event.locationInWindow(), None);
+        let row = usize::try_from(self.rowAtPoint(point)).ok()?;
+        let id = window.rows.borrow().get(row)?.id;
+        let targets = match self.isRowSelected(row as isize) {
+            true => window.targets(),
+            false => vec![id],
+        };
+        Some(window.sidebar.row_menu(&app, &window, targets))
+    }
+}
+
+/// The parts of the methods above that return early, which the macro does not allow.
+impl RowDrag {
+    fn property_list_(&self, kind: &NSPasteboardType) -> Option<Retained<AnyObject>> {
+        let content = self.ivars();
+        if kind.to_string() == ROW_TYPE {
+            return Some(Retained::into_super(Retained::into_super(ui::string(
+                &content.id.0.to_string(),
+            ))));
+        }
+        // SAFETY: The constant is always there.
+        if *kind == *unsafe { NSPasteboardTypeString } {
+            let text = ui::string(content.markdown.as_deref()?);
+            return Some(Retained::into_super(Retained::into_super(text)));
+        }
+        // SAFETY: This passes on the same argument.
+        unsafe { msg_send![super(self), pasteboardPropertyListForType: kind] }
+    }
+}
