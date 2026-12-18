@@ -635,6 +635,7 @@ fn print_state(app: &App) {
                 node.url,
                 match &page {
                     Some(page) if page.is_loading.get() => " loading",
+                    Some(page) if page.is_playing.get() => " awake playing",
                     Some(_) => " awake",
                     None => "",
                 },

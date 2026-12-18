@@ -43,6 +43,7 @@ servo = { workspace = true, default-features = false, features = [
     "bundled",
     "clipboard",
     "js_jit",
+    "media-gstreamer",
     "subtlecrypto",
     "webgl",
 ] }

@@ -434,6 +434,7 @@ define_class!(
 );
 
 pub fn run() {
+    use_bundled_gstreamer();
     report_panics();
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -450,6 +451,25 @@ pub fn run() {
     let controller: Retained<AppController> = unsafe { msg_send![super(controller), init] };
     ns_app.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
     ns_app.run();
+}
+
+/// Keep GStreamer to the plugins inside the app, which Servo loads itself, instead of whatever
+/// is installed on this Mac.
+fn use_bundled_gstreamer() {
+    let registry = dirs::cache_dir().map(|caches| caches.join("T-Shirt/gstreamer-registry.bin"));
+    let settings = [
+        ("GST_PLUGIN_SYSTEM_PATH_1_0", Some(PathBuf::new())),
+        ("GST_PLUGIN_PATH_1_0", Some(PathBuf::new())),
+        ("GST_REGISTRY_1_0", registry),
+        // Looking at plugins in a separate process needs a helper that the app does not have.
+        ("GST_REGISTRY_FORK", Some(PathBuf::from("no"))),
+    ];
+    for (name, value) in settings {
+        if let Some(value) = value.filter(|_| std::env::var_os(name).is_none()) {
+            // SAFETY: No other thread exists yet, so nothing else reads the environment.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
 }
 
 /// Tell Servo about panics in its threads, so that it can give up on the page that is affected.
