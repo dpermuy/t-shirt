@@ -20,6 +20,7 @@ use objc2_core_graphics::{CGEvent, CGEventFlags, CGWindowImageOption, CGWindowLi
 use objc2_foundation::{NSDictionary, NSIndexSet, NSPoint, NSProcessInfo, NSSize};
 
 use crate::app::App;
+use crate::page::Playback;
 use crate::page_view::PageView;
 use crate::run_loop::defer_from_any_thread;
 use crate::ui;
@@ -484,6 +485,13 @@ fn mouse(
                     return;
                 }
             }
+            // Buttons in an app in the background do not act on clicks that are made up, so press
+            // them as if the click were real.
+            if let Some(button) = view.downcast_ref::<NSButton>() {
+                // SAFETY: The sender is not used.
+                unsafe { button.performClick(None) };
+                return;
+            }
             let is_page = view.downcast_ref::<PageView>().is_some();
             if !is_page {
                 // Other views wait for the button to be released before they return.
@@ -635,7 +643,8 @@ fn print_state(app: &App) {
                 node.url,
                 match &page {
                     Some(page) if page.is_loading.get() => " loading",
-                    Some(page) if page.is_playing.get() => " awake playing",
+                    Some(page) if page.playback.get() == Playback::Playing => " awake playing",
+                    Some(page) if page.playback.get() == Playback::Paused => " awake paused",
                     Some(_) => " awake",
                     None => "",
                 },

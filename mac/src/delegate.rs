@@ -9,9 +9,8 @@ use std::rc::Rc;
 use linktree::{LinkDecision, Node, NodeId, NodeKind, Place, decide_link, may_navigate};
 use servo::{
     AuthenticationRequest, CreateNewWebViewRequest, Cursor, Download, EmbedderControl,
-    EmbedderControlId, LoadStatus, MediaSessionEvent, MediaSessionPlaybackState, NavigationRequest,
-    NavigationSource, PermissionRequest, ScreenGeometry, ServoDelegate, ServoError, WebView,
-    WebViewDelegate,
+    EmbedderControlId, LoadStatus, MediaSessionEvent, NavigationRequest, NavigationSource,
+    PermissionRequest, ScreenGeometry, ServoDelegate, ServoError, WebView, WebViewDelegate,
 };
 use url::Url;
 
@@ -169,9 +168,9 @@ impl WebViewDelegate for Delegate {
         let MediaSessionEvent::PlaybackStateChange(state) = event else {
             return;
         };
-        with_page(webview, move |_, _, _, page| {
-            page.is_playing
-                .set(matches!(state, MediaSessionPlaybackState::Playing));
+        with_page(webview, move |app, window, node, page| {
+            page.playback.set(state.into());
+            window.sidebar.update_row(app, window, node);
         });
     }
 

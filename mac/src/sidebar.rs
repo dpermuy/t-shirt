@@ -23,6 +23,7 @@ use objc2_foundation::{
 
 use crate::app::App;
 use crate::cell::{RowCell, RowContent};
+use crate::page::Playback;
 use crate::run_loop::defer;
 use crate::ui::{self, LayoutView, rect};
 use crate::window::BrowserWindow;
@@ -400,7 +401,10 @@ impl Sidebar {
             has_children: row.has_children,
             is_expanded: row.is_expanded,
             is_awake: page.is_some(),
-            is_loading: page.is_some_and(|page| page.is_loading.get()),
+            is_loading: page.as_ref().is_some_and(|page| page.is_loading.get()),
+            playback: page
+                .as_ref()
+                .map_or(Playback::None, |page| page.playback.get()),
             icon: app.icons.get(&node.url),
         };
         let editor = self

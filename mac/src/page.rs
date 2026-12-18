@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use servo::WebView;
+use servo::{MediaSessionActionType, MediaSessionPlaybackState, WebView};
 
 pub struct Page {
     pub webview: WebView,
@@ -14,9 +14,28 @@ pub struct Page {
     /// Whether anything has been shown yet. Until then, links load in place.
     pub has_content: Cell<bool>,
     pub is_loading: Cell<bool>,
-    pub is_playing: Cell<bool>,
+    pub playback: Cell<Playback>,
     /// Why the page stopped working, if it did.
     pub crash: RefCell<Option<String>>,
+}
+
+/// Whether a page plays sound or video.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Playback {
+    #[default]
+    None,
+    Playing,
+    Paused,
+}
+
+impl From<MediaSessionPlaybackState> for Playback {
+    fn from(state: MediaSessionPlaybackState) -> Self {
+        match state {
+            MediaSessionPlaybackState::None_ => Self::None,
+            MediaSessionPlaybackState::Playing => Self::Playing,
+            MediaSessionPlaybackState::Paused => Self::Paused,
+        }
+    }
 }
 
 impl Page {
@@ -26,8 +45,18 @@ impl Page {
             last_used: Cell::default(),
             has_content: Cell::default(),
             is_loading: Cell::new(true),
-            is_playing: Cell::default(),
+            playback: Cell::default(),
             crash: RefCell::default(),
         }
+    }
+
+    /// Pause what the page plays, or play it again.
+    pub fn toggle_playback(&self) {
+        let action = match self.playback.get() {
+            Playback::Playing => MediaSessionActionType::Pause,
+            Playback::Paused => MediaSessionActionType::Play,
+            Playback::None => return,
+        };
+        self.webview.notify_media_session_action_event(action);
     }
 }
