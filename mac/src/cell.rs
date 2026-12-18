@@ -24,6 +24,7 @@ use objc2_foundation::{
     NSString, ns_string,
 };
 
+use crate::page::Playback;
 use crate::run_loop::defer;
 use crate::ui::{self, rect};
 
@@ -76,6 +77,7 @@ pub struct RowContent<'a> {
     pub is_expanded: bool,
     pub is_awake: bool,
     pub is_loading: bool,
+    pub playback: Playback,
     pub icon: Option<Retained<NSImage>>,
 }
 
@@ -89,6 +91,8 @@ pub struct Parts {
     icon: Retained<NSButton>,
     spinner: Retained<NSProgressIndicator>,
     label: Retained<NSTextField>,
+    /// Shows that the page plays sound or video, and pauses or plays it.
+    media: Retained<NSButton>,
     lock: Retained<NSButton>,
     add: Retained<NSButton>,
     more: Retained<NSButton>,
@@ -168,6 +172,7 @@ define_class!(
 enum CellAction {
     Toggle,
     Icon,
+    Media,
     Lock,
     Add,
     More,
@@ -210,6 +215,7 @@ impl RowCell {
             icon,
             spinner,
             label: ui::label("", 13.0, mtm),
+            media: cell_button("speaker.wave.2.fill", "Pause", CellAction::Media, mtm),
             lock: cell_button("lock.fill", "Locked", CellAction::Lock, mtm),
             add: cell_button("plus", "New Subtee", CellAction::Add, mtm),
             more: cell_button("ellipsis", "More", CellAction::More, mtm),
@@ -224,6 +230,7 @@ impl RowCell {
         this.addSubview(&parts.icon);
         this.addSubview(&parts.spinner);
         this.addSubview(&parts.label);
+        this.addSubview(&parts.media);
         for button in [&parts.lock, &parts.add, &parts.more, &parts.close] {
             this.addSubview(button);
         }
@@ -291,6 +298,12 @@ impl RowCell {
             .setAttributedStringValue(&row_text(node, content.is_awake));
         parts.label.setToolTip(Some(&ui::string(node.label())));
 
+        parts.media.setHidden(content.playback == Playback::None);
+        match content.playback {
+            Playback::Paused => ui::set_symbol(&parts.media, "speaker.slash.fill", "Play"),
+            _ => ui::set_symbol(&parts.media, "speaker.wave.2.fill", "Pause"),
+        }
+
         let has_drifted = node
             .locked
             .as_ref()
@@ -332,6 +345,13 @@ impl RowCell {
                 .spinner
                 .setFrame(rect(left + 2.0, middle(16.0), 16.0, 16.0));
             left += 26.0;
+        }
+        // The button stays in one place whether the row is hovered or not, so that it is easy to hit.
+        if !parts.media.isHidden() {
+            parts
+                .media
+                .setFrame(rect(left - 2.0, middle(20.0), 20.0, 20.0));
+            left += 22.0;
         }
 
         let is_editing = parts.editor.borrow().is_some();
@@ -384,6 +404,11 @@ impl RowCell {
             match action {
                 CellAction::Toggle => window.toggle_expanded(app, id),
                 CellAction::Icon => window.sidebar.toggle_icon(app, &window, id),
+                CellAction::Media => {
+                    if let Some(page) = window.page(id) {
+                        page.toggle_playback();
+                    }
+                },
                 CellAction::Lock => window.sidebar.return_to_locked_page(app, &window, id),
                 CellAction::Add => {
                     window.add_row(

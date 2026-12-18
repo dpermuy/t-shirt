@@ -34,7 +34,7 @@ use url::Url;
 use crate::app::App;
 use crate::controller::WindowController;
 use crate::delegate::end_of;
-use crate::page::Page;
+use crate::page::{Page, Playback};
 use crate::page_view::PageView;
 use crate::panels::Panel;
 use crate::run_loop::defer;
@@ -475,7 +475,9 @@ impl BrowserWindow {
         self.pages
             .borrow()
             .iter()
-            .filter(|(id, page)| Some(**id) != self.selected.get() && !page.is_playing.get())
+            .filter(|(id, page)| {
+                Some(**id) != self.selected.get() && page.playback.get() != Playback::Playing
+            })
             .map(|(id, page)| (*id, page.last_used.get()))
             .collect()
     }
