@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use servo::{MediaSessionActionType, MediaSessionPlaybackState, WebView};
+use servo::{MediaMetadata, MediaSessionActionType, MediaSessionPlaybackState, WebView};
 
 pub struct Page {
     pub webview: WebView,
@@ -15,6 +15,8 @@ pub struct Page {
     pub has_content: Cell<bool>,
     pub is_loading: Cell<bool>,
     pub playback: Cell<Playback>,
+    /// What the page says it plays.
+    pub metadata: RefCell<Option<MediaMetadata>>,
     /// Why the page stopped working, if it did.
     pub crash: RefCell<Option<String>>,
 }
@@ -46,6 +48,7 @@ impl Page {
             has_content: Cell::default(),
             is_loading: Cell::new(true),
             playback: Cell::default(),
+            metadata: RefCell::default(),
             crash: RefCell::default(),
         }
     }
@@ -58,5 +61,11 @@ impl Page {
             Playback::None => return,
         };
         self.webview.notify_media_session_action_event(action);
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        crate::media::forget(self.webview.id());
     }
 }

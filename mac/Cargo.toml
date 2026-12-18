@@ -51,3 +51,6 @@ serde_json = { workspace = true }
 servo-allocator = { workspace = true, features = ["use-jemalloc"] }
 objc2-uniform-type-identifiers = "0.3"
 url = { workspace = true }
+
+[dependencies]
+objc2-media-player = { version = "0.3", default-features = false, features = ["std", "block2", "MPNowPlayingInfoCenter", "MPRemoteCommandCenter", "MPRemoteCommand", "MPRemoteCommandEvent", "MPMediaItem"] }

@@ -553,6 +553,7 @@ fn start(mtm: MainThreadMarker) {
     for state in windows {
         app.open_window(state);
     }
+    crate::media::start();
     // Tests run while somebody uses the Mac, so they stay in the background.
     if !cfg!(feature = "automation") {
         #[allow(deprecated)] // The replacement does nothing when launched from a terminal.
