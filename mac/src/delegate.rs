@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::app::App;
 use crate::controls;
-use crate::page::Page;
+use crate::page::{Page, Playback};
 use crate::run_loop::defer;
 use crate::window::BrowserWindow;
 
@@ -106,6 +106,13 @@ impl WebViewDelegate for Delegate {
                 status,
                 LoadStatus::Started | LoadStatus::HeadParsed
             ));
+            // Media of the page that was there before stopped without saying so.
+            if status == LoadStatus::Started && page.playback.get() != Playback::None {
+                page.playback.set(Playback::None);
+                *page.metadata.borrow_mut() = None;
+                crate::media::forget(page.webview.id());
+                window.sidebar.update_row(app, window, node);
+            }
             let url = page.webview.url();
             let is_blank = url.as_ref().is_none_or(|url| url.as_str() == "about:blank");
             if status != LoadStatus::Started && !is_blank {
