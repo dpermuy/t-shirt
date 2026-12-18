@@ -20,6 +20,13 @@ readonly bundle="ports/tee/mac/bundle"
 if [[ -x "${HOME}/.cargo/bin/cargo" ]]; then
     export PATH="${HOME}/.cargo/bin:${PATH}"
 fi
+# Audio and video need the official GStreamer 1.28 for macOS, from gstreamer.freedesktop.org.
+readonly gstreamer="/Library/Frameworks/GStreamer.framework/Versions/1.0"
+if [[ ! -x "${gstreamer}/bin/pkg-config" ]]; then
+    echo "GStreamer is not installed. See ports/tee/README.md." >&2
+    exit 1
+fi
+export PATH="${gstreamer}/bin:${PATH}"
 cargo build --release --package t-shirt
 
 rm -rf "${app}"
@@ -29,14 +36,24 @@ cp "${bundle}/T-Shirt.icns" "${app}/Contents/Resources/T-Shirt.icns"
 cp LICENSE "${app}/Contents/Resources/LICENSE"
 strip -x -o "${app}/Contents/MacOS/t-shirt" target/release/t-shirt
 
+ports/tee/mac/bundle_gstreamer.py "${app}"
+
 # The app must not depend on anything that is only installed on this Mac.
-if otool -L "${app}/Contents/MacOS/t-shirt" | tail -n +2 |
-    grep -v -E '^\s+(/usr/lib/|/System/Library/)'; then
-    echo "The libraries above are not part of macOS." >&2
+for binary in "${app}/Contents/MacOS/t-shirt" "${app}/Contents/MacOS/lib/"*.dylib; do
+    if otool -L "${binary}" | tail -n +2 |
+        grep -v -E '^\s+(/usr/lib/|/System/Library/|@rpath/)'; then
+        echo "${binary} needs the libraries above, which are not part of macOS." >&2
+        exit 1
+    fi
+done
+if otool -l "${app}/Contents/MacOS/t-shirt" "${app}/Contents/MacOS/lib/"*.dylib |
+    grep -E '^\s+path /' | grep -v -E 'path /(usr/lib|System/Library)/'; then
+    echo "The app searches the folders above for libraries." >&2
     exit 1
 fi
 
 # This signature is enough for this Mac. Giving the app to others needs a developer account.
+codesign --force --sign - "${app}/Contents/MacOS/lib/"*.dylib
 codesign --force --sign - "${app}"
 codesign --verify --strict "${app}"
 echo "Created ${app} ($(du -sh "${app}" | cut -f1 | tr -d ' '))"
