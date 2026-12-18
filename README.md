@@ -12,7 +12,7 @@ ports/tee/mac/package.sh
 
 This creates `target/release/T-Shirt.app`, which contains everything that it needs. The first build takes a while, as it includes all of Servo. You need the Xcode command line tools and [rustup](https://rustup.rs). Homebrew's Rust does not work, because it ignores the version that Servo asks for.
 
-Audio and video need the official GStreamer 1.28 for macOS: install both the runtime and the development package from [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/download/#macos). `package.sh` copies the parts that Servo uses into the app, so the app itself runs on Macs without GStreamer. YouTube and other sites that stream through Media Source Extensions do not play, because Servo does not have them yet.
+Audio and video need the official GStreamer 1.28 for macOS: install both the runtime and the development package from [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/download/#macos). `package.sh` copies the parts that Servo uses into the app, so the app itself runs on Macs without GStreamer. YouTube and other sites that stream through Media Source Extensions do not play, because Servo does not have them yet. Tests of the app need to find GStreamer: run them with `DYLD_FALLBACK_LIBRARY_PATH=/Library/Frameworks/GStreamer.framework/Versions/1.0/lib`.
 
 Tees, sign-ins and settings are in `~/Library/Application Support/T-Shirt`. Set `T_SHIRT_DATA` to use a different folder, for example to try something without risking your own Tees.
 
