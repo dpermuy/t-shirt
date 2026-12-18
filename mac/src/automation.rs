@@ -266,6 +266,15 @@ fn run(app: &App, line: &str) {
             let ids = library.tree().children(None).to_vec();
             print!("{}", linktree::markdown::export(library.tree(), &ids));
         },
+        ("nowplaying", _) => println!("{}", crate::media::describe()),
+        ("mediakey", _) => {
+            let command = match rest {
+                "play" => crate::media::Command::Play,
+                "pause" => crate::media::Command::Pause,
+                _ => crate::media::Command::Toggle,
+            };
+            println!("mediakey {}", crate::media::run(command));
+        },
         ("js", _) => {
             let page = app.front_window().and_then(|window| window.current_page());
             match page {

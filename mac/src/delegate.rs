@@ -165,12 +165,21 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_media_session_event(&self, webview: WebView, event: MediaSessionEvent) {
-        let MediaSessionEvent::PlaybackStateChange(state) = event else {
-            return;
-        };
         with_page(webview, move |app, window, node, page| {
-            page.playback.set(state.into());
-            window.sidebar.update_row(app, window, node);
+            match event {
+                MediaSessionEvent::PlaybackStateChange(state) => {
+                    page.playback.set(state.into());
+                    window.sidebar.update_row(app, window, node);
+                },
+                MediaSessionEvent::SetMetadata(metadata) => {
+                    *page.metadata.borrow_mut() = Some(metadata);
+                },
+                MediaSessionEvent::SetPositionState(_) => return,
+            }
+            let library = app.library.borrow();
+            if let Some(node) = library.tree().get(node) {
+                crate::media::changed(node, page);
+            }
         });
     }
 
