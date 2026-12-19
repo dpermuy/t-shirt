@@ -443,6 +443,12 @@ fn run(app: &App, line: &str) {
         ("state", _) => print_state(app),
         ("frames", _) => print_frames(),
         ("scrollfor", [milliseconds, delta]) => scroll_for(*milliseconds, *delta),
+        ("scrollframes", [frames, delta]) => {
+            SCROLL_FRAMES.with(|scroll| scroll.set((*frames as usize, *delta)));
+            if let Some(window) = app.front_window() {
+                window.scroll_page_for_test(*delta);
+            }
+        },
 
         ("quit", _) => ns_app.terminate(None),
         _ => println!("unknown command"),
@@ -674,8 +680,26 @@ fn print_state(app: &App) {
 
 static PAINTS: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
 
+thread_local! {
+    /// How many more frames to scroll for, and by how much each.
+    static SCROLL_FRAMES: Cell<(usize, f64)> = const { Cell::new((0, 0.0)) };
+}
+
 /// Called every time a window shows a new frame of a page.
 pub fn record_paint() {
+    // Scroll once per frame, as a trackpad does.
+    let (frames, delta) = SCROLL_FRAMES.with(Cell::get);
+    if frames > 0 {
+        SCROLL_FRAMES.with(|scroll| scroll.set((frames - 1, delta)));
+        crate::run_loop::defer(move |app| {
+            if let Some(window) = app.front_window() {
+                window.scroll_page_for_test(delta);
+            }
+            if frames == 1 {
+                println!("scrolled");
+            }
+        });
+    }
     if let Ok(mut paints) = PAINTS.lock() {
         paints.push(std::time::Instant::now());
     }
