@@ -62,13 +62,8 @@ pub fn install(app: &App) {
     let plain = NSEventModifierFlags::Command;
 
     let menu = add_menu("T-Shirt");
-    system(
-        &menu,
-        "About T-Shirt",
-        sel!(orderFrontStandardAboutPanel:),
-        "",
-        plain,
-    );
+    system(&menu, "About T-Shirt", sel!(showAbout:), "", plain);
+    system(&menu, "Check for Updates…", sel!(checkForUpdates:), "", plain);
     separate(&menu);
     command(&menu, Command::Settings);
     separate(&menu);

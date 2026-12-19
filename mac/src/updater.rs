@@ -4,10 +4,11 @@
 
 //! Keeping T-Shirt up to date.
 //!
-//! At every launch a thread asks GitHub for the latest release. When that is newer than the
-//! running app, the thread downloads it, checks it and unpacks it next to the app. The main thread
-//! then puts it in the place of the running app, quits, and a small script opens the new app once
-//! this one is gone. Settings, pages and everything else live in Application Support, so they stay
+//! At every launch, and when the user chooses Check for Updates, a thread asks GitHub for the
+//! latest release. When that is newer than the running app, the app shows its notes and asks
+//! whether to install it. If so, a thread downloads it, checks it and unpacks it next to the app.
+//! The main thread then puts it in the place of the running app, quits, and a small script opens
+//! the new app once this one is gone. Settings, pages and everything else live in Application Support, so they stay
 //! as they are.
 //!
 //! Builds of your own have build number 0 and are never replaced.
@@ -16,13 +17,21 @@ use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use linktree::update;
+use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
-use objc2_foundation::{NSBundle, NSString, ns_string};
+use objc2_foundation::{NSBundle, NSString};
 
 use crate::app::App;
-use crate::run_loop;
+use crate::{run_loop, ui};
+
+/// The website of T-Shirt's maker.
+const WEBSITE: &str = "dylanpermuy.com";
+
+/// How much of a release's notes to show.
+const NOTES_LENGTH: usize = 1200;
 
 /// Where the new app is unpacked, next to the running one, so that moving it in place is a rename.
 const STAGING: &str = ".T-Shirt-update";
@@ -60,34 +69,201 @@ fn info(key: &str) -> Option<String> {
         .map(|value| value.to_string())
 }
 
-/// Look for an update in the background.
+/// Whether a look for an update is under way.
+static CHECKING: AtomicBool = AtomicBool::new(false);
+
+/// Show the About window: the icon, name and version, when this version was released, and where
+/// to find its maker.
+pub fn show_about(mtm: MainThreadMarker) {
+    use objc2_app_kit::{
+        NSAboutPanelOptionCredits, NSFont, NSFontAttributeName, NSLinkAttributeName,
+        NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment,
+    };
+    use objc2_foundation::{NSDictionary, NSMutableAttributedString, NSRange, NSURL};
+
+    let released = match (info("TShirtReleaseDate"), build()) {
+        (Some(date), 0) => format!("Built {}", long_date(&date)),
+        (Some(date), _) => format!("Released {}", long_date(&date)),
+        (None, _) => String::new(),
+    };
+    let text = format!("{released}\n{WEBSITE}");
+    let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&text));
+    let style = NSMutableParagraphStyle::new();
+    style.setAlignment(NSTextAlignment::Center);
+    let whole = NSRange::new(0, text.encode_utf16().count());
+    let link_start = text.encode_utf16().count() - WEBSITE.encode_utf16().count();
+    // SAFETY: The attributes have the types that AppKit expects.
+    unsafe {
+        credits.addAttribute_value_range(NSParagraphStyleAttributeName, &style, whole);
+        credits.addAttribute_value_range(
+            NSFontAttributeName,
+            &NSFont::systemFontOfSize(NSFont::smallSystemFontSize()),
+            whole,
+        );
+        if let Some(url) = NSURL::URLWithString(&NSString::from_str(&format!("https://{WEBSITE}")))
+        {
+            credits.addAttribute_value_range(
+                NSLinkAttributeName,
+                &url,
+                NSRange::new(link_start, WEBSITE.encode_utf16().count()),
+            );
+        }
+    }
+    // SAFETY: The credits are an attributed string, as AppKit expects.
+    let options = unsafe {
+        NSDictionary::from_slices(
+            &[NSAboutPanelOptionCredits],
+            &[&*credits as &objc2::runtime::AnyObject],
+        )
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: The options are those of the About panel.
+    unsafe { app.orderFrontStandardAboutPanelWithOptions(&options) };
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+}
+
+/// "2026-12-19" as "19 December 2026".
+fn long_date(date: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let mut parts = date.split('-');
+    let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next()) else {
+        return date.to_owned();
+    };
+    let month = month
+        .parse::<usize>()
+        .ok()
+        .and_then(|month| MONTHS.get(month.wrapping_sub(1)));
+    match (month, day.parse::<u32>()) {
+        (Some(month), Ok(day)) => format!("{day} {month} {year}"),
+        _ => date.to_owned(),
+    }
+}
+
+/// Look for an update when the app starts, and offer it if there is one.
 pub fn start() {
     if cfg!(feature = "automation") || std::env::var_os("T_SHIRT_NO_UPDATES").is_some() {
         return;
     }
-    let build = build();
     log::info!("This is T-Shirt {}", version());
-    if build == 0 {
-        return;
-    }
+    check(false);
+}
+
+/// Look for an update in the background and offer it if there is one. When `asked`, the user
+/// chose Check for Updates, so the answer is shown either way.
+pub fn check(asked: bool) {
+    let build = build();
     let app = PathBuf::from(NSBundle::mainBundle().bundlePath().to_string());
-    if app.extension().is_none_or(|extension| extension != "app") {
+    if build == 0 || app.extension().is_none_or(|extension| extension != "app") {
+        if asked {
+            tell(
+                "This T-Shirt does not update itself",
+                "It is a build of your own. Releases on GitHub update themselves.",
+            );
+        }
         return;
     }
-    let identifier = NSBundle::mainBundle()
-        .objectForInfoDictionaryKey(ns_string!("CFBundleIdentifier"))
-        .and_then(|value| value.downcast::<NSString>().ok())
-        .map(|value| value.to_string())
-        .unwrap_or_default();
+    if CHECKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let spawned = std::thread::Builder::new()
         .name("Updater".into())
-        .spawn(move || match prepare(&app, build, &identifier) {
-            Ok(Some(staged)) => run_loop::defer_from_any_thread(move |app| install(app, staged)),
-            Ok(None) => log::info!("T-Shirt is up to date"),
-            Err(error) => log::warn!("Could not update T-Shirt: {error}"),
+        .spawn(move || {
+            let result = latest(build);
+            CHECKING.store(false, Ordering::Release);
+            run_loop::defer_from_any_thread(move |_| match result {
+                Ok(Some(update)) => offer(app, update),
+                Ok(None) if asked => tell(
+                    "T-Shirt is up to date",
+                    &format!("You have the latest version, {}.", version()),
+                ),
+                Ok(None) => log::info!("T-Shirt is up to date"),
+                Err(error) if asked => tell("Could not look for updates", &error),
+                Err(error) => log::warn!("Could not look for updates: {error}"),
+            });
         });
     if let Err(error) = spawned {
-        log::warn!("Could not look for an update: {error}");
+        CHECKING.store(false, Ordering::Release);
+        log::warn!("Could not look for updates: {error}");
+    }
+}
+
+/// The latest release, if it is newer than the running app.
+fn latest(build: u32) -> Result<Option<update::Update>, String> {
+    // Tests offer releases of their own.
+    let releases = std::env::var("T_SHIRT_RELEASES").unwrap_or_else(|_| update::RELEASES.into());
+    Ok(update::update_from(&fetch(&releases)?, build))
+}
+
+/// Show what a new release brings and let the user choose whether to install it now.
+fn offer(app: PathBuf, update: update::Update) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let mut notes = update.notes.clone();
+    if notes.chars().count() > NOTES_LENGTH {
+        notes = notes.chars().take(NOTES_LENGTH).collect::<String>() + "…";
+    }
+    let message = format!(
+        "You have {}. T-Shirt will quit and open again, with your Tees and settings as they \
+         are.\n\n{notes}",
+        version()
+    );
+    let version = update.tag.trim_start_matches('v');
+    let version = match version.rsplit_once('-') {
+        Some((version, build)) => format!("{version} ({build})"),
+        None => version.to_owned(),
+    };
+    let title = format!("T-Shirt {version} is available");
+    ui::alert(
+        None,
+        &title,
+        &message,
+        &["Update", "Not Now"],
+        None,
+        mtm,
+        move |button| {
+            if button == 0 {
+                download(app, update);
+            }
+        },
+    );
+}
+
+/// Download, check and install an update the user accepted.
+fn download(app: PathBuf, update: update::Update) {
+    let identifier = info("CFBundleIdentifier").unwrap_or_default();
+    let spawned = std::thread::Builder::new()
+        .name("Updater".into())
+        .spawn(move || {
+            let staged = prepare(&app, &identifier, &update);
+            run_loop::defer_from_any_thread(move |app| match staged {
+                Ok(staged) => install(app, staged),
+                Err(error) => tell("Could not update T-Shirt", &error),
+            });
+        });
+    if let Err(error) = spawned {
+        tell("Could not update T-Shirt", &error.to_string());
+    }
+}
+
+/// Show a message about updating.
+fn tell(title: &str, message: &str) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        ui::alert(None, title, message, &["OK"], None, mtm, |_| {});
     }
 }
 
@@ -102,13 +278,7 @@ struct Staged {
     tag: String,
 }
 
-fn prepare(app: &Path, build: u32, identifier: &str) -> Result<Option<Staged>, String> {
-    // Tests offer releases of their own.
-    let releases = std::env::var("T_SHIRT_RELEASES").unwrap_or_else(|_| update::RELEASES.into());
-    let answer = fetch(&releases)?;
-    let Some(update) = update::update_from(&answer, build) else {
-        return Ok(None);
-    };
+fn prepare(app: &Path, identifier: &str, update: &update::Update) -> Result<Staged, String> {
     log::info!("Downloading T-Shirt {}", update.tag);
     let folder = app
         .parent()
@@ -117,7 +287,7 @@ fn prepare(app: &Path, build: u32, identifier: &str) -> Result<Option<Staged>, S
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir(&folder)
         .map_err(|error| format!("Could not write next to {}: {error}", app.display()))?;
-    let staged = unpack(&update, &folder, identifier).map(|new| Staged {
+    let staged = unpack(update, &folder, identifier).map(|new| Staged {
         app: app.to_owned(),
         new,
         folder: folder.clone(),
@@ -126,7 +296,7 @@ fn prepare(app: &Path, build: u32, identifier: &str) -> Result<Option<Staged>, S
     if staged.is_err() {
         let _ = fs::remove_dir_all(&folder);
     }
-    staged.map(Some)
+    staged
 }
 
 /// Download the update into `folder`, check it and unpack it. Returns the new app.
