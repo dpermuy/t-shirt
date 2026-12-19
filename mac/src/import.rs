@@ -9,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSButton, NSColor, NSFont, NSModalResponseOK, NSOpenPanel, NSScrollView,
+    NSBackingStoreType, NSButton, NSColor, NSModalResponseOK, NSOpenPanel, NSScrollView,
     NSTextDelegate, NSTextView, NSTextViewDelegate, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSObject, NSSize, ns_string};
@@ -129,9 +129,9 @@ fn create(mtm: MainThreadMarker) -> Retained<NSWindow> {
     window.setMinSize(NSSize::new(560.0, 320.0));
 
     let (source_scroll, source) = text_view(true, mtm);
-    source.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, 0.0)));
+    source.setFont(Some(&crate::ui::font(12.0, 0.0)));
     let (preview_scroll, preview) = text_view(false, mtm);
-    preview.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+    preview.setFont(Some(&crate::ui::font(13.0, 0.0)));
     let hint = ui::label(
         "Paste Markdown on the left. Headings become Projects and Folders.",
         12.0,

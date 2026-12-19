@@ -14,8 +14,8 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSBackingStoreType, NSButton, NSButtonType, NSColor, NSControlStateValueOn, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSFont, NSPopUpButton, NSScrollView, NSTextDelegate,
-    NSTextView, NSTextViewDelegate, NSWindow, NSWindowStyleMask,
+    NSEventMask, NSEventModifierFlags, NSPopUpButton, NSScrollView, NSTextDelegate, NSTextView,
+    NSTextViewDelegate, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSObject, ns_string};
 
@@ -96,7 +96,7 @@ fn create(app: &App) -> Retained<NSWindow> {
     let mut top = 16.0;
     let heading = |text: &str, top: f64| {
         let label = ui::label(text, 13.0, mtm);
-        label.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+        label.setFont(Some(&crate::ui::bold_font(13.0)));
         label.setFrame(rect(LEFT, top, WIDTH - 2.0 * LEFT, 18.0));
         view.addSubview(&label);
     };
@@ -182,7 +182,7 @@ fn create(app: &App) -> Retained<NSWindow> {
         .expect("This is what the method is for");
     sites.setRichText(false);
     sites.setAutomaticTextReplacementEnabled(false);
-    sites.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, 0.0)));
+    sites.setFont(Some(&crate::ui::font(12.0, 0.0)));
     sites.setString(&ui::string(&settings.excluded_sites.join("\n")));
     let controller = SettingsController::alloc(mtm).set_ivars(sites.clone());
     // SAFETY: This is the right signature for `init`.

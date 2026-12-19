@@ -37,9 +37,36 @@ pub fn symbol(name: &str, size: f64) -> Option<Retained<NSImage>> {
     image.imageWithSymbolConfiguration(&configuration)
 }
 
+/// The family of the app's own text, used when it is installed. It is never part of the app or of
+/// its sources: its license does not allow that.
+const FONT_FAMILY: &str = "ABCArealMono";
+
+/// The app's font at a size and an `NSFontWeight`: ABC Areal Mono when it is installed, else the
+/// system font.
+pub fn font(size: f64, weight: f64) -> Retained<NSFont> {
+    font_from(FONT_FAMILY, size, weight)
+}
+
+/// The app's bold font.
+pub fn bold_font(size: f64) -> Retained<NSFont> {
+    font(size, 0.4)
+}
+
+fn font_from(family: &str, size: f64, weight: f64) -> Retained<NSFont> {
+    let style = if weight >= 0.35 {
+        "Bold"
+    } else if weight >= 0.15 {
+        "Medium"
+    } else {
+        "Regular"
+    };
+    NSFont::fontWithName_size(&string(&format!("{family}-{style}")), size)
+        .unwrap_or_else(|| NSFont::systemFontOfSize_weight(size, weight))
+}
+
 pub fn label(text: &str, size: f64, mtm: MainThreadMarker) -> Retained<NSTextField> {
     let label = NSTextField::labelWithString(&string(text), mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize(size)));
+    label.setFont(Some(&font(size, 0.0)));
     label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     label
 }
@@ -277,4 +304,39 @@ impl LayoutView {
 /// Keep a reference to something that is only borrowed.
 pub fn keep<T: Message>(object: &T) -> Retained<T> {
     object.retain()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_falls_back_to_the_system_font() {
+        let font = font_from("NoSuchFont", 13.0, 0.0);
+        assert_eq!(
+            font.familyName().unwrap().to_string(),
+            NSFont::systemFontOfSize(13.0)
+                .familyName()
+                .unwrap()
+                .to_string()
+        );
+        assert_eq!(font.pointSize(), 13.0);
+    }
+
+    #[test]
+    fn font_picks_the_weight() {
+        // Only meaningful where ABC Areal Mono is installed.
+        if NSFont::fontWithName_size(&string("ABCArealMono-Regular"), 13.0).is_none() {
+            return;
+        }
+        assert_eq!(
+            font(13.0, 0.0).fontName().to_string(),
+            "ABCArealMono-Regular"
+        );
+        assert_eq!(
+            font(13.0, 0.23).fontName().to_string(),
+            "ABCArealMono-Medium"
+        );
+        assert_eq!(font(13.0, 0.4).fontName().to_string(), "ABCArealMono-Bold");
+    }
 }

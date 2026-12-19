@@ -19,7 +19,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSFont, NSSplitView,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSSplitView,
     NSSplitViewDividerStyle, NSTextField, NSTextView, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
     NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
@@ -984,7 +984,7 @@ impl NoteView {
         title.setBordered(false);
         title.setDrawsBackground(false);
         title.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
-        title.setFont(Some(&NSFont::boldSystemFontOfSize(26.0)));
+        title.setFont(Some(&crate::ui::bold_font(26.0)));
         title.setPlaceholderString(Some(ns_string!("Untitled Note")));
 
         let scroll = NSTextView::scrollableTextView(mtm);
@@ -996,7 +996,7 @@ impl NoteView {
         text.setDrawsBackground(false);
         text.setRichText(false);
         text.setAllowsUndo(true);
-        text.setFont(Some(&NSFont::systemFontOfSize(15.0)));
+        text.setFont(Some(&crate::ui::font(15.0, 0.0)));
         text.setTextColor(Some(&NSColor::labelColor()));
         text.setAutomaticQuoteSubstitutionEnabled(false);
         text.setAutomaticDashSubstitutionEnabled(false);

@@ -11,8 +11,7 @@ use linktree::{Command, DownloadState};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSBox, NSBoxType, NSButton, NSColor, NSFont, NSScrollView, NSSearchField, NSTextField,
-    NSWorkspace,
+    NSBox, NSBoxType, NSButton, NSColor, NSScrollView, NSSearchField, NSTextField, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSURL, ns_string};
 use servo::JSValue;
@@ -83,7 +82,7 @@ impl Panel {
             PanelKind::History => ("History", Command::ToggleHistory),
         };
         let title = ui::label(title, 11.0, mtm);
-        title.setFont(Some(&NSFont::boldSystemFontOfSize(11.0)));
+        title.setFont(Some(&crate::ui::bold_font(11.0)));
         title.setTextColor(Some(&NSColor::secondaryLabelColor()));
         view.addSubview(&title);
         let close = command_button("xmark", "Close", close, mtm);
