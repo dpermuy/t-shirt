@@ -48,6 +48,7 @@ const ENABLED_FEATURES: &[&str] = &[
     "layout_css_columns_enabled",
     "layout_css_container_queries_enabled",
     "layout_css_font_variations_enabled",
+    "layout_css_has_selector_enabled",
     "layout_css_writing_mode_enabled",
 ];
 
