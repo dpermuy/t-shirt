@@ -34,6 +34,7 @@ const ENABLED_FEATURES: &[&str] = &[
     "dom_fontface_enabled",
     "dom_indexeddb_enabled",
     "dom_intersection_observer_enabled",
+    "dom_media_source_enabled",
     "dom_offscreen_canvas_enabled",
     "dom_permissions_enabled",
     "dom_sanitizer_enabled",
