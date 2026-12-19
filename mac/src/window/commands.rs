@@ -123,6 +123,11 @@ impl BrowserWindow {
             Command::ToggleDownloads => is_open(PanelKind::Downloads),
             Command::ToggleFind => is_open(PanelKind::Find),
             Command::ToggleSidebar => !self.sidebar_hidden.get(),
+            Command::BlockAdsOnSite => self.current_page().is_some_and(|page| {
+                crate::ad_blocker::host_of(&page.webview)
+                    .is_some_and(|host| crate::ad_blocker::is_on_for(app, &host))
+            }),
+            Command::ToggleAdBlocker => app.library.borrow().settings().ad_blocker,
             Command::ToggleLinks => {
                 let library = app.library.borrow();
                 let node = self.selected.get().and_then(|id| library.tree().get(id));
@@ -175,6 +180,24 @@ impl BrowserWindow {
                 if let Some((url, title)) = page {
                     let _ = app.edit(|library| library.add_bookmark(&url, &title));
                 }
+            },
+            Command::BlockAdsOnSite => {
+                let host = self
+                    .current_page()
+                    .and_then(|page| crate::ad_blocker::host_of(&page.webview));
+                if let Some(host) = host {
+                    let blocks = !crate::ad_blocker::is_on_for(app, &host);
+                    if blocks && !app.library.borrow().settings().ad_blocker {
+                        // Blocking on one site means the blocker has to be on.
+                        app.change_settings(|settings| settings.ad_blocker = true);
+                    }
+                    app.change_settings(|settings| settings.set_blocks_ads_on(&host, blocks));
+                    self.reload(app, false);
+                }
+            },
+            Command::ToggleAdBlocker => {
+                app.change_settings(|settings| settings.ad_blocker = !settings.ad_blocker);
+                self.reload(app, false);
             },
             Command::Duplicate => {
                 if let Some(id) = selected &&
@@ -312,7 +335,7 @@ impl BrowserWindow {
             Command::ForceReload => self.reload(app, true),
             Command::FullScreen => self.ns.toggleFullScreen(None),
             // These are not about a window.
-            Command::Import | Command::Settings | Command::NewWindow => {},
+            Command::Import | Command::Settings | Command::Extensions | Command::NewWindow => {},
         }
     }
 

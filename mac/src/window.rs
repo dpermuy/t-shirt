@@ -433,6 +433,39 @@ impl BrowserWindow {
         }
     }
 
+    /// Show what the ad blocker does on the page that is showing.
+    pub fn update_shield(&self, app: &App) {
+        let page = self.current_page();
+        let host = page
+            .as_ref()
+            .and_then(|page| crate::ad_blocker::host_of(&page.webview));
+        let shield = &self.sidebar.shield;
+        let Some(host) = host else {
+            shield.setHidden(true);
+            return;
+        };
+        shield.setHidden(false);
+        let is_on = crate::ad_blocker::is_on_for(app, &host);
+        let blocked = page.map_or(0, |page| page.blocked.get());
+        let (symbol, title, help) = match is_on {
+            true => (
+                "shield.lefthalf.filled",
+                match blocked {
+                    0 => String::new(),
+                    count => format!(" {count}"),
+                },
+                format!("Blocked {blocked} ads and trackers. Click to allow them on {host}."),
+            ),
+            false => (
+                "shield.slash",
+                String::new(),
+                format!("The ad blocker is off on {host}. Click to turn it on."),
+            ),
+        };
+        ui::set_symbol(shield, symbol, &help);
+        shield.setTitle(&ui::string(&title));
+    }
+
     /// A row was clicked once: a bookmark opens in a new Tee.
     pub fn row_clicked(self: &Rc<Self>, app: &App, row: usize) {
         let id = self.rows.borrow().get(row).map(|row| row.id);
@@ -640,6 +673,7 @@ impl BrowserWindow {
         self.update_title(app);
         self.update_note(app);
         app.limit_awake_pages();
+        self.update_shield(app);
     }
 
     /// Let the keyboard act on the page or note rather than on the sidebar.

@@ -57,6 +57,8 @@ pub struct Sidebar {
     buttons: Vec<(Command, &'static str, Retained<NSButton>)>,
     /// The buttons at the bottom, which open the panels.
     panel_buttons: Vec<(Command, &'static str, Retained<NSButton>)>,
+    /// The ad blocker's button at the bottom, with what it blocked on the page.
+    pub shield: Retained<NSButton>,
     scroll: Retained<NSScrollView>,
     /// Find, downloads or history.
     pub panel: Retained<LayoutView>,
@@ -186,6 +188,10 @@ impl Sidebar {
             .into_iter()
             .map(|(command, help, symbol)| (command, help, command_button(command, symbol)))
             .collect();
+        let shield = command_button(Command::BlockAdsOnSite, "shield.lefthalf.filled");
+        shield.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
+        shield.setFont(Some(&crate::ui::font(11.0, 0.0)));
+        shield.setAlignment(objc2_app_kit::NSTextAlignment::Left);
         let panel_buttons: Vec<_> = [
             (Command::ToggleDownloads, "Downloads", "arrow.down.circle"),
             (Command::ToggleHistory, "History", "clock"),
@@ -231,6 +237,7 @@ impl Sidebar {
         for (_, _, button) in &panel_buttons {
             view.addSubview(button);
         }
+        view.addSubview(&shield);
 
         Self {
             view,
@@ -239,6 +246,7 @@ impl Sidebar {
             forward,
             buttons,
             panel_buttons,
+            shield,
             scroll,
             panel,
             panel_height: Rc::default(),
@@ -275,6 +283,7 @@ impl Sidebar {
             .map(|(_, _, button)| button.clone())
             .collect();
         let (scroll, panel) = (self.scroll.clone(), self.panel.clone());
+        let shield = self.shield.clone();
         let (table, panel_height) = (self.table.clone(), self.panel_height.clone());
         let has_title_bar = self.has_title_bar.clone();
         self.view.set_layout(move |view| {
@@ -300,6 +309,7 @@ impl Sidebar {
                 right -= 25.0;
                 button.setFrame(rect(right, footer + 3.0, 24.0, 24.0));
             }
+            shield.setFrame(rect(10.0, footer + 3.0, right - 20.0, 24.0));
             let bottom = footer - panel_height.get();
             scroll.setFrame(rect(0.0, top + 30.0, width, bottom - top - 30.0));
             table.sizeLastColumnToFit();

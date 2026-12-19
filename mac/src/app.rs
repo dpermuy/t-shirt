@@ -578,6 +578,7 @@ fn start(mtm: MainThreadMarker) {
     }
     crate::media::start();
     crate::updater::start();
+    crate::ad_blocker::start(&app);
     // Tests run while somebody uses the Mac, so they stay in the background.
     if !cfg!(feature = "automation") {
         #[allow(deprecated)] // The replacement does nothing when launched from a terminal.

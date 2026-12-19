@@ -10,7 +10,8 @@ use linktree::{LinkDecision, Node, NodeId, NodeKind, Place, decide_link, may_nav
 use servo::{
     AuthenticationRequest, CreateNewWebViewRequest, Cursor, Download, EmbedderControl,
     EmbedderControlId, LoadStatus, MediaSessionEvent, NavigationRequest, NavigationSource,
-    PermissionRequest, ScreenGeometry, ServoDelegate, ServoError, WebView, WebViewDelegate,
+    PermissionRequest, ScreenGeometry, ServoDelegate, ServoError, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewDelegate,
 };
 use url::Url;
 
@@ -112,8 +113,48 @@ impl WebViewDelegate for Delegate {
         });
     }
 
+    fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
+        let Some(app) = App::get() else {
+            return;
+        };
+        if !crate::ad_blocker::blocks(&app, &webview, &load.request) {
+            return;
+        }
+        // An empty answer rather than an error: pages that notice errors load themselves again
+        // to show their ads after all.
+        let (content_type, body) = crate::ad_blocker::stand_in(load.request.destination.as_str());
+        let url = load.request.url.clone().into_url();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static(content_type),
+        );
+        let mut response = load.intercept(WebResourceResponse::new(url).headers(headers));
+        if !body.is_empty() {
+            response.send_body_data(body.to_vec());
+        }
+        response.finish();
+        defer(move |app| {
+            if let Some((window, page)) = app.windows().into_iter().find_map(|window| {
+                let (_, page) = window.page_of(webview.id())?;
+                Some((window, page))
+            }) {
+                page.blocked.set(page.blocked.get() + 1);
+                window.update_shield(app);
+            }
+        });
+    }
+
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         with_page(webview, move |app, window, node, page| {
+            if status == LoadStatus::Started {
+                page.blocked.set(0);
+            }
+            if status == LoadStatus::HeadParsed &&
+                let Some(script) = crate::ad_blocker::hiding_script(app, &page.webview)
+            {
+                page.webview.evaluate_javascript(script, |_| {});
+            }
             page.is_loading.set(matches!(
                 status,
                 LoadStatus::Started | LoadStatus::HeadParsed
@@ -141,6 +182,7 @@ impl WebViewDelegate for Delegate {
                 }
             }
             window.refresh(app);
+            window.update_shield(app);
         });
     }
 
