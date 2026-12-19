@@ -12,9 +12,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSButton, NSColor, NSEvent, NSFilePromiseProvider, NSFocusRingType, NSFont,
-    NSMenu, NSMenuItem, NSPasteboard, NSPasteboardType, NSPasteboardTypeString,
-    NSPasteboardWriting, NSScrollView, NSTableColumn, NSTableView, NSTableViewAnimationOptions,
+    NSApplication, NSButton, NSColor, NSEvent, NSFilePromiseProvider, NSFocusRingType, NSMenu,
+    NSMenuItem, NSPasteboard, NSPasteboardType, NSPasteboardTypeString, NSPasteboardWriting,
+    NSScrollView, NSTableColumn, NSTableView, NSTableViewAnimationOptions,
     NSTableViewDropOperation, NSTableViewStyle, NSTextField,
 };
 use objc2_foundation::{
@@ -485,7 +485,7 @@ impl Sidebar {
             EditKind::Name => "Name",
             EditKind::Icon => "Pick an emoji",
         })));
-        field.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+        field.setFont(Some(&crate::ui::font(13.0, 0.0)));
         field.setBezelStyle(objc2_app_kit::NSTextFieldBezelStyle::RoundedBezel);
         field.setUsesSingleLineMode(true);
         if let Some(cell) = field.cell() {

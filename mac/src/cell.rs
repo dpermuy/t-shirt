@@ -266,11 +266,7 @@ impl RowCell {
 
         let title = match node.emoji.as_str() {
             "" => NSAttributedString::new(),
-            emoji => styled(
-                emoji,
-                &NSFont::systemFontOfSize(14.0),
-                &NSColor::labelColor(),
-            ),
+            emoji => styled(emoji, &crate::ui::font(14.0, 0.0), &NSColor::labelColor()),
         };
         let default_symbol = match node.kind {
             NodeKind::Folder => "folder",
@@ -454,11 +450,11 @@ fn row_text(node: &Node, is_awake: bool) -> Retained<NSAttributedString> {
     // SAFETY: The constants are always there.
     let (medium, semibold) = unsafe { (NSFontWeightMedium, NSFontWeightSemibold) };
     if node.kind == NodeKind::Project {
-        let font = NSFont::systemFontOfSize_weight(11.0, semibold);
+        let font = crate::ui::font(11.0, semibold);
         let text = node.label().to_uppercase();
         return styled(&text, &font, &NSColor::secondaryLabelColor());
     }
-    let font = NSFont::systemFontOfSize_weight(13.0, medium);
+    let font = crate::ui::font(13.0, medium);
     let color = match is_awake || node.kind != NodeKind::Page {
         true => NSColor::labelColor().colorWithAlphaComponent(0.85),
         false => NSColor::labelColor().colorWithAlphaComponent(0.6),
@@ -467,7 +463,7 @@ fn row_text(node: &Node, is_awake: bool) -> Retained<NSAttributedString> {
     result.appendAttributedString(&styled(node.label(), &font, &color));
     if !node.detail().is_empty() {
         let detail = format!("  {}", node.detail());
-        let font = NSFont::systemFontOfSize(13.0);
+        let font = crate::ui::font(13.0, 0.0);
         result.appendAttributedString(&styled(&detail, &font, &NSColor::tertiaryLabelColor()));
     }
     Retained::into_super(result)
