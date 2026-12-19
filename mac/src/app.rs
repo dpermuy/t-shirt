@@ -71,7 +71,7 @@ pub struct App {
     servo: RefCell<Option<Servo>>,
     /// Set together with `servo`.
     user_content: RefCell<Option<Rc<UserContentManager>>>,
-    data_directory: PathBuf,
+    pub data_directory: PathBuf,
     /// Goes up whenever a page is shown, to find the one that was used the longest ago.
     clock: Cell<u64>,
     /// Windows that belong to the app instead of showing the tree: settings and import.
