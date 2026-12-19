@@ -17,7 +17,9 @@ use objc2_app_kit::{
     NSApplicationTerminateReply, NSMenuItem, NSWindow,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
-use servo::{Opts, Preferences, Servo, ServoBuilder, UserContentManager, UserStyleSheet};
+use servo::{
+    Opts, Preferences, Servo, ServoBuilder, UserContentManager, UserScript, UserStyleSheet,
+};
 
 use crate::delegate::Delegate;
 use crate::downloads::Downloads;
@@ -120,6 +122,8 @@ impl App {
                 );
                 let content = UserContentManager::new(&servo);
                 content.add_stylesheet(Rc::new(styles));
+                // Servo has no Web Animations yet; this keeps sites that use them working.
+                content.add_script(Rc::new(UserScript::new(ANIMATE_SCRIPT.to_owned(), None)));
                 *self.user_content.borrow_mut() = Some(Rc::new(content));
                 servo
             })
@@ -525,6 +529,9 @@ fn save_regularly(_: MainThreadMarker) {
     // Let the system choose the moment, to save power.
     timer.setTolerance(SAVE_INTERVAL / 4.0);
 }
+
+/// A stand-in for `Element.animate()`, which Servo does not have yet.
+const ANIMATE_SCRIPT: &str = include_str!("animate.js");
 
 /// Where everything is kept. Tests use a directory of their own.
 fn data_directory() -> PathBuf {
