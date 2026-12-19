@@ -14,8 +14,8 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSBackingStoreType, NSButton, NSButtonType, NSColor, NSControlStateValueOn, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSPopUpButton, NSScrollView, NSTextDelegate, NSTextView,
-    NSTextViewDelegate, NSWindow, NSWindowStyleMask,
+    NSEventMask, NSEventModifierFlags, NSPopUpButton, NSScrollView, NSTabView, NSTabViewItem,
+    NSTextDelegate, NSTextView, NSTextViewDelegate, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSNotification, NSObject, ns_string};
 
@@ -23,7 +23,9 @@ use crate::app::App;
 use crate::run_loop::defer;
 use crate::ui::{self, LayoutView, rect};
 
-const WIDTH: f64 = 560.0;
+const WIDTH: f64 = 600.0;
+/// The width of what a tab shows: the tab view leaves a margin on both sides.
+const INNER: f64 = WIDTH - 24.0 - 20.0;
 const LEFT: f64 = 24.0;
 const ROW: f64 = 30.0;
 
@@ -71,10 +73,17 @@ define_class!(
 );
 
 pub fn show(app: &App) {
-    app.show_panel_window("settings", || create(app));
+    app.show_panel_window("settings", || create(app, GENERAL));
 }
 
-fn create(app: &App) -> Retained<NSWindow> {
+/// The tabs of the window, in order.
+const GENERAL: usize = 0;
+const SHORTCUTS: usize = 2;
+
+/// The height of what each tab shows.
+const HEIGHT: f64 = 440.0;
+
+fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     let mtm = app.mtm;
     let settings = app.settings();
     let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
@@ -82,7 +91,7 @@ fn create(app: &App) -> Retained<NSWindow> {
     let window = unsafe {
         let window = NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
-            rect(0.0, 0.0, WIDTH, 620.0),
+            rect(0.0, 0.0, WIDTH, HEIGHT + 60.0),
             style,
             NSBackingStoreType::Buffered,
             false,
@@ -92,27 +101,22 @@ fn create(app: &App) -> Retained<NSWindow> {
     };
     window.setTitle(ns_string!("Settings"));
 
-    let view = LayoutView::new(mtm);
-    let mut top = 16.0;
-    let heading = |text: &str, top: f64| {
-        let label = ui::label(text, 13.0, mtm);
-        label.setFont(Some(&crate::ui::bold_font(13.0)));
-        label.setFrame(rect(LEFT, top, WIDTH - 2.0 * LEFT, 18.0));
-        view.addSubview(&label);
-    };
-    let text = |text: &str, top: f64| {
+    let text = |view: &LayoutView, text: &str, top: f64| {
         let label = ui::label(text, 12.0, mtm);
         label.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        label.setFrame(rect(LEFT, top, WIDTH - 2.0 * LEFT, 16.0));
+        label.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 16.0));
         view.addSubview(&label);
     };
-    let name = |text: &str, top: f64| {
+    let name = |view: &LayoutView, text: &str, top: f64| {
         let label = ui::label(text, 13.0, mtm);
-        label.setFrame(rect(LEFT, top, 220.0, 18.0));
+        label.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 18.0));
         view.addSubview(&label);
     };
 
-    name("Search with", top + 4.0);
+    // General
+    let general = LayoutView::new(mtm);
+    let mut top = 20.0;
+    name(&general, "Search with", top + 4.0);
     let engines = NSPopUpButton::new(mtm);
     for engine in SEARCH_ENGINES {
         engines.addItemWithTitle(&ui::string(engine.name));
@@ -128,19 +132,16 @@ fn create(app: &App) -> Retained<NSWindow> {
             });
         }
     });
-    engines.setFrame(rect(250.0, top, 180.0, 26.0));
-    view.addSubview(&engines);
+    engines.setFrame(rect(INNER - LEFT - 180.0, top, 180.0, 26.0));
+    general.addSubview(&engines);
     top += 34.0;
 
-    name("Pages that stay loaded", top + 4.0);
+    name(&general, "Pages that stay loaded", top + 4.0);
     let awake = NSPopUpButton::new(mtm);
     for count in [2, 4, 8, 16, 32] {
         awake.addItemWithTitle(&ui::string(&count.to_string()));
     }
     awake.selectItemWithTitle(&ui::string(&settings.awake_pages.to_string()));
-    awake.setToolTip(Some(ns_string!(
-        "Other pages sleep to save memory. They load again when you select them."
-    )));
     ui::on_action(&awake, |sender| {
         let count = sender
             .downcast_ref::<NSPopUpButton>()
@@ -152,9 +153,14 @@ fn create(app: &App) -> Retained<NSWindow> {
             });
         }
     });
-    awake.setFrame(rect(250.0, top, 80.0, 26.0));
-    view.addSubview(&awake);
-    top += 34.0;
+    awake.setFrame(rect(INNER - LEFT - 180.0, top, 80.0, 26.0));
+    general.addSubview(&awake);
+    text(
+        &general,
+        "Other pages sleep to save memory until you select them.",
+        top + 32.0,
+    );
+    top += 70.0;
 
     let title_bar = ui::text_button("Show title bar", mtm, |sender| {
         let is_on = sender
@@ -167,13 +173,30 @@ fn create(app: &App) -> Retained<NSWindow> {
         title_bar.setState(NSControlStateValueOn);
     }
     title_bar.setFrame(rect(LEFT, top, 200.0, 20.0));
-    view.addSubview(&title_bar);
-    top += 36.0;
+    general.addSubview(&title_bar);
+    top += 48.0;
 
-    heading("Sites that open links in the same Tee", top);
+    name(
+        &general,
+        &format!("T-Shirt {}", crate::updater::version()),
+        top + 4.0,
+    );
+    let check = ui::text_button("Check for Updates…", mtm, |_| crate::updater::check(true));
+    check.setFrame(rect(INNER - LEFT - 186.0, top - 2.0, 186.0, 28.0));
+    general.addSubview(&check);
     text(
+        &general,
+        "T-Shirt also looks for a new version every time it starts.",
+        top + 32.0,
+    );
+
+    // Links
+    let links = LayoutView::new(mtm);
+    name(&links, "Sites that open links in the same Tee", 20.0);
+    text(
+        &links,
         "One per line. Use *.example.com to include everything under a site.",
-        top + 20.0,
+        42.0,
     );
     let scroll = NSTextView::scrollableTextView(mtm);
     let sites = scroll
@@ -188,14 +211,15 @@ fn create(app: &App) -> Retained<NSWindow> {
     // SAFETY: This is the right signature for `init`.
     let controller: Retained<SettingsController> = unsafe { msg_send![super(controller), init] };
     sites.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
-    scroll.setFrame(rect(LEFT, top + 42.0, WIDTH - 2.0 * LEFT, 110.0));
-    view.addSubview(&scroll);
-    top += 168.0;
+    scroll.setFrame(rect(LEFT, 66.0, INNER - 2.0 * LEFT, HEIGHT - 66.0 - 40.0));
+    links.addSubview(&scroll);
 
-    heading("Keyboard shortcuts", top);
+    // Shortcuts
+    let keys = LayoutView::new(mtm);
     text(
-        "Click a shortcut to change it, then press the new keys. Delete removes it.",
-        top + 20.0,
+        &keys,
+        "Click a shortcut, then press the new keys. Delete removes it.",
+        20.0,
     );
     let reset = ui::text_button("Use Defaults", mtm, move |_| {
         // The text view does not keep its delegate, so this closure does.
@@ -205,9 +229,8 @@ fn create(app: &App) -> Retained<NSWindow> {
             rebuild(app);
         });
     });
-    reset.setFrame(rect(WIDTH - LEFT - 118.0, top - 6.0, 124.0, 28.0));
-    view.addSubview(&reset);
-    top += 44.0;
+    reset.setFrame(rect(INNER - LEFT - 124.0, HEIGHT - 52.0, 124.0, 28.0));
+    keys.addSubview(&reset);
 
     let list = LayoutView::new(mtm);
     let shortcuts = Shortcuts(&settings);
@@ -226,18 +249,29 @@ fn create(app: &App) -> Retained<NSWindow> {
                 record(command, button);
             }
         });
-        button.setFrame(rect(WIDTH - 2.0 * LEFT - 170.0, row, 150.0, 28.0));
+        button.setFrame(rect(INNER - 2.0 * LEFT - 170.0, row, 150.0, 28.0));
         list.addSubview(&button);
         row += ROW;
     }
-    list.setFrame(rect(0.0, 0.0, WIDTH - 2.0 * LEFT - 4.0, row + 4.0));
+    list.setFrame(rect(0.0, 0.0, INNER - 2.0 * LEFT - 16.0, row + 4.0));
     let scroll = NSScrollView::new(mtm);
     scroll.setHasVerticalScroller(true);
     scroll.setDocumentView(Some(&list));
-    scroll.setFrame(rect(LEFT, top, WIDTH - 2.0 * LEFT, 620.0 - top - 20.0));
-    view.addSubview(&scroll);
+    scroll.setFrame(rect(LEFT, 44.0, INNER - 2.0 * LEFT, HEIGHT - 44.0 - 64.0));
+    keys.addSubview(&scroll);
 
-    window.setContentView(Some(&view));
+    let tabs = NSTabView::new(mtm);
+    for (label, view) in [("General", general), ("Links", links), ("Shortcuts", keys)] {
+        let item = NSTabViewItem::new();
+        item.setLabel(&ui::string(label));
+        item.setView(Some(&view));
+        tabs.addTabViewItem(&item);
+    }
+    tabs.selectTabViewItemAtIndex(tab as isize);
+    tabs.setFrame(rect(12.0, 12.0, WIDTH - 24.0, HEIGHT + 36.0));
+    let content = LayoutView::new(mtm);
+    content.addSubview(&tabs);
+    window.setContentView(Some(&content));
     window
 }
 
@@ -251,7 +285,7 @@ fn rebuild(app: &App) {
     drop(panels);
     let frame = old.frame();
     old.close();
-    let window = create(app);
+    let window = create(app, SHORTCUTS);
     window.setFrame_display(frame, true);
     app.panels.borrow_mut().push(("settings", window.clone()));
     window.makeKeyAndOrderFront(None);
