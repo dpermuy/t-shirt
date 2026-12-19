@@ -12,7 +12,11 @@ ports/tee/mac/package.sh
 
 This creates `target/release/T-Shirt.app`, which contains everything that it needs. The first build takes a while, as it includes all of Servo. You need the Xcode command line tools and [rustup](https://rustup.rs). Homebrew's Rust does not work, because it ignores the version that Servo asks for.
 
-Audio and video need the official GStreamer 1.28 for macOS: install both the runtime and the development package from [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/download/#macos). `package.sh` copies the parts that Servo uses into the app, so the app itself runs on Macs without GStreamer. YouTube and other sites that stream through Media Source Extensions do not play, because Servo does not have them yet. Tests of the app need to find GStreamer: run them with `DYLD_FALLBACK_LIBRARY_PATH=/Library/Frameworks/GStreamer.framework/Versions/1.0/lib`.
+Audio and video need the official GStreamer 1.28 for macOS: install both the runtime and the development package from [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/download/#macos). `package.sh` copies the parts that Servo uses into the app, so the app itself runs on Macs without GStreamer. Tests of the app need to find GStreamer: run them with `DYLD_FALLBACK_LIBRARY_PATH=/Library/Frameworks/GStreamer.framework/Versions/1.0/lib`.
+
+Media Source Extensions, which YouTube needs, come from GStreamer's MSE library. Its 1.28.10 release deadlocks on pages with separate audio and video, so `package.sh` builds it again from the official source with `mac/gstmse-unlock.patch` (`mac/build_gstmse.sh`, which also writes `target/gstmse-out` when given that folder) and puts that copy in the app. Run the backend's MSE tests with `DYLD_LIBRARY_PATH=target/gstmse-out` in front of the GStreamer path. After a GStreamer upgrade, check whether the patch is still needed.
+
+The app's own text uses ABC Areal Mono when it is installed (see `font` in `mac/src/ui.rs`). The font is never copied into the app or this repository: its license does not allow that.
 
 Tees, sign-ins and settings are in `~/Library/Application Support/T-Shirt`. Set `T_SHIRT_DATA` to use a different folder, for example to try something without risking your own Tees.
 
@@ -34,6 +38,8 @@ They are kept small, so that updates from Servo are easy to merge:
 - Downloads are handed to the app, if the `downloads_enabled` preference is set.
 - Cookies can be saved while Servo is running.
 - Dropdown menus stay open when their field gets the focus. This was a bug.
+- Media session actions go to the page they are sent to, and the media backend starts when a page first needs it.
+- Media Source Extensions (`MediaSource`, `SourceBuffer`, `SourceBufferList`), behind the `dom_media_source_enabled` preference, which T-Shirt turns on. The GStreamer backend implements them with GStreamer's MSE library; see `components/media/backends/gstreamer/mse`.
 
 ## Test
 
