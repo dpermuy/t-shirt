@@ -411,6 +411,16 @@ fn run(app: &App, line: &str) {
             println!("{titles:?}");
         },
         ("closewindow", _) => ns_window.performClose(None),
+        ("settingstab", [index]) => {
+            let panel = app.panels.borrow().last().map(|(_, window)| window.clone());
+            let tabs = panel
+                .and_then(|window| window.contentView())
+                .and_then(|view| view.subviews().firstObject())
+                .and_then(|view| view.downcast::<objc2_app_kit::NSTabView>().ok());
+            if let Some(tabs) = tabs {
+                tabs.selectTabViewItemAtIndex(*index as isize);
+            }
+        },
         ("panelshot", _) => {
             // The settings or import window, or a dialog.
             let sheet = ns_window.attachedSheet();
