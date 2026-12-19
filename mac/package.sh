@@ -5,7 +5,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Builds T-Shirt.app, which contains everything that it needs.
-# Usage: ports/tee/mac/package.sh [folder for the app, target/release by default]
+# Usage: [T_SHIRT_BUILD=<build number>] ports/tee/mac/package.sh [folder for the app, target/release by default]
 
 set -o errexit
 set -o nounset
@@ -32,6 +32,8 @@ cargo build --release --package t-shirt
 rm -rf "${app}"
 mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
 cp "${bundle}/Info.plist" "${app}/Contents/Info.plist"
+# Releases count up from 1 and update themselves; build 0, a build of your own, never does.
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${T_SHIRT_BUILD:-0}" "${app}/Contents/Info.plist"
 cp "${bundle}/T-Shirt.icns" "${app}/Contents/Resources/T-Shirt.icns"
 cp LICENSE "${app}/Contents/Resources/LICENSE"
 strip -x -o "${app}/Contents/MacOS/t-shirt" target/release/t-shirt

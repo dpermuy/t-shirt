@@ -25,7 +25,7 @@ Tees, sign-ins and settings are in `~/Library/Application Support/T-Shirt`. Set 
 | Folder | Contents |
 |---|---|
 | `core` | The `linktree` crate: the tree, saving, undo, shortcuts and Markdown. It knows nothing about Macs or Servo, so versions for Windows and Linux can use it as it is. |
-| `mac` | The app. `app.rs` owns everything, `window.rs` is a browser window, `sidebar.rs` and `cell.rs` are its rows, `page_view.rs` is where Servo draws, and `delegate.rs` is what Servo reports. |
+| `mac` | The app. `app.rs` owns everything, `window.rs` is a browser window, `sidebar.rs` and `cell.rs` are its rows, `page_view.rs` is where Servo draws, and `delegate.rs` is what Servo reports. `updater.rs` installs new releases, which `core/src/update.rs` picks. |
 
 Servo calls the app while it is busy. Never call back into Servo or show a dialog from there: use `defer`, as explained in `mac/src/run_loop.rs`.
 

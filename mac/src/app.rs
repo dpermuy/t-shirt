@@ -555,6 +555,7 @@ fn start(mtm: MainThreadMarker) {
         app.open_window(state);
     }
     crate::media::start();
+    crate::updater::start();
     // Tests run while somebody uses the Mac, so they stay in the background.
     if !cfg!(feature = "automation") {
         #[allow(deprecated)] // The replacement does nothing when launched from a terminal.
