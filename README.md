@@ -16,7 +16,7 @@ Audio and video need the official GStreamer 1.28 for macOS: install both the run
 
 Media Source Extensions, which YouTube needs, come from GStreamer's MSE library. Its 1.28.10 release deadlocks on pages with separate audio and video, so `package.sh` builds it again from the official source with `mac/gstmse-unlock.patch` (`mac/build_gstmse.sh`, which also writes `target/gstmse-out` when given that folder) and puts that copy in the app. Run the backend's MSE tests with `DYLD_LIBRARY_PATH=target/gstmse-out` in front of the GStreamer path. After a GStreamer upgrade, check whether the patch is still needed.
 
-The app's own text uses ABC Areal Mono when it is installed (see `font` in `mac/src/ui.rs`). The font is never copied into the app or this repository: its license does not allow that.
+The app's own text uses ABC Areal Mono (see `font` in `mac/src/ui.rs`). Its license allows it inside the app but not in this repository, so `mac/package.sh` copies it from the fonts of the Mac that builds the app, or from the folder in `T_SHIRT_FONTS`. Without it, the app uses the system font.
 
 Tees, sign-ins and settings are in `~/Library/Application Support/T-Shirt`. Set `T_SHIRT_DATA` to use a different folder, for example to try something without risking your own Tees.
 
