@@ -16,6 +16,8 @@ use crate::{run_loop, ui};
 #[derive(Clone, Copy)]
 pub struct Browser {
     pub name: &'static str,
+    /// Its apps, any of which shows that it is installed.
+    apps: &'static [&'static str],
     kind: Kind,
 }
 
@@ -27,29 +29,58 @@ enum Kind {
     Firefox,
 }
 
+const fn chromium(
+    name: &'static str,
+    app: &'static [&'static str],
+    folder: &'static str,
+) -> Browser {
+    Browser {
+        name,
+        apps: app,
+        kind: Kind::Chromium(folder),
+    }
+}
+
 const BROWSERS: &[Browser] = &[
     Browser {
         name: "Safari",
+        apps: &["Safari.app", "Safari Technology Preview.app"],
         kind: Kind::Safari,
     },
-    Browser {
-        name: "Chrome",
-        kind: Kind::Chromium("Google/Chrome"),
-    },
-    Browser {
-        name: "Arc",
-        kind: Kind::Chromium("Arc/User Data"),
-    },
-    Browser {
-        name: "Brave",
-        kind: Kind::Chromium("BraveSoftware/Brave-Browser"),
-    },
-    Browser {
-        name: "Edge",
-        kind: Kind::Chromium("Microsoft Edge"),
-    },
+    chromium("Chrome", &["Google Chrome.app"], "Google/Chrome"),
+    chromium(
+        "Chrome Beta",
+        &["Google Chrome Beta.app"],
+        "Google/Chrome Beta",
+    ),
+    chromium(
+        "Chrome Dev",
+        &["Google Chrome Dev.app"],
+        "Google/Chrome Dev",
+    ),
+    chromium(
+        "Chrome Canary",
+        &["Google Chrome Canary.app"],
+        "Google/Chrome Canary",
+    ),
+    chromium("Chromium", &["Chromium.app"], "Chromium"),
+    chromium("Arc", &["Arc.app"], "Arc/User Data"),
+    chromium("Dia", &["Dia.app"], "Dia/User Data"),
+    chromium(
+        "Brave",
+        &["Brave Browser.app"],
+        "BraveSoftware/Brave-Browser",
+    ),
+    chromium("Edge", &["Microsoft Edge.app"], "Microsoft Edge"),
+    chromium("Vivaldi", &["Vivaldi.app"], "Vivaldi"),
+    chromium("Opera", &["Opera.app"], "com.operasoftware.Opera"),
     Browser {
         name: "Firefox",
+        apps: &[
+            "Firefox.app",
+            "Firefox Developer Edition.app",
+            "Firefox Nightly.app",
+        ],
         kind: Kind::Firefox,
     },
 ];
@@ -63,80 +94,145 @@ fn application_support() -> PathBuf {
 }
 
 impl Browser {
-    /// Where the browser keeps its bookmarks, if it is installed.
-    fn file(&self) -> Option<PathBuf> {
-        let file = match self.kind {
-            // Safari's folder is always there, but reading it needs Full Disk Access.
-            Kind::Safari => library().join("Safari/Bookmarks.plist"),
-            Kind::Chromium(folder) => application_support().join(folder).join("Default/Bookmarks"),
-            Kind::Firefox => firefox_places()?,
-        };
+    /// The folder with everything the browser keeps.
+    fn folder(&self) -> PathBuf {
         match self.kind {
-            Kind::Safari => Some(file),
-            _ => file.exists().then_some(file),
+            Kind::Safari => library().join("Safari"),
+            Kind::Chromium(folder) => application_support().join(folder),
+            Kind::Firefox => application_support().join("Firefox/Profiles"),
         }
     }
 
-    fn read(&self, file: &Path) -> Result<Vec<Imported>, String> {
-        match self.kind {
-            Kind::Safari => {
-                let output = Command::new("/usr/bin/plutil")
-                    .args(["-convert", "xml1", "-o", "-"])
-                    .arg(file)
-                    .output()
-                    .map_err(|error| error.to_string())?;
-                if !output.status.success() {
-                    return Err(FULL_DISK_ACCESS.into());
-                }
-                bookmarks::from_safari(&String::from_utf8_lossy(&output.stdout))
-            },
+    /// Whether the browser is on this Mac. Its folder may be there but closed to other apps, so
+    /// its app counts too.
+    fn is_installed(&self) -> bool {
+        let home = dirs::home_dir().unwrap_or_default();
+        let has_app = self.apps.iter().any(|app| {
+            Path::new("/Applications").join(app).exists() ||
+                home.join("Applications").join(app).exists()
+        });
+        has_app || self.folder().exists()
+    }
+
+    /// The bookmarks of every profile. With several profiles, each gets a folder of its own.
+    fn read(&self) -> Result<Vec<Imported>, String> {
+        let mut profiles = match self.kind {
+            Kind::Safari => return read_safari(&self.folder().join("Bookmarks.plist")),
             Kind::Chromium(_) => {
-                let json = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
-                bookmarks::from_chrome(&json)
+                // Opera keeps one profile right in its folder, the others one in each folder.
+                let mut files = vec![(String::new(), self.folder().join("Bookmarks"))];
+                files.extend(
+                    self.subfolders()?
+                        .into_iter()
+                        .map(|(name, path)| (name, path.join("Bookmarks"))),
+                );
+                files
+                    .into_iter()
+                    .filter(|(_, file)| file.exists())
+                    .map(|(name, file)| {
+                        let json =
+                            std::fs::read_to_string(&file).map_err(|error| self.explain(error))?;
+                        Ok((name, bookmarks::from_chrome(&json)?))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
             },
-            Kind::Firefox => {
-                // Firefox locks its database while it runs, so read a copy, with its journal.
-                let copy = std::env::temp_dir()
-                    .join(format!("T-Shirt Firefox bookmarks {}", std::process::id()));
-                std::fs::create_dir_all(&copy).map_err(|error| error.to_string())?;
-                let places = copy.join("places.sqlite");
-                let result = std::fs::copy(file, &places)
-                    .map_err(|error| error.to_string())
-                    .and_then(|_| {
-                        let journal = file.with_file_name("places.sqlite-wal");
-                        if journal.exists() {
-                            let _ = std::fs::copy(&journal, copy.join("places.sqlite-wal"));
-                        }
-                        bookmarks::from_firefox(&places)
-                    });
-                let _ = std::fs::remove_dir_all(&copy);
-                result
-            },
+            Kind::Firefox => self
+                .subfolders()?
+                .into_iter()
+                .map(|(name, path)| (name, path.join("places.sqlite")))
+                .filter(|(_, places)| places.exists())
+                .map(|(name, places)| {
+                    // Firefox profiles are named like "x1y2z3.default-release".
+                    let name = name
+                        .split_once('.')
+                        .map_or(name.clone(), |(_, name)| name.to_owned());
+                    Ok((name, read_firefox(&places)?))
+                })
+                .collect::<Result<Vec<_>, String>>()?,
+        };
+        profiles.retain(|(_, items)| !items.is_empty());
+        Ok(match profiles.len() {
+            1 => profiles.remove(0).1,
+            _ => profiles
+                .into_iter()
+                .map(|(name, items)| Imported::folder(name, items))
+                .collect(),
+        })
+    }
+
+    /// The folders in the browser's folder, by name.
+    fn subfolders(&self) -> Result<Vec<(String, PathBuf)>, String> {
+        let mut folders: Vec<_> = std::fs::read_dir(self.folder())
+            .map_err(|error| self.explain(error))?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            })
+            .collect();
+        folders.sort();
+        Ok(folders)
+    }
+
+    /// What to say when the browser's files cannot be read.
+    fn explain(&self, error: std::io::Error) -> String {
+        match error.kind() {
+            std::io::ErrorKind::PermissionDenied => format!(
+                "macOS keeps the data of {} private. To bring its bookmarks over, open System \
+                 Settings, then Privacy & Security, then Full Disk Access, turn it on for T-Shirt, \
+                 and try again.",
+                self.name
+            ),
+            std::io::ErrorKind::NotFound => format!("{} has no bookmarks on this Mac.", self.name),
+            _ => error.to_string(),
         }
     }
+}
+
+fn read_safari(file: &Path) -> Result<Vec<Imported>, String> {
+    let output = Command::new("/usr/bin/plutil")
+        .args(["-convert", "xml1", "-o", "-"])
+        .arg(file)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(FULL_DISK_ACCESS.into());
+    }
+    bookmarks::from_safari(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Firefox locks its database while it runs, so read a copy, with its journal.
+fn read_firefox(places: &Path) -> Result<Vec<Imported>, String> {
+    let copy =
+        std::env::temp_dir().join(format!("T-Shirt Firefox bookmarks {}", std::process::id()));
+    std::fs::create_dir_all(&copy).map_err(|error| error.to_string())?;
+    let copied = copy.join("places.sqlite");
+    let result = std::fs::copy(places, &copied)
+        .map_err(|error| error.to_string())
+        .and_then(|_| {
+            let journal = places.with_file_name("places.sqlite-wal");
+            if journal.exists() {
+                let _ = std::fs::copy(&journal, copy.join("places.sqlite-wal"));
+            }
+            bookmarks::from_firefox(&copied)
+        });
+    let _ = std::fs::remove_dir_all(&copy);
+    result
 }
 
 const FULL_DISK_ACCESS: &str = "macOS keeps Safari's bookmarks private. To bring them over, open \
     System Settings, then Privacy & Security, then Full Disk Access, turn it on for T-Shirt, and \
     try again.";
 
-/// The places database of the Firefox profile used last.
-fn firefox_places() -> Option<PathBuf> {
-    let profiles = application_support().join("Firefox/Profiles");
-    std::fs::read_dir(profiles)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path().join("places.sqlite"))
-        .filter(|places| places.exists())
-        .max_by_key(|places| places.metadata().and_then(|data| data.modified()).ok())
-}
-
 /// The browsers that are on this Mac.
 pub fn browsers() -> Vec<Browser> {
     BROWSERS
         .iter()
         .copied()
-        .filter(|browser| browser.file().is_some())
+        .filter(Browser::is_installed)
         .collect()
 }
 
@@ -146,10 +242,7 @@ pub fn import(index: usize) {
         return;
     };
     std::thread::spawn(move || {
-        let result = browser
-            .file()
-            .ok_or_else(|| format!("{} has no bookmarks on this Mac.", browser.name))
-            .and_then(|file| browser.read(&file));
+        let result = browser.read();
         run_loop::defer_from_any_thread(move |app| finish(app, browser, result));
     });
 }
