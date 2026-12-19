@@ -37,12 +37,12 @@ pub fn symbol(name: &str, size: f64) -> Option<Retained<NSImage>> {
     image.imageWithSymbolConfiguration(&configuration)
 }
 
-/// The family of the app's own text, used when it is installed. It is never part of the app or of
-/// its sources: its license does not allow that.
+/// The family of the app's own text. Releases carry it inside the app, which their build copies
+/// from the Mac that builds them: its license allows that, but not keeping it in these sources.
 const FONT_FAMILY: &str = "ABCArealMono";
 
-/// The app's font at a size and an `NSFontWeight`: ABC Areal Mono when it is installed, else the
-/// system font.
+/// The app's font at a size and an `NSFontWeight`: ABC Areal Mono when the app has it or it is
+/// installed, else the system font.
 pub fn font(size: f64, weight: f64) -> Retained<NSFont> {
     font_from(FONT_FAMILY, size, weight)
 }

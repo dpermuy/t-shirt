@@ -36,6 +36,15 @@ cp "${bundle}/Info.plist" "${app}/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${T_SHIRT_BUILD:-0}" "${app}/Contents/Info.plist"
 cp "${bundle}/T-Shirt.icns" "${app}/Contents/Resources/T-Shirt.icns"
 cp LICENSE "${app}/Contents/Resources/LICENSE"
+# ABC Areal Mono, by Dinamo, is licensed to come with the app but must not be in this repository,
+# so it is copied from the Mac that builds it. Without it the app uses the system font.
+readonly fonts="${T_SHIRT_FONTS:-${HOME}/Library/Fonts}"
+if compgen -G "${fonts}/ABCArealMono-*.ttf" > /dev/null; then
+    mkdir -p "${app}/Contents/Resources/Fonts"
+    cp "${fonts}"/ABCArealMono-*.ttf "${app}/Contents/Resources/Fonts/"
+else
+    echo "ABC Areal Mono is not in ${fonts}: the app will use the system font." >&2
+fi
 strip -x -o "${app}/Contents/MacOS/t-shirt" target/release/t-shirt
 
 ports/tee/mac/bundle_gstreamer.py "${app}"
