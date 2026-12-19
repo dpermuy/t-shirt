@@ -296,6 +296,7 @@ impl BrowserWindow {
         }
         self.sidebar.panel.set_layout(|_| {});
         self.sidebar.panel_height.set(0.0);
+        self.sidebar.mark_open_panel(None);
         self.sidebar.view.place_subviews();
         self.focus_content();
     }
@@ -315,6 +316,11 @@ impl BrowserWindow {
             });
             let panel = Panel::new(kind, &self.sidebar.panel, app.mtm);
             *self.panel.borrow_mut() = Some(panel);
+            self.sidebar.mark_open_panel(match kind {
+                PanelKind::Find => None,
+                PanelKind::Downloads => Some(Command::ToggleDownloads),
+                PanelKind::History => Some(Command::ToggleHistory),
+            });
             self.sidebar.view.place_subviews();
         }
         match kind {
@@ -333,9 +339,14 @@ impl BrowserWindow {
         }
     }
 
-    /// Show that a download started, unless the user is busy with something else there.
+    /// Show that a download started, unless the user is finding something on the page.
     pub fn show_downloads(self: &Rc<Self>, app: &App) {
-        if self.panel.borrow().is_none() && !self.is_sidebar_hidden() {
+        let is_finding = self
+            .panel
+            .borrow()
+            .as_ref()
+            .is_some_and(|panel| panel.kind == PanelKind::Find);
+        if !is_finding {
             self.open_panel(app, PanelKind::Downloads);
         }
     }

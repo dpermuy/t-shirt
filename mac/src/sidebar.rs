@@ -46,12 +46,17 @@ struct Editor {
     is_new: Option<Option<NodeId>>,
 }
 
+/// The height of the line at the bottom of the sidebar.
+const FOOTER_HEIGHT: f64 = 30.0;
+
 pub struct Sidebar {
     pub view: Retained<LayoutView>,
     pub table: Retained<SidebarTable>,
     pub back: Retained<NSButton>,
     pub forward: Retained<NSButton>,
     buttons: Vec<(Command, &'static str, Retained<NSButton>)>,
+    /// The buttons at the bottom, which open the panels.
+    panel_buttons: Vec<(Command, &'static str, Retained<NSButton>)>,
     scroll: Retained<NSScrollView>,
     /// Find, downloads or history.
     pub panel: Retained<LayoutView>,
@@ -181,6 +186,13 @@ impl Sidebar {
             .into_iter()
             .map(|(command, help, symbol)| (command, help, command_button(command, symbol)))
             .collect();
+        let panel_buttons: Vec<_> = [
+            (Command::ToggleDownloads, "Downloads", "arrow.down.circle"),
+            (Command::ToggleHistory, "History", "clock"),
+        ]
+        .into_iter()
+        .map(|(command, help, symbol)| (command, help, command_button(command, symbol)))
+        .collect();
 
         let table = SidebarTable::new(mtm);
         let column =
@@ -216,6 +228,9 @@ impl Sidebar {
         }
         view.addSubview(&scroll);
         view.addSubview(&panel);
+        for (_, _, button) in &panel_buttons {
+            view.addSubview(button);
+        }
 
         Self {
             view,
@@ -223,6 +238,7 @@ impl Sidebar {
             back,
             forward,
             buttons,
+            panel_buttons,
             scroll,
             panel,
             panel_height: Rc::default(),
@@ -252,6 +268,11 @@ impl Sidebar {
             .iter()
             .map(|(_, _, button)| button.clone())
             .collect();
+        let panel_buttons: Vec<_> = self
+            .panel_buttons
+            .iter()
+            .map(|(_, _, button)| button.clone())
+            .collect();
         let (scroll, panel) = (self.scroll.clone(), self.panel.clone());
         let (table, panel_height) = (self.table.clone(), self.panel_height.clone());
         let has_title_bar = self.has_title_bar.clone();
@@ -271,7 +292,14 @@ impl Sidebar {
                 // A narrow sidebar has no space for everything.
                 button.setHidden(right < left + 46.0);
             }
-            let bottom = height - panel_height.get();
+            // The panel buttons sit in a line of their own at the bottom, on the right.
+            let footer = height - FOOTER_HEIGHT;
+            let mut right = width - 10.0;
+            for button in panel_buttons.iter().rev() {
+                right -= 25.0;
+                button.setFrame(rect(right, footer + 3.0, 24.0, 24.0));
+            }
+            let bottom = footer - panel_height.get();
             scroll.setFrame(rect(0.0, top + 30.0, width, bottom - top - 30.0));
             table.sizeLastColumnToFit();
             panel.setFrame(rect(0.0, bottom, width, panel_height.get()));
@@ -294,11 +322,22 @@ impl Sidebar {
             };
             button.setToolTip(Some(&ui::string(&text)));
         };
-        for (command, title, button) in &self.buttons {
+        for (command, title, button) in self.buttons.iter().chain(&self.panel_buttons) {
             set(*command, title, button);
         }
         set(Command::Back, "Back", &self.back);
         set(Command::Forward, "Forward", &self.forward);
+    }
+
+    /// Show which panel is open on its button.
+    pub fn mark_open_panel(&self, open: Option<Command>) {
+        for (command, _, button) in &self.panel_buttons {
+            let color = match Some(*command) == open {
+                true => NSColor::controlAccentColor(),
+                false => NSColor::secondaryLabelColor(),
+            };
+            button.setContentTintColor(Some(&color));
+        }
     }
 
     pub fn scroll(&self) -> f64 {
