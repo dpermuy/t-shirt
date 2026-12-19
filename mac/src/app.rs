@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use linktree::{Library, LibraryError, NodeId, Settings, Store, WindowState};
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
@@ -425,6 +425,16 @@ define_class!(
             if let Some(app) = App::get() {
                 menu::perform(&app, item.tag());
             }
+        }
+
+        #[unsafe(method(showAbout:))]
+        fn show_about(&self, _: Option<&AnyObject>) {
+            crate::updater::show_about(self.mtm());
+        }
+
+        #[unsafe(method(checkForUpdates:))]
+        fn check_for_updates(&self, _: Option<&AnyObject>) {
+            crate::updater::check(true);
         }
 
         #[unsafe(method(validateMenuItem:))]

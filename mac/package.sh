@@ -34,6 +34,7 @@ mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources"
 cp "${bundle}/Info.plist" "${app}/Contents/Info.plist"
 # Releases count up from 1 and update themselves; build 0, a build of your own, never does.
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${T_SHIRT_BUILD:-0}" "${app}/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :TShirtReleaseDate string $(date -u +%Y-%m-%d)" "${app}/Contents/Info.plist"
 cp "${bundle}/T-Shirt.icns" "${app}/Contents/Resources/T-Shirt.icns"
 cp LICENSE "${app}/Contents/Resources/LICENSE"
 # ABC Areal Mono, by Dinamo, is licensed to come with the app but must not be in this repository,

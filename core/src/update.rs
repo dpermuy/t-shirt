@@ -21,11 +21,15 @@ pub struct Update {
     pub archive: String,
     /// Where to download the SHA-256 of the zip.
     pub checksum: String,
+    /// What the release says about itself.
+    pub notes: String,
 }
 
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+    #[serde(default)]
+    body: Option<String>,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
@@ -74,6 +78,7 @@ pub fn update_from(latest_release: &str, running_build: u32) -> Option<Update> {
         archive: url_of("-arm64.zip")?,
         checksum: url_of("-arm64.zip.sha256")?,
         tag: release.tag_name,
+        notes: release.body.unwrap_or_default().trim().to_owned(),
         build,
     })
 }
@@ -95,6 +100,7 @@ mod tests {
                 "tag_name": "{tag}",
                 "draft": false,
                 "prerelease": false,
+                "body": "  - Faster scrolling\n",
                 "assets": [
                     {{"name": "T-Shirt-{tag}-arm64.zip.sha256",
                       "browser_download_url": "https://example.com/{tag}.zip.sha256"}},
@@ -124,6 +130,7 @@ mod tests {
                 build: 5,
                 archive: "https://example.com/v0.1.0-5.zip".into(),
                 checksum: "https://example.com/v0.1.0-5.zip.sha256".into(),
+                notes: "- Faster scrolling".into(),
             })
         );
     }
