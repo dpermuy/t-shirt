@@ -452,6 +452,13 @@ fn run(app: &App, line: &str) {
         },
         ("state", _) => print_state(app),
         ("importbookmarks", [index]) => crate::bookmark_import::import(*index as usize),
+        ("browsers", _) => {
+            let names: Vec<_> = crate::bookmark_import::browsers()
+                .iter()
+                .map(|browser| browser.name)
+                .collect();
+            println!("browsers {}", names.join(", "));
+        },
         ("frames", _) => print_frames(),
         ("scrollfor", [milliseconds, delta]) => scroll_for(*milliseconds, *delta),
         ("scrollframes", [frames, delta]) => {
