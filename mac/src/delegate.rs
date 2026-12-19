@@ -175,9 +175,11 @@ impl WebViewDelegate for Delegate {
         });
     }
 
-    fn notify_crashed(&self, webview: WebView, reason: String, _: Option<String>) {
+    fn notify_crashed(&self, webview: WebView, reason: String, backtrace: Option<String>) {
+        let url = webview.url().map(|url| url.to_string()).unwrap_or_default();
         with_page(webview, move |app, window, _, page| {
             log::error!("A page crashed: {reason}");
+            record_crash(app, &url, &reason, backtrace.as_deref());
             *page.crash.borrow_mut() = Some(reason);
             window.show_content(app);
         });
@@ -350,5 +352,32 @@ fn handle_navigation(
                 }
             }
         },
+    }
+}
+
+/// Keep what is known about a page that crashed in `Crashes.log`, to find out why later. The
+/// oldest crashes go when the file grows past a megabyte.
+fn record_crash(app: &App, url: &str, reason: &str, backtrace: Option<&str>) {
+    use std::io::Write;
+    const LIMIT: u64 = 1 << 20;
+    let path = app.data_directory.join("Crashes.log");
+    if std::fs::metadata(&path).is_ok_and(|data| data.len() > LIMIT) {
+        let _ = std::fs::rename(&path, path.with_extension("old.log"));
+    }
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
+    let entry = format!(
+        "--- {seconds} (seconds since 1970)\nT-Shirt {}\n{url}\n{reason}\n{}\n",
+        crate::updater::version(),
+        backtrace.unwrap_or("(no backtrace)")
+    );
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(entry.as_bytes()));
+    if let Err(error) = written {
+        log::warn!("Could not keep the crash in {}: {error}", path.display());
     }
 }
