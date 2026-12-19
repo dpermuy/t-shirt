@@ -40,13 +40,26 @@ struct Recording {
     monitor: Retained<AnyObject>,
 }
 
+/// The lists of sites that the settings window edits.
+#[derive(Clone, Copy)]
+enum SiteList {
+    Links,
+    AdBlockerOff,
+}
+
+thread_local! {
+    /// What the Extensions tab says about the filter lists, to update it when they change.
+    static FILTER_STATUS: RefCell<Option<Retained<objc2_app_kit::NSTextField>>> =
+        const { RefCell::new(None) };
+}
+
 define_class!(
-    /// Saves the excluded sites when they change.
+    /// Saves the lists of sites when they change.
     // SAFETY: NSObject has no subclassing requirements, and this does not implement `Drop`.
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
     #[name = "TSSettingsController"]
-    #[ivars = Retained<NSTextView>]
+    #[ivars = (Retained<NSTextView>, SiteList)]
     struct SettingsController;
 
     // SAFETY: There are no requirements.
@@ -56,15 +69,21 @@ define_class!(
     unsafe impl NSTextDelegate for SettingsController {
         #[unsafe(method(textDidChange:))]
         fn text_did_change(&self, _: &NSNotification) {
-            let sites: Vec<_> = self
-                .ivars()
+            let (text, list) = self.ivars();
+            let list = *list;
+            let sites: Vec<_> = text
                 .string()
                 .to_string()
                 .lines()
                 .map(|line| line.trim().to_owned())
                 .filter(|line| !line.is_empty())
                 .collect();
-            defer(move |app| app.change_settings(|settings| settings.excluded_sites = sites));
+            defer(move |app| {
+                app.change_settings(|settings| match list {
+                    SiteList::Links => settings.excluded_sites = sites,
+                    SiteList::AdBlockerOff => settings.ad_blocker_off_sites = sites,
+                })
+            });
         }
     }
 
@@ -72,13 +91,41 @@ define_class!(
     unsafe impl NSTextViewDelegate for SettingsController {}
 );
 
+/// Show the settings at the Extensions tab.
+pub fn show_extensions(app: &App) {
+    show(app);
+    if let Some(window) = app
+        .panels
+        .borrow()
+        .iter()
+        .find(|(name, _)| *name == "settings")
+        .map(|(_, window)| window.clone()) &&
+        let Some(tabs) = window
+            .contentView()
+            .and_then(|view| view.subviews().firstObject())
+            .and_then(|view| view.downcast::<NSTabView>().ok())
+    {
+        tabs.selectTabViewItemAtIndex(EXTENSIONS as isize);
+    }
+}
+
+/// Show what is new about the filter lists, if the settings are open.
+pub fn refresh_extensions(_: &App) {
+    FILTER_STATUS.with_borrow(|status| {
+        if let Some(status) = status {
+            status.setStringValue(&ui::string(&crate::ad_blocker::status()));
+        }
+    });
+}
+
 pub fn show(app: &App) {
     app.show_panel_window("settings", || create(app, GENERAL));
 }
 
 /// The tabs of the window, in order.
 const GENERAL: usize = 0;
-const SHORTCUTS: usize = 2;
+const EXTENSIONS: usize = 2;
+const SHORTCUTS: usize = 3;
 
 /// The height of what each tab shows.
 const HEIGHT: f64 = 440.0;
@@ -207,12 +254,69 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     sites.setAutomaticTextReplacementEnabled(false);
     sites.setFont(Some(&crate::ui::font(12.0, 0.0)));
     sites.setString(&ui::string(&settings.excluded_sites.join("\n")));
-    let controller = SettingsController::alloc(mtm).set_ivars(sites.clone());
+    let controller = SettingsController::alloc(mtm).set_ivars((sites.clone(), SiteList::Links));
     // SAFETY: This is the right signature for `init`.
     let controller: Retained<SettingsController> = unsafe { msg_send![super(controller), init] };
     sites.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
     scroll.setFrame(rect(LEFT, 66.0, INNER - 2.0 * LEFT, HEIGHT - 66.0 - 40.0));
     links.addSubview(&scroll);
+
+    // Extensions
+    let extensions = LayoutView::new(mtm);
+    let heading = ui::label("Ad Blocker", 13.0, mtm);
+    heading.setFont(Some(&crate::ui::bold_font(13.0)));
+    heading.setFrame(rect(LEFT, 20.0, INNER - 2.0 * LEFT, 18.0));
+    extensions.addSubview(&heading);
+    text(
+        &extensions,
+        "Leaves out ads and trackers, with EasyList and EasyPrivacy.",
+        42.0,
+    );
+    let switch = ui::text_button("Block ads and trackers", mtm, |sender| {
+        let is_on = sender
+            .downcast_ref::<NSButton>()
+            .is_some_and(|button| button.state() == NSControlStateValueOn);
+        defer(move |app| app.change_settings(|settings| settings.ad_blocker = is_on));
+    });
+    switch.setButtonType(NSButtonType::Switch);
+    if settings.ad_blocker {
+        switch.setState(NSControlStateValueOn);
+    }
+    switch.setFrame(rect(LEFT, 70.0, 260.0, 20.0));
+    extensions.addSubview(&switch);
+    let status = ui::label(&crate::ad_blocker::status(), 12.0, mtm);
+    status.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    status.setFrame(rect(LEFT, 104.0, INNER - 2.0 * LEFT - 150.0, 16.0));
+    extensions.addSubview(&status);
+    FILTER_STATUS.with_borrow_mut(|cell| *cell = Some(status));
+    let update = ui::text_button("Update Lists", mtm, |_| {
+        defer(crate::ad_blocker::update_lists);
+    });
+    update.setFrame(rect(INNER - LEFT - 132.0, 98.0, 132.0, 28.0));
+    extensions.addSubview(&update);
+    name(&extensions, "Sites where the ad blocker is off", 146.0);
+    text(
+        &extensions,
+        "One per line. The shield in the sidebar adds and removes them.",
+        168.0,
+    );
+    let scroll = NSTextView::scrollableTextView(mtm);
+    let off_sites = scroll
+        .documentView()
+        .and_then(|view| view.downcast::<NSTextView>().ok())
+        .expect("This is what the method is for");
+    off_sites.setRichText(false);
+    off_sites.setAutomaticTextReplacementEnabled(false);
+    off_sites.setFont(Some(&crate::ui::font(12.0, 0.0)));
+    off_sites.setString(&ui::string(&settings.ad_blocker_off_sites.join("\n")));
+    let blocker_controller =
+        SettingsController::alloc(mtm).set_ivars((off_sites.clone(), SiteList::AdBlockerOff));
+    // SAFETY: This is the right signature for `init`.
+    let blocker_controller: Retained<SettingsController> =
+        unsafe { msg_send![super(blocker_controller), init] };
+    off_sites.setDelegate(Some(ProtocolObject::from_ref(&*blocker_controller)));
+    scroll.setFrame(rect(LEFT, 192.0, INNER - 2.0 * LEFT, HEIGHT - 192.0 - 40.0));
+    extensions.addSubview(&scroll);
 
     // Shortcuts
     let keys = LayoutView::new(mtm);
@@ -223,7 +327,7 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     );
     let reset = ui::text_button("Use Defaults", mtm, move |_| {
         // The text view does not keep its delegate, so this closure does.
-        let _ = &controller;
+        let _ = (&controller, &blocker_controller);
         defer(|app| {
             app.change_settings(|settings| settings.shortcuts.clear());
             rebuild(app);
@@ -261,7 +365,13 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     keys.addSubview(&scroll);
 
     let tabs = NSTabView::new(mtm);
-    for (label, view) in [("General", general), ("Links", links), ("Shortcuts", keys)] {
+    let tabs_and_views = [
+        ("General", general),
+        ("Links", links),
+        ("Extensions", extensions),
+        ("Shortcuts", keys),
+    ];
+    for (label, view) in tabs_and_views {
         let item = NSTabViewItem::new();
         item.setLabel(&ui::string(label));
         item.setView(Some(&view));

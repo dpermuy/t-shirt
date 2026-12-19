@@ -19,6 +19,8 @@ pub struct Page {
     pub metadata: RefCell<Option<MediaMetadata>>,
     /// Why the page stopped working, if it did.
     pub crash: RefCell<Option<String>>,
+    /// How many requests of the page that is showing the ad blocker left out.
+    pub blocked: Cell<usize>,
 }
 
 /// Whether a page plays sound or video.
@@ -50,6 +52,7 @@ impl Page {
             playback: Cell::default(),
             metadata: RefCell::default(),
             crash: RefCell::default(),
+            blocked: Cell::default(),
         }
     }
 

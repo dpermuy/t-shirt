@@ -8,6 +8,8 @@
 //! [`window::BrowserWindow`] shows the tree in a native sidebar next to a page that Servo draws.
 
 #[cfg(target_os = "macos")]
+mod ad_blocker;
+#[cfg(target_os = "macos")]
 mod app;
 #[cfg(all(target_os = "macos", feature = "automation"))]
 mod automation;

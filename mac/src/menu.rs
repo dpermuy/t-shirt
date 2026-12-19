@@ -207,6 +207,12 @@ pub fn install(app: &App) {
     )
     .setSubmenu(Some(&browsers));
 
+    let menu = add_menu("Extensions");
+    command(&menu, Command::BlockAdsOnSite);
+    command(&menu, Command::ToggleAdBlocker);
+    separate(&menu);
+    command(&menu, Command::Extensions);
+
     let menu = add_menu("Window");
     system(&menu, "Minimize", sel!(performMiniaturize:), "m", plain);
     system(&menu, "Zoom", sel!(performZoom:), "", plain);
@@ -299,6 +305,7 @@ pub fn perform_command(app: &App, command: Command) {
             app.open_window(state);
         },
         Command::Settings => settings::show(app),
+        Command::Extensions => settings::show_extensions(app),
         Command::Import => import::show(app),
         _ => {
             let window = match app.front_window() {
@@ -322,6 +329,8 @@ pub fn validate(app: &App, item: &NSMenuItem) -> bool {
             command,
             Command::NewWindow |
                 Command::Settings |
+                Command::Extensions |
+                Command::ToggleAdBlocker |
                 Command::Import |
                 Command::NewProject |
                 Command::NewTee

@@ -1,0 +1,123 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! The ad blocker: which requests of a page to leave out, by filter lists such as EasyList.
+
+use adblock::Engine;
+use adblock::lists::{FilterSet, ParseOptions};
+use adblock::request::Request;
+
+/// The filter lists the ad blocker uses: one for ads and one for trackers.
+pub const FILTER_LISTS: &[(&str, &str)] = &[
+    ("EasyList", "https://easylist.to/easylist/easylist.txt"),
+    (
+        "EasyPrivacy",
+        "https://easylist.to/easylist/easyprivacy.txt",
+    ),
+];
+
+/// Decides which requests to block. Building one takes a moment, so it is made away from the user
+/// interface and sent over when it is ready.
+pub struct Blocker {
+    engine: Engine,
+    rules: usize,
+}
+
+impl Blocker {
+    /// A blocker for the rules of filter lists in Adblock Plus syntax.
+    pub fn new(lists: &[String]) -> Self {
+        let mut filters = FilterSet::new(false);
+        let mut rules = 0;
+        for list in lists {
+            rules += list
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('!') && !line.starts_with('['))
+                .count();
+            filters.add_filter_list(list.clone(), ParseOptions::default());
+        }
+        Self {
+            engine: Engine::new_with_filter_set(filters),
+            rules,
+        }
+    }
+
+    /// How many rules the lists have.
+    pub fn rules(&self) -> usize {
+        self.rules
+    }
+
+    /// Whether to block a request for `url`, made by the page at `page_url`. `kind` is what the
+    /// request is for, as the Fetch standard calls it: "script", "image", "style", "font",
+    /// "iframe", "video", "audio" or "" for fetch() and XMLHttpRequest.
+    pub fn blocks(&self, url: &str, page_url: &str, kind: &str) -> bool {
+        let request_type = match kind {
+            "script" => "script",
+            "image" => "image",
+            "style" => "stylesheet",
+            "font" => "font",
+            "iframe" | "frame" => "sub_frame",
+            "audio" | "video" | "track" => "media",
+            "document" => "main_frame",
+            "object" | "embed" => "object",
+            "" => "xmlhttprequest",
+            _ => "other",
+        };
+        match Request::new(url, page_url, request_type, "GET") {
+            Ok(request) => {
+                let result = self.engine.check_network_request(&request);
+                result.should_block()
+            },
+            Err(_) => false,
+        }
+    }
+
+    /// CSS selectors for the elements that hold ads on the page at `page_url`, to hide them.
+    pub fn hidden_elements(&self, page_url: &str) -> Vec<String> {
+        let resources = self.engine.url_cosmetic_resources(page_url);
+        let mut selectors: Vec<String> = resources
+            .hide_selectors
+            .into_iter()
+            .filter(|selector| !resources.exceptions.contains(selector))
+            .collect();
+        selectors.sort();
+        selectors
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blocker() -> Blocker {
+        Blocker::new(&[
+            "! A comment\n||ads.example^\n/banner/*$image\n@@||ads.example/allowed.js\n\
+             news.example##.sponsored\n"
+                .to_owned(),
+        ])
+    }
+
+    #[test]
+    fn blocks_what_the_lists_say() {
+        let blocker = blocker();
+        let page = "https://news.example/story";
+        assert!(blocker.blocks("https://ads.example/ad.js", page, "script"));
+        assert!(blocker.blocks("https://cdn.example/banner/top.png", page, "image"));
+        assert!(!blocker.blocks("https://cdn.example/banner/top.js", page, "script"));
+        assert!(!blocker.blocks("https://ads.example/allowed.js", page, "script"));
+        assert!(!blocker.blocks("https://news.example/app.js", page, "script"));
+        assert!(!blocker.blocks("not an address", page, "script"));
+        assert_eq!(blocker.rules(), 4);
+    }
+
+    #[test]
+    fn hides_the_elements_of_ads() {
+        let blocker = blocker();
+        assert_eq!(
+            blocker.hidden_elements("https://news.example/"),
+            [".sponsored"]
+        );
+        assert!(blocker.hidden_elements("https://other.example/").is_empty());
+    }
+}

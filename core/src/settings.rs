@@ -21,6 +21,10 @@ pub struct Settings {
     /// Changes to the default shortcuts, by the name of the command. An empty shortcut means
     /// that the command has none.
     pub shortcuts: BTreeMap<String, String>,
+    /// Whether the ad blocker is on.
+    pub ad_blocker: bool,
+    /// Sites where the ad blocker is off, written like [`Settings::excluded_sites`].
+    pub ad_blocker_off_sites: Vec<String>,
 }
 
 impl Default for Settings {
@@ -40,6 +44,8 @@ impl Default for Settings {
             awake_pages: 8,
             show_title_bar: false,
             shortcuts: BTreeMap::new(),
+            ad_blocker: true,
+            ad_blocker_off_sites: Vec::new(),
         }
     }
 }
@@ -48,19 +54,48 @@ impl Settings {
     /// Whether links on a host open in the same row. An entry covers its own host with or
     /// without `www.`, and one that starts with `*.` covers everything beneath it too.
     pub fn is_excluded(&self, host: &str) -> bool {
-        let host = host.strip_prefix("www.").unwrap_or(host);
-        self.excluded_sites.iter().any(|entry| {
-            let entry = site_of(entry);
-            match entry.strip_prefix("*.") {
-                Some(domain) => {
-                    host == domain ||
-                        host.strip_suffix(domain)
-                            .is_some_and(|rest| rest.ends_with('.'))
-                },
-                None => !entry.is_empty() && host == entry,
-            }
-        })
+        is_listed(&self.excluded_sites, host)
     }
+
+    /// Whether the ad blocker blocks anything on pages of a host.
+    pub fn blocks_ads_on(&self, host: &str) -> bool {
+        self.ad_blocker && !is_listed(&self.ad_blocker_off_sites, host)
+    }
+
+    /// Turn the ad blocker off or back on for a host. Turning it back on removes every entry that
+    /// covers the host.
+    pub fn set_blocks_ads_on(&mut self, host: &str, blocks: bool) {
+        let host = host
+            .strip_prefix("www.")
+            .unwrap_or(host)
+            .to_ascii_lowercase();
+        match blocks {
+            true => self
+                .ad_blocker_off_sites
+                .retain(|entry| !is_listed(std::slice::from_ref(entry), &host)),
+            false if !is_listed(&self.ad_blocker_off_sites, &host) => {
+                self.ad_blocker_off_sites.push(host)
+            },
+            false => {},
+        }
+    }
+}
+
+/// Whether a list of sites covers a host. An entry covers its own host with or without `www.`, and
+/// one that starts with `*.` covers everything beneath it too.
+fn is_listed(entries: &[String], host: &str) -> bool {
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    entries.iter().any(|entry| {
+        let entry = site_of(entry);
+        match entry.strip_prefix("*.") {
+            Some(domain) => {
+                host == domain ||
+                    host.strip_suffix(domain)
+                        .is_some_and(|rest| rest.ends_with('.'))
+            },
+            None => !entry.is_empty() && host == entry,
+        }
+    })
 }
 
 /// The host of an exclusion, which may have been pasted as a full address.
@@ -98,5 +133,24 @@ mod tests {
         for host in ["sub.example.com", "notgoogle.com", "", "com"] {
             assert!(!settings.is_excluded(host), "{host}");
         }
+    }
+
+    #[test]
+    fn ad_blocker_can_be_turned_off_for_a_site() {
+        let mut settings = Settings::default();
+        assert!(settings.blocks_ads_on("news.example.com"));
+        settings.set_blocks_ads_on("www.News.example.com", false);
+        assert!(!settings.blocks_ads_on("news.example.com"));
+        assert!(settings.blocks_ads_on("example.com"));
+        settings.set_blocks_ads_on("news.example.com", false);
+        assert_eq!(settings.ad_blocker_off_sites, ["news.example.com"]);
+        settings
+            .ad_blocker_off_sites
+            .push("*.example.com".to_owned());
+        settings.set_blocks_ads_on("news.example.com", true);
+        assert!(settings.blocks_ads_on("news.example.com"));
+        assert!(settings.ad_blocker_off_sites.is_empty());
+        settings.ad_blocker = false;
+        assert!(!settings.blocks_ads_on("news.example.com"));
     }
 }
