@@ -48,6 +48,18 @@ fn with_page(
 }
 
 impl WebViewDelegate for Delegate {
+    fn show_console_message(
+        &self,
+        _webview: WebView,
+        level: servo::ConsoleLogLevel,
+        message: String,
+    ) {
+        // Tests of the automation build read what pages log.
+        if cfg!(feature = "automation") {
+            eprintln!("console {level:?}: {message}");
+        }
+    }
+
     fn screen_geometry(&self, webview: WebView) -> Option<ScreenGeometry> {
         App::get()?
             .windows()
