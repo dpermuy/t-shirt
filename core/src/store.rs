@@ -402,6 +402,8 @@ fn kind_name(kind: NodeKind) -> &'static str {
         NodeKind::Page => "Page",
         NodeKind::Folder => "Folder",
         NodeKind::Note => "Note",
+        NodeKind::Bookmarks => "Bookmarks",
+        NodeKind::Bookmark => "Bookmark",
     }
 }
 
@@ -413,6 +415,8 @@ fn read_node(row: &Row) -> rusqlite::Result<Node> {
             "Project" => NodeKind::Project,
             "Folder" => NodeKind::Folder,
             "Note" => NodeKind::Note,
+            "Bookmarks" => NodeKind::Bookmarks,
+            "Bookmark" => NodeKind::Bookmark,
             _ => NodeKind::Page,
         },
         url: row.get(3)?,

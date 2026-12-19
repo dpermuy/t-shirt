@@ -9,6 +9,7 @@
 //! [`Library`], which applies them, saves them, and allows them to be undone.
 
 mod address;
+pub mod bookmarks;
 mod library;
 pub mod markdown;
 mod navigation;

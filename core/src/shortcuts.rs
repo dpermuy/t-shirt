@@ -142,6 +142,7 @@ commands! {
     NewSubtee, "New Subtee", "main+option+t", true;
     NewSideTee, "New Side Tee", "main+option+shift+t", true;
     Duplicate, "Duplicate Tee", "main+shift+d", true;
+    Bookmark, "Bookmark This Page", "main+d", true;
     CopyLink, "Copy Link", "main+shift+c", true;
     CopyMarkdown, "Copy Tee as Markdown", "", true;
     EditLink, "Edit Link", "main+l", true;

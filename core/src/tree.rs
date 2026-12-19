@@ -18,6 +18,23 @@ pub enum NodeKind {
     Folder,
     /// A page of plain text written by the user.
     Note,
+    /// The folder of bookmarks. There is at most one, first among the top-level rows.
+    Bookmarks,
+    /// The address of a page, kept in the folder of bookmarks. Opening it adds a new page.
+    Bookmark,
+}
+
+impl NodeKind {
+    /// Whether rows of this kind may be in the folder of bookmarks, or only outside of it.
+    fn fits(self, in_bookmarks: bool) -> bool {
+        match self {
+            NodeKind::Folder => true,
+            NodeKind::Bookmark => in_bookmarks,
+            NodeKind::Project | NodeKind::Page | NodeKind::Note | NodeKind::Bookmarks => {
+                !in_bookmarks
+            },
+        }
+    }
 }
 
 /// What following a link from a page does.
@@ -105,6 +122,12 @@ impl Node {
             NodeKind::Project => "Untitled Project",
             NodeKind::Folder => "Untitled Folder",
             NodeKind::Note => "Untitled Note",
+            NodeKind::Bookmarks => "Bookmarks",
+            NodeKind::Bookmark => self
+                .url
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/'),
         }
     }
 
@@ -132,6 +155,8 @@ pub enum TreeError {
     NestedProject,
     /// A node cannot be moved into itself.
     IntoItself,
+    /// Only bookmarks and folders belong in the folder of bookmarks, and bookmarks nowhere else.
+    Misplaced,
 }
 
 /// Every row of the sidebar, in order.
@@ -237,13 +262,70 @@ impl LinkTree {
         match place.parent {
             Some(_) if kind == NodeKind::Project => Err(TreeError::NestedProject),
             Some(parent) if self.get(parent).is_none() => Err(TreeError::Missing),
+            _ if !kind.fits(self.is_in_bookmarks(place.parent)) => Err(TreeError::Misplaced),
             _ => Ok(()),
+        }
+    }
+
+    /// Whether a node, and everything beneath it, may move to a place.
+    pub fn can_move(&self, id: NodeId, place: Place) -> bool {
+        self.check_move(id, place).is_ok() &&
+            !place
+                .parent
+                .is_some_and(|parent| self.is_within(parent, id))
+    }
+
+    /// Whether a node, and everything beneath it, may move to a place.
+    pub(crate) fn check_move(&self, id: NodeId, place: Place) -> Result<(), TreeError> {
+        let node = self.get(id).ok_or(TreeError::Missing)?;
+        self.check_place(node.kind, place)?;
+        let in_bookmarks = self.is_in_bookmarks(place.parent);
+        match self
+            .branch(id)
+            .iter()
+            .filter_map(|id| self.get(*id))
+            .all(|node| node.kind.fits(in_bookmarks))
+        {
+            true => Ok(()),
+            false => Err(TreeError::Misplaced),
+        }
+    }
+
+    /// Whether the children of `parent` are in the folder of bookmarks.
+    pub fn is_in_bookmarks(&self, parent: Option<NodeId>) -> bool {
+        parent.is_some_and(|parent| {
+            std::iter::once(parent)
+                .chain(self.ancestors(parent))
+                .any(|id| {
+                    self.get(id)
+                        .is_some_and(|node| node.kind == NodeKind::Bookmarks)
+                })
+        })
+    }
+
+    /// The folder of bookmarks, if there is one.
+    pub fn bookmarks(&self) -> Option<NodeId> {
+        self.children(None).iter().copied().find(|id| {
+            self.get(*id)
+                .is_some_and(|node| node.kind == NodeKind::Bookmarks)
+        })
+    }
+
+    /// Keep the folder of bookmarks first: nothing else goes above it.
+    fn below_bookmarks(&self, kind: NodeKind, place: Place) -> Place {
+        match place.parent.is_none() && kind != NodeKind::Bookmarks && self.bookmarks().is_some() {
+            true => Place {
+                index: place.index.max(1),
+                ..place
+            },
+            false => place,
         }
     }
 
     /// Add a node that already has an id. The index is limited to the number of children.
     pub(crate) fn insert(&mut self, mut node: Node, place: Place) -> Result<(), TreeError> {
         self.check_place(node.kind, place)?;
+        let place = self.below_bookmarks(node.kind, place);
         node.parent = place.parent;
         let siblings = self.children.entry(place.parent).or_default();
         siblings.insert(place.index.min(siblings.len()), node.id);
@@ -255,7 +337,8 @@ impl LinkTree {
     /// after the move.
     pub(crate) fn relocate(&mut self, id: NodeId, place: Place) -> Result<(), TreeError> {
         let node = self.get(id).ok_or(TreeError::Missing)?;
-        self.check_place(node.kind, place)?;
+        self.check_move(id, place)?;
+        let place = self.below_bookmarks(node.kind, place);
         if place
             .parent
             .is_some_and(|parent| self.is_within(parent, id))

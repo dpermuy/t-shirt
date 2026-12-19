@@ -12,6 +12,8 @@ mod app;
 #[cfg(all(target_os = "macos", feature = "automation"))]
 mod automation;
 #[cfg(target_os = "macos")]
+mod bookmark_import;
+#[cfg(target_os = "macos")]
 mod cell;
 #[cfg(target_os = "macos")]
 mod controller;

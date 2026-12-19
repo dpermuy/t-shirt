@@ -257,6 +257,7 @@ impl Sidebar {
             self.table
                 .setDelegate(Some(ProtocolObject::from_ref(controller)));
             self.table.setTarget(Some(controller));
+            self.table.setAction(Some(sel!(clicked:)));
             self.table.setDoubleAction(Some(sel!(doubleClicked:)));
         }
         self.table

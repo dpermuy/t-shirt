@@ -165,6 +165,17 @@ impl BrowserWindow {
                     self.add_row(app, NodeKind::Page, place);
                 }
             },
+            Command::Bookmark => {
+                let page = selected.and_then(|id| {
+                    let library = app.library.borrow();
+                    let node = library.tree().get(id)?;
+                    (node.kind == NodeKind::Page && !node.url.is_empty())
+                        .then(|| (node.url.clone(), node.label().to_owned()))
+                });
+                if let Some((url, title)) = page {
+                    let _ = app.edit(|library| library.add_bookmark(&url, &title));
+                }
+            },
             Command::Duplicate => {
                 if let Some(id) = selected &&
                     let Ok(copy) = app.edit(|library| library.duplicate(id))
@@ -426,6 +437,11 @@ impl BrowserWindow {
                 "A Project can only be at the top level of the sidebar.".to_owned()
             },
             Refusal::Tree(TreeError::IntoItself) => "A Tee cannot be moved into itself.".to_owned(),
+            Refusal::Tree(TreeError::Misplaced) => {
+                "Bookmarks stay in the Bookmarks folder, and Tees stay outside of it. Drag a Tee \
+                 into Bookmarks to bookmark it."
+                    .to_owned()
+            },
             Refusal::Tree(TreeError::Missing) => return,
         };
         ui::alert(Some(&self.ns), &message, "", &["OK"], None, app.mtm, |_| {});

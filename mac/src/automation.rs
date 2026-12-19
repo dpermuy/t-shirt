@@ -313,7 +313,7 @@ fn run(app: &App, line: &str) {
                 operation,
                 *x,
             );
-            window.move_rows(app, &[rows[*from as usize].id], place);
+            window.drop_rows(app, &[rows[*from as usize].id], place);
         },
         ("drag", [row]) => {
             // Put what dragging a row offers to other apps on a pasteboard, and describe it.
@@ -441,6 +441,7 @@ fn run(app: &App, line: &str) {
             );
         },
         ("state", _) => print_state(app),
+        ("importbookmarks", [index]) => crate::bookmark_import::import(*index as usize),
         ("frames", _) => print_frames(),
         ("scrollfor", [milliseconds, delta]) => scroll_for(*milliseconds, *delta),
         ("scrollframes", [frames, delta]) => {
@@ -497,8 +498,13 @@ fn mouse(
                 if view.isDescendantOf(table) && view.downcast_ref::<NSButton>().is_none() {
                     if let Ok(row) = usize::try_from(row) {
                         let extend = flags.contains(NSEventModifierFlags::Command);
-                        let row = NSIndexSet::indexSetWithIndex(row);
-                        table.selectRowIndexes_byExtendingSelection(&row, extend);
+                        let rows = NSIndexSet::indexSetWithIndex(row);
+                        table.selectRowIndexes_byExtendingSelection(&rows, extend);
+                        // What the list does on a real click.
+                        if clicks == 1 && !extend {
+                            let browser = browser.clone();
+                            crate::run_loop::defer(move |app| browser.row_clicked(app, row));
+                        }
                     }
                     return;
                 }

@@ -432,6 +432,11 @@ define_class!(
             crate::updater::show_about(self.mtm());
         }
 
+        #[unsafe(method(importBookmarks:))]
+        fn import_bookmarks(&self, item: &NSMenuItem) {
+            crate::bookmark_import::import(item.tag().max(0) as usize);
+        }
+
         #[unsafe(method(checkForUpdates:))]
         fn check_for_updates(&self, _: Option<&AnyObject>) {
             crate::updater::check(true);

@@ -271,11 +271,15 @@ impl RowCell {
         let default_symbol = match node.kind {
             NodeKind::Folder => "folder",
             NodeKind::Note => "doc.text",
+            NodeKind::Bookmarks => "book",
+            NodeKind::Bookmark => "bookmark",
             _ => "globe",
         };
         let image = match (&content.icon, node.emoji.is_empty()) {
             (_, false) => None,
-            (Some(icon), true) if node.kind == NodeKind::Page => Some(icon.clone()),
+            (Some(icon), true) if matches!(node.kind, NodeKind::Page | NodeKind::Bookmark) => {
+                Some(icon.clone())
+            },
             _ => ui::symbol(default_symbol, 12.0),
         };
         parts.icon.setImage(image.as_deref());
@@ -455,6 +459,7 @@ fn row_text(node: &Node, is_awake: bool) -> Retained<NSAttributedString> {
         return styled(&text, &font, &NSColor::secondaryLabelColor());
     }
     let font = crate::ui::font(13.0, medium);
+    // Bookmarks are not pages that sleep.
     let color = match is_awake || node.kind != NodeKind::Page {
         true => NSColor::labelColor().colorWithAlphaComponent(0.85),
         false => NSColor::labelColor().colorWithAlphaComponent(0.6),

@@ -129,8 +129,13 @@ impl Library {
         Ok(ids[0])
     }
 
-    /// Add an outline, and return its outermost rows. Projects in it go to the top level.
+    /// Add an outline, and return its outermost rows. Projects in it go to the top level. In the
+    /// folder of bookmarks, pages become bookmarks, projects folders, and notes are left out.
     pub fn add_all(&mut self, entries: Vec<Entry>, place: Place) -> Result<Vec<NodeId>, Refusal> {
+        let entries = match self.tree.is_in_bookmarks(place.parent) {
+            true => as_bookmarks(entries),
+            false => entries,
+        };
         for entry in entries.iter().filter(|entry| entry.depth == 0) {
             self.tree.check_place(entry.node.kind, place)?;
         }
@@ -190,8 +195,7 @@ impl Library {
     pub fn move_to(&mut self, ids: &[NodeId], place: Place) -> Result<(), Refusal> {
         let ids = self.tree.outermost(ids);
         for id in &ids {
-            let node = self.tree.get(*id).ok_or(TreeError::Missing)?;
-            self.tree.check_place(node.kind, place)?;
+            self.tree.check_move(*id, place)?;
             if place
                 .parent
                 .is_some_and(|parent| self.tree.is_within(parent, *id))
@@ -503,6 +507,106 @@ impl Library {
     }
 }
 
+/// What an outline becomes in the folder of bookmarks.
+fn as_bookmarks(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut result = Vec::new();
+    // Rows beneath a note that is left out go up to its depth.
+    let mut skipped_depth: Option<usize> = None;
+    for mut entry in entries {
+        if let Some(depth) = skipped_depth {
+            match entry.depth > depth {
+                true => entry.depth -= 1,
+                false => skipped_depth = None,
+            }
+        }
+        entry.node.kind = match entry.node.kind {
+            NodeKind::Page if entry.node.url.is_empty() => continue,
+            NodeKind::Page | NodeKind::Bookmark => NodeKind::Bookmark,
+            NodeKind::Project | NodeKind::Folder => NodeKind::Folder,
+            NodeKind::Note | NodeKind::Bookmarks => {
+                skipped_depth = Some(entry.depth);
+                continue;
+            },
+        };
+        entry.node.locked = None;
+        result.push(entry);
+    }
+    result
+}
+
+/// Bookmarks.
+impl Library {
+    /// The folder of bookmarks, which is made the first time it is needed, first in the sidebar.
+    pub fn bookmarks(&mut self) -> Result<NodeId, Refusal> {
+        if let Some(id) = self.tree.bookmarks() {
+            return Ok(id);
+        }
+        self.add(
+            Node::new(NodeKind::Bookmarks),
+            Place {
+                parent: None,
+                index: 0,
+            },
+        )
+    }
+
+    /// Keep the address and title of a page at the end of the folder of bookmarks.
+    pub fn add_bookmark(&mut self, url: &str, title: &str) -> Result<NodeId, Refusal> {
+        let folder = self.bookmarks()?;
+        let bookmark = Node {
+            url: url.to_owned(),
+            title: title.to_owned(),
+            ..Node::new(NodeKind::Bookmark)
+        };
+        self.add(
+            bookmark,
+            Place {
+                parent: Some(folder),
+                index: usize::MAX,
+            },
+        )
+    }
+
+    /// Bring over the bookmarks of another browser, in a folder of their own named `name` at the
+    /// end of the folder of bookmarks. Returns that folder.
+    pub fn import_bookmarks(
+        &mut self,
+        name: &str,
+        imported: &[crate::bookmarks::Imported],
+    ) -> Result<NodeId, Refusal> {
+        let folder = self.bookmarks()?;
+        let mut entries = vec![Entry {
+            depth: 0,
+            node: Node::named(NodeKind::Folder, name),
+        }];
+        entries.extend(crate::bookmarks::entries(imported, 1));
+        let place = Place {
+            parent: Some(folder),
+            index: usize::MAX,
+        };
+        Ok(self.add_all(entries, place)?[0])
+    }
+
+    /// Open a bookmark: a new page with its address, at the end of the sidebar.
+    pub fn open_bookmark(&mut self, id: NodeId) -> Result<NodeId, Refusal> {
+        let bookmark = self.tree.get(id).ok_or(TreeError::Missing)?;
+        if bookmark.kind != NodeKind::Bookmark {
+            return Err(TreeError::Missing.into());
+        }
+        let page = Node {
+            title: bookmark.title.clone(),
+            ..Node::page(bookmark.url.clone())
+        };
+        self.add(
+            page,
+            Place {
+                parent: None,
+                index: usize::MAX,
+            },
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -786,6 +890,109 @@ mod tests {
         assert_eq!(
             (downloads[0].id, downloads[0].state),
             (second, DownloadState::Running)
+        );
+    }
+
+    #[test]
+    fn bookmarks_live_in_a_folder_first_in_the_sidebar() {
+        let mut library = library(OUTLINE);
+        let bookmark = library.add_bookmark("https://servo.org/", "Servo").unwrap();
+        library
+            .add_bookmark("https://www.rust-lang.org/", "")
+            .unwrap();
+        assert_eq!(
+            shape(&library),
+            "Bookmarks(Servo www.rust-lang.org) P(A(B(C) D) E) Q(F)"
+        );
+        // Nothing goes above the folder.
+        let q = find(&library, "Q");
+        library.move_to(&[q], TOP).unwrap();
+        assert_eq!(
+            shape(&library),
+            "Bookmarks(Servo www.rust-lang.org) Q(F) P(A(B(C) D) E)"
+        );
+        // Opening a bookmark adds a page at the end, and keeps the bookmark.
+        let page = library.open_bookmark(bookmark).unwrap();
+        assert_eq!(library.tree().get(page).unwrap().url, "https://servo.org/");
+        assert_eq!(library.tree().get(page).unwrap().kind, NodeKind::Page);
+        assert_eq!(
+            shape(&library),
+            "Bookmarks(Servo www.rust-lang.org) Q(F) P(A(B(C) D) E) Servo"
+        );
+    }
+
+    #[test]
+    fn bookmarks_and_pages_stay_on_their_own_side() {
+        let mut library = library("# P\n- [A](https://a.example/)\n- [B](https://b.example/)");
+        let bookmark = library.add_bookmark("https://servo.org/", "Servo").unwrap();
+        let folder = library.bookmarks().unwrap();
+        let (p, a) = (find(&library, "P"), find(&library, "A"));
+        let refusal = Refusal::Tree(TreeError::Misplaced);
+        assert_eq!(
+            library.move_to(&[a], place(Some(folder), 0)),
+            Err(refusal)
+        );
+        assert_eq!(library.move_to(&[bookmark], TOP), Err(refusal));
+        assert_eq!(
+            library.move_to(&[bookmark], place(Some(p), 0)),
+            Err(refusal)
+        );
+        assert_eq!(
+            library.move_to(&[a], place(Some(bookmark), 0)),
+            Err(refusal)
+        );
+        // A folder with a page in it cannot go in either, and nothing moves.
+        let group = library.group(&[a]).unwrap();
+        let b = find(&library, "B");
+        assert_eq!(
+            library.move_to(&[b, group], place(Some(folder), 0)),
+            Err(refusal)
+        );
+        assert_eq!(shape(&library), "Bookmarks(Servo) P(Untitled Folder(A) B)");
+        // Folders without pages can.
+        let empty = library.add(Node::new(NodeKind::Folder), TOP).unwrap();
+        library.move_to(&[empty], place(Some(folder), 1)).unwrap();
+        assert_eq!(
+            shape(&library),
+            "Bookmarks(Servo Untitled Folder) P(Untitled Folder(A) B)"
+        );
+    }
+
+    #[test]
+    fn pages_added_to_the_bookmarks_become_bookmarks() {
+        let mut library = library(
+            "# P\n- [A](https://a.example/)\n  - [B](https://b.example/)\n- 📝 N\n  > Text\n  - [C](https://c.example/)",
+        );
+        let folder = library.bookmarks().unwrap();
+        let ids = [find(&library, "P")];
+        let entries = markdown::entries(library.tree(), &ids);
+        library.add_all(entries, place(Some(folder), 0)).unwrap();
+        assert_eq!(shape(&library), "Bookmarks(P(A(B) C)) P(A(B) N(C))");
+        let bookmarks = library.tree().children(Some(folder)).to_vec();
+        let p = library.tree().get(bookmarks[0]).unwrap();
+        assert_eq!(p.kind, NodeKind::Folder);
+        let a = library.tree().children(Some(bookmarks[0]))[0];
+        assert_eq!(library.tree().get(a).unwrap().kind, NodeKind::Bookmark);
+    }
+
+    #[test]
+    fn imports_bookmarks_into_a_folder_of_their_own() {
+        use crate::bookmarks::Imported;
+        let mut library = library("- A");
+        let imported = vec![Imported::folder(
+            "Bar",
+            vec![
+                Imported::bookmark("Servo", "https://servo.org/"),
+                Imported::folder(
+                    "Reading",
+                    vec![Imported::bookmark("Rust", "https://www.rust-lang.org/")],
+                ),
+            ],
+        )];
+        library.import_bookmarks("From Chrome", &imported).unwrap();
+        assert_eq!(
+            shape(&library),
+            "Bookmarks(From Chrome(Bar(Servo Reading(Rust)))) A"
         );
     }
 }
