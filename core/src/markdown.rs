@@ -761,7 +761,7 @@ mod tests {
                     NodeKind::Project => depth = 0,
                     NodeKind::Page => node.url = (*gen_.choose(URLS).unwrap()).to_owned(),
                     NodeKind::Note => node.text = (*gen_.choose(TEXTS).unwrap()).to_owned(),
-                    NodeKind::Folder => {},
+                    NodeKind::Folder | NodeKind::Bookmarks | NodeKind::Bookmark => {},
                 }
                 if kind != NodeKind::Project {
                     depth = usize::arbitrary(gen_) % (depth + 1);

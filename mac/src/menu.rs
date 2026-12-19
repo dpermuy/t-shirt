@@ -63,7 +63,13 @@ pub fn install(app: &App) {
 
     let menu = add_menu("T-Shirt");
     system(&menu, "About T-Shirt", sel!(showAbout:), "", plain);
-    system(&menu, "Check for Updates…", sel!(checkForUpdates:), "", plain);
+    system(
+        &menu,
+        "Check for Updates…",
+        sel!(checkForUpdates:),
+        "",
+        plain,
+    );
     separate(&menu);
     command(&menu, Command::Settings);
     separate(&menu);
@@ -183,6 +189,23 @@ pub fn install(app: &App) {
             command(&menu, *item);
         }
     }
+
+    let menu = add_menu("Bookmarks");
+    command(&menu, Command::Bookmark);
+    separate(&menu);
+    let browsers = NSMenu::new(mtm);
+    for (index, browser) in crate::bookmark_import::browsers().iter().enumerate() {
+        let item = system(&browsers, browser.name, sel!(importBookmarks:), "", plain);
+        item.setTag(index as isize);
+    }
+    system(
+        &menu,
+        "Import Bookmarks From",
+        sel!(submenuAction:),
+        "",
+        plain,
+    )
+    .setSubmenu(Some(&browsers));
 
     let menu = add_menu("Window");
     system(&menu, "Minimize", sel!(performMiniaturize:), "m", plain);

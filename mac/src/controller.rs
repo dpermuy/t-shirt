@@ -138,16 +138,10 @@ define_class!(
             let library = app.library.borrow();
             let tree = library.tree();
             let place = self.drop_place(&window, tree, info, row, operation);
-            let is_allowed = ids.iter().all(|id| {
-                let is_project = tree
-                    .get(*id)
-                    .is_some_and(|node| node.kind == NodeKind::Project);
-                match place.parent {
-                    Some(parent) => !is_project && !tree.is_within(parent, *id),
-                    None => true,
-                }
-            });
-            match is_allowed {
+            if copies_into_bookmarks(tree, &ids, place) {
+                return NSDragOperation::Copy;
+            }
+            match ids.iter().all(|id| tree.can_move(*id, place)) {
                 true => NSDragOperation::Move,
                 false => NSDragOperation::None,
             }
@@ -307,6 +301,14 @@ define_class!(
     }
 
     impl WindowController {
+        /// Clicking a bookmark opens it in a new Tee; moving over it with the keys does not.
+        #[unsafe(method(clicked:))]
+        fn clicked(&self, table: &NSTableView) {
+            if let Ok(row) = usize::try_from(table.clickedRow()) {
+                self.later(move |app, window| window.row_clicked(app, row));
+            }
+        }
+
         #[unsafe(method(doubleClicked:))]
         fn double_clicked(&self, table: &NSTableView) {
             let row = usize::try_from(table.clickedRow()).ok();
@@ -415,7 +417,7 @@ impl WindowController {
         let place = self.drop_place(&window, app.library.borrow().tree(), info, row, operation);
         let ids = dragged_rows(info);
         if !ids.is_empty() {
-            self.later(move |app, window| window.move_rows(app, &ids, place));
+            self.later(move |app, window| window.drop_rows(app, &ids, place));
             return true;
         }
         // Text and links from elsewhere become rows as well.
@@ -486,4 +488,14 @@ impl WindowController {
         }
         false
     }
+}
+
+/// Whether rows dragged to a place are copied into the bookmarks, rather than moved.
+pub fn copies_into_bookmarks(tree: &linktree::LinkTree, ids: &[NodeId], place: Place) -> bool {
+    !ids.is_empty() &&
+        tree.is_in_bookmarks(place.parent) &&
+        ids.iter().any(|id| {
+            tree.get(*id)
+                .is_some_and(|node| !tree.is_in_bookmarks(node.parent))
+        })
 }

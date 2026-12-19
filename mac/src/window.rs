@@ -419,6 +419,46 @@ impl BrowserWindow {
         self.sidebar.forward.setEnabled(can_go_forward);
     }
 
+    /// Rows were dragged to a place. Tees dragged into the bookmarks stay where they are, and the
+    /// bookmarks get a copy; anything else moves.
+    pub fn drop_rows(self: &Rc<Self>, app: &App, ids: &[NodeId], place: linktree::Place) {
+        let copies =
+            crate::controller::copies_into_bookmarks(app.library.borrow().tree(), ids, place);
+        match copies {
+            true => {
+                let entries = linktree::markdown::entries(app.library.borrow().tree(), ids);
+                let _ = app.edit(|library| library.add_all(entries, place));
+            },
+            false => self.move_rows(app, ids, place),
+        }
+    }
+
+    /// A row was clicked once: a bookmark opens in a new Tee.
+    pub fn row_clicked(self: &Rc<Self>, app: &App, row: usize) {
+        let id = self.rows.borrow().get(row).map(|row| row.id);
+        if let Some(id) = id &&
+            self.is_bookmark(app, id)
+        {
+            self.open_bookmark(app, id);
+        }
+    }
+
+    fn is_bookmark(&self, app: &App, id: NodeId) -> bool {
+        app.library
+            .borrow()
+            .tree()
+            .get(id)
+            .is_some_and(|node| node.kind == NodeKind::Bookmark)
+    }
+
+    /// Open a bookmark in a new Tee at the end of the sidebar.
+    pub fn open_bookmark(self: &Rc<Self>, app: &App, id: NodeId) {
+        if let Ok(page) = app.edit(|library| library.open_bookmark(id)) {
+            self.select(app, page);
+            self.focus_content();
+        }
+    }
+
     /// Show a row and its content.
     pub fn select(self: &Rc<Self>, app: &App, id: NodeId) {
         self.save_note(app);
