@@ -19,10 +19,10 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor, NSSplitView,
-    NSSplitViewDividerStyle, NSTextField, NSTextView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton,
+    NSColor, NSSplitView, NSSplitViewDividerStyle, NSTextField, NSTextView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindow, NSWindowButton, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSRange, NSSize, ns_string};
 use servo::{
@@ -42,6 +42,8 @@ use crate::sidebar::{EditKind, Sidebar};
 use crate::ui::{self, LayoutView, rect};
 
 const DEFAULT_SIDEBAR_WIDTH: f64 = 280.0;
+/// How long the sidebar takes to slide in or out, in seconds.
+const SIDEBAR_SLIDE: f64 = 0.22;
 pub const MIN_SIDEBAR_WIDTH: f64 = 200.0;
 /// The height of the strip with the window buttons that replaces a hidden sidebar.
 const STRIP_HEIGHT: f64 = 30.0;
@@ -75,6 +77,13 @@ pub struct BrowserWindow {
     /// The note whose text is in the editor.
     shown_note: Cell<Option<NodeId>>,
     sidebar_width: Cell<f64>,
+    /// Whether the sidebar has been given its width. Until then, the split view divides the
+    /// window as it likes, and that is not the width to remember.
+    sidebar_placed: Cell<bool>,
+    /// Whether the sidebar is sliding in or out.
+    sidebar_sliding: Cell<bool>,
+    /// The pane next to the sidebar, with the page.
+    page_pane: Retained<NSVisualEffectView>,
     sidebar_hidden: Cell<bool>,
     /// Where the list was scrolled to when the app quit.
     initial_scroll: Cell<Option<f64>>,
@@ -169,6 +178,9 @@ impl BrowserWindow {
             note_edits: Cell::default(),
             shown_note: Cell::default(),
             sidebar_width: Cell::new(width),
+            sidebar_placed: Cell::default(),
+            sidebar_sliding: Cell::default(),
+            page_pane: backdrop.clone(),
             sidebar_hidden: Cell::new(state.sidebar_hidden),
             initial_scroll: Cell::new(Some(state.scroll)),
         });
@@ -602,6 +614,24 @@ impl BrowserWindow {
         }
     }
 
+    /// Scroll the page as a trackpad would, in the middle of the page.
+    #[cfg(feature = "automation")]
+    pub fn scroll_page_for_test(&self, delta: f64) {
+        let size = self.page_view.device_size();
+        let point = servo::DevicePoint::new(size.width as f32 / 2.0, size.height as f32 / 2.0);
+        self.page_view
+            .send(servo::InputEvent::Wheel(servo::WheelEvent::new(
+                servo::WheelDelta {
+                    x: 0.0,
+                    y: -delta,
+                    z: 0.0,
+                    mode: servo::WheelMode::DeltaPixel,
+                },
+                point.into(),
+                servo::Modifiers::empty(),
+            )));
+    }
+
     pub fn paint_if_needed(&self) {
         if !self.needs_paint.take() {
             return;
@@ -614,6 +644,8 @@ impl BrowserWindow {
         }
         page.webview.paint();
         context.present();
+        #[cfg(feature = "automation")]
+        crate::automation::record_paint();
     }
 
     pub fn reload(self: &Rc<Self>, app: &App, force: bool) {
@@ -742,6 +774,25 @@ impl BrowserWindow {
 
     // Sidebar
 
+    /// Where the sidebar is, if it is in the window, and where the page is: x and width.
+    #[cfg(feature = "automation")]
+    pub fn sidebar_frames(&self) -> (Option<(f64, f64)>, (f64, f64), bool) {
+        let place = |frame: objc2_foundation::NSRect| (frame.origin.x, frame.size.width);
+        // SAFETY: The view is not used.
+        let pane = unsafe { self.sidebar_pane.superview() }
+            .is_some()
+            .then(|| place(self.sidebar_pane.frame()));
+        (
+            pane,
+            place(self.page_pane.frame()),
+            self.sidebar_sliding.get(),
+        )
+    }
+
+    pub fn is_sidebar_sliding(&self) -> bool {
+        self.sidebar_sliding.get()
+    }
+
     pub fn is_sidebar_hidden(&self) -> bool {
         self.sidebar_hidden.get()
     }
@@ -767,6 +818,7 @@ impl BrowserWindow {
         if is_visible {
             self.split
                 .setPosition_ofDividerAtIndex(self.sidebar_width.get(), 0);
+            self.sidebar_placed.set(true);
         }
         self.content.place_subviews();
         let hide_buttons = self.page_fullscreen.get();
@@ -782,7 +834,7 @@ impl BrowserWindow {
     }
 
     pub fn sidebar_resized(&self) {
-        if !self.sidebar_hidden.get() && !self.page_fullscreen.get() {
+        if self.sidebar_placed.get() && !self.sidebar_hidden.get() && !self.page_fullscreen.get() {
             let width = self.sidebar.view.frame().size.width;
             if width >= MIN_SIDEBAR_WIDTH {
                 self.sidebar_width.set(width);
@@ -792,8 +844,78 @@ impl BrowserWindow {
 
     fn toggle_sidebar(self: &Rc<Self>, app: &App) {
         self.sidebar_hidden.set(!self.sidebar_hidden.get());
-        self.show_sidebar(!self.sidebar_hidden.get());
+        self.slide_sidebar(!self.sidebar_hidden.get());
         app.save_windows();
+    }
+
+    /// Show or hide the sidebar by sliding it, with the page next to it. Laying out a page again
+    /// is slow, so the page changes size once: before the sidebar slides out, or after it has slid
+    /// in. In between, the two only move.
+    fn slide_sidebar(self: &Rc<Self>, is_visible: bool) {
+        if self.sidebar_sliding.get() {
+            // The slide that is under way ends where the sidebar should be now.
+            return;
+        }
+        let reduce_motion =
+            objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        if reduce_motion || self.page_fullscreen.get() || !self.sidebar_placed.get() {
+            self.show_sidebar(is_visible);
+            return;
+        }
+        let pane = &self.sidebar_pane;
+        let page = &self.page_pane;
+        let size = self.split.frame().size;
+        let width = match is_visible {
+            true => self.sidebar_width.get(),
+            false => pane.frame().size.width,
+        };
+        self.sidebar_sliding.set(true);
+        if is_visible {
+            let first = self.split.subviews().firstObject();
+            self.split.addSubview_positioned_relativeTo(
+                pane,
+                NSWindowOrderingMode::Below,
+                first.as_deref(),
+            );
+            pane.setFrame(rect(-width, 0.0, width, size.height));
+            page.setFrame(rect(0.0, 0.0, size.width, size.height));
+        } else {
+            // The page takes the whole width now, starting where it is, beyond the window's edge.
+            page.setFrame(rect(width, 0.0, size.width, size.height));
+        }
+        let (pane_x, page_x) = match is_visible {
+            true => (0.0, width),
+            false => (-width, 0.0),
+        };
+        let changes = block2::RcBlock::new({
+            let pane = pane.clone();
+            let page = page.clone();
+            move |context: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
+                // SAFETY: AppKit passes the context of the group.
+                let context = unsafe { context.as_ref() };
+                context.setDuration(SIDEBAR_SLIDE);
+                let curve = objc2_quartz_core::CAMediaTimingFunction::functionWithName(
+                    // SAFETY: The name is a constant of Core Animation.
+                    unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseInEaseOut },
+                );
+                context.setTimingFunction(Some(&curve));
+                pane.animator()
+                    .setFrameOrigin(objc2_foundation::NSPoint::new(pane_x, 0.0));
+                page.animator()
+                    .setFrameOrigin(objc2_foundation::NSPoint::new(page_x, 0.0));
+            }
+        });
+        let window = Rc::downgrade(self);
+        let done = block2::RcBlock::new(move || {
+            if let Some(window) = window.upgrade() {
+                window.sidebar_sliding.set(false);
+                window.show_sidebar(!window.sidebar_hidden.get());
+            }
+        });
+        objc2_app_kit::NSAnimationContext::runAnimationGroup_completionHandler(
+            &changes,
+            Some(&done),
+        );
     }
 
     /// Anything that needs the sidebar also brings it back.

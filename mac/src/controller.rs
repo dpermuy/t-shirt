@@ -19,7 +19,7 @@ use objc2_app_kit::{
     NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView,
     NSWindowDelegate,
 };
-use objc2_foundation::{NSError, NSNotification, NSObject, NSString, NSURL, ns_string};
+use objc2_foundation::{NSError, NSNotification, NSObject, NSSize, NSString, NSURL, ns_string};
 use objc2_uniform_type_identifiers::UTType;
 
 use crate::app::App;
@@ -85,6 +85,14 @@ define_class!(
                 panes
                     .firstObject()
                     .is_none_or(|first| !std::ptr::eq(&*first, view))
+        }
+
+        #[unsafe(method(splitView:resizeSubviewsWithOldSize:))]
+        fn resize_subviews(&self, split: &NSSplitView, _: NSSize) {
+            // While the sidebar slides, the panes are where the slide puts them.
+            if self.window().is_none_or(|window| !window.is_sidebar_sliding()) {
+                split.adjustSubviews();
+            }
         }
 
         #[unsafe(method(splitViewDidResizeSubviews:))]

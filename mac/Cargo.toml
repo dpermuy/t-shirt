@@ -32,10 +32,11 @@ http = { workspace = true }
 linktree = { path = "../core" }
 log = { workspace = true, features = ["release_max_level_info"] }
 objc2 = { workspace = true }
-objc2-app-kit = { workspace = true, features = ["default", "objc2-uniform-type-identifiers"] }
+objc2-app-kit = { workspace = true, features = ["default", "objc2-quartz-core", "objc2-uniform-type-identifiers"] }
 objc2-core-foundation = { workspace = true }
 objc2-core-graphics = { workspace = true }
 objc2-foundation = { workspace = true, features = ["default"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CAMediaTimingFunction"] }
 raw-window-handle = { workspace = true }
 rustls = { workspace = true, features = ["aws-lc-rs"] }
 servo = { workspace = true, default-features = false, features = [

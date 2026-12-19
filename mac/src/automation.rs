@@ -441,6 +441,9 @@ fn run(app: &App, line: &str) {
             );
         },
         ("state", _) => print_state(app),
+        ("frames", _) => print_frames(),
+        ("scrollfor", [milliseconds, delta]) => scroll_for(*milliseconds, *delta),
+
         ("quit", _) => ns_app.terminate(None),
         _ => println!("unknown command"),
     }
@@ -628,6 +631,8 @@ fn print_state(app: &App) {
             window.sidebar.is_editing(),
             window.panel.borrow().as_ref().map(|panel| panel.kind)
         );
+        let (pane, page, sliding) = window.sidebar_frames();
+        println!("sidebar {pane:?} page {page:?} sliding={sliding}");
         let library = app.library.borrow();
         for row in window.rows.borrow().iter() {
             let Some(node) = library.tree().get(row.id) else {
@@ -665,4 +670,65 @@ fn print_state(app: &App) {
         }
     }
     println!("end");
+}
+
+static PAINTS: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
+
+/// Called every time a window shows a new frame of a page.
+pub fn record_paint() {
+    if let Ok(mut paints) = PAINTS.lock() {
+        paints.push(std::time::Instant::now());
+    }
+}
+
+/// Print how far apart the frames since the last time were, in milliseconds, and forget them.
+fn print_frames() {
+    let paints = PAINTS
+        .lock()
+        .map(|mut paints| std::mem::take(&mut *paints))
+        .unwrap_or_default();
+    let mut gaps: Vec<f64> = paints
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1000.0)
+        .collect();
+    gaps.sort_by(f64::total_cmp);
+    let at = |fraction: f64| {
+        gaps.get(((gaps.len() as f64 - 1.0) * fraction) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let span = match (paints.first(), paints.last()) {
+        (Some(first), Some(last)) => (*last - *first).as_secs_f64(),
+        _ => 0.0,
+    };
+    println!(
+        "frames {} fps {:.1} gap p50 {:.1} p90 {:.1} p99 {:.1} max {:.1} over25 {} over50 {}",
+        paints.len(),
+        match span > 0.0 {
+            true => (paints.len() - 1) as f64 / span,
+            false => 0.0,
+        },
+        at(0.5),
+        at(0.9),
+        at(0.99),
+        at(1.0),
+        gaps.iter().filter(|gap| **gap > 25.0).count(),
+        gaps.iter().filter(|gap| **gap > 50.0).count(),
+    );
+}
+
+/// Scroll the page in front by `delta` pixels every 1/120 s, as a trackpad does, for a while.
+fn scroll_for(milliseconds: f64, delta: f64) {
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs_f64() * 1000.0 < milliseconds {
+            defer_from_any_thread(move |app| {
+                if let Some(window) = app.front_window() {
+                    window.scroll_page_for_test(delta);
+                }
+            });
+            std::thread::sleep(std::time::Duration::from_micros(8333));
+        }
+        println!("scrolled");
+    });
 }
