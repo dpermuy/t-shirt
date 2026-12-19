@@ -793,10 +793,6 @@ impl BrowserWindow {
         self.sidebar_sliding.get()
     }
 
-    pub fn is_sidebar_hidden(&self) -> bool {
-        self.sidebar_hidden.get()
-    }
-
     fn show_sidebar(&self, is_visible: bool) {
         // A hidden pane would leave the line next to it behind, so take it out altogether.
         let pane = &self.sidebar_pane;
