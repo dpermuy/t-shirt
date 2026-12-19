@@ -1,0 +1,15 @@
+Release the media source lock when not every source buffer has an initialization segment yet.
+Without this, a media source with two source buffers (audio and video, as YouTube uses) deadlocks
+on the next init segment. GStreamer 1.28.10 and main (2026-12-19) have the bug.
+
+--- a/gst-libs/gst/mse/gstmsesrc.c
++++ b/gst-libs/gst/mse/gstmsesrc.c
+@@ -1360,7 +1360,7 @@
+     gst_object_unref (buf);
+   }
+   if (!all_received_init_segment) {
+-    return;
++    goto done;
+   }
+   set_ready_state (self, MAX (self->ready_state,
+           GST_MSE_SRC_READY_STATE_HAVE_METADATA));

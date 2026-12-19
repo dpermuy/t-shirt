@@ -37,6 +37,9 @@ cp LICENSE "${app}/Contents/Resources/LICENSE"
 strip -x -o "${app}/Contents/MacOS/t-shirt" target/release/t-shirt
 
 ports/tee/mac/bundle_gstreamer.py "${app}"
+# GStreamer's MSE library deadlocks on pages with separate audio and video, such as YouTube: the app
+# gets a copy with the fix.
+ports/tee/mac/build_gstmse.sh "${app}/Contents/MacOS/lib/libgstmse-1.0.0.dylib"
 
 # The app must not depend on anything that is only installed on this Mac.
 for binary in "${app}/Contents/MacOS/t-shirt" "${app}/Contents/MacOS/lib/"*.dylib; do
