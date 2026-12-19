@@ -17,6 +17,7 @@ mod settings;
 mod shortcuts;
 mod store;
 mod tree;
+pub mod update;
 
 pub use address::{SEARCH_ENGINES, SearchEngine, parse_address, searched_text};
 pub use library::{Library, LibraryError, Refusal};
