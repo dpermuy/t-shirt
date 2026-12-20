@@ -183,6 +183,7 @@ commands! {
     Reload, "Reload", "main+r", false;
     ForceReload, "Force Reload", "main+shift+r", false;
     NewWindow, "New Window", "main+n", false;
+    NewPrivateWindow, "New Private Window", "main+shift+n", false;
     FullScreen, "Toggle Full Screen", "main+control+f", false;
 }
 

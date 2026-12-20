@@ -321,7 +321,7 @@ fn run(app: &App, line: &str) {
                 false => NSTableViewDropOperation::Above,
             };
             let place = window.sidebar.drop_place(
-                app.library.borrow().tree(),
+                window.library.borrow().tree(),
                 &rows,
                 *to as usize,
                 operation,
@@ -688,7 +688,7 @@ fn print_state(app: &App) {
         );
         let (pane, page, sliding) = window.sidebar_frames();
         println!("sidebar {pane:?} page {page:?} sliding={sliding}");
-        let library = app.library.borrow();
+        let library = window.library.borrow();
         for row in window.rows.borrow().iter() {
             let Some(node) = library.tree().get(row.id) else {
                 continue;

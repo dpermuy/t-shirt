@@ -52,6 +52,11 @@ pub struct BrowserWindow {
     pub ns: Retained<NSWindow>,
     pub controller: Retained<WindowController>,
     pub split: Retained<NSSplitView>,
+    /// The Tees this window shows: those of the app, or for a private window, its own.
+    pub library: Rc<RefCell<linktree::Library>>,
+    /// Whether the window keeps nothing: its Tees are not saved, its pages are private and
+    /// nothing goes in the history.
+    pub is_private: bool,
     /// What the sidebar is in, which makes it translucent.
     sidebar_pane: Retained<NSVisualEffectView>,
     pub sidebar: Sidebar,
@@ -97,7 +102,12 @@ struct NoteView {
 }
 
 impl BrowserWindow {
-    pub fn new(app: &App, state: WindowState) -> Rc<Self> {
+    pub fn new(
+        app: &App,
+        state: WindowState,
+        library: Rc<RefCell<linktree::Library>>,
+        is_private: bool,
+    ) -> Rc<Self> {
         let mtm = app.mtm;
         let style = NSWindowStyleMask::Titled |
             NSWindowStyleMask::Closable |
@@ -157,6 +167,8 @@ impl BrowserWindow {
         outline.focus = state.selected.filter(|_| state.focused);
         let window = Rc::new(Self {
             ns,
+            library,
+            is_private,
             controller,
             split,
             sidebar_pane: effect,
@@ -184,6 +196,16 @@ impl BrowserWindow {
             sidebar_hidden: Cell::new(state.sidebar_hidden),
             initial_scroll: Cell::new(Some(state.scroll)),
         });
+        if is_private {
+            // Private windows look dark, as in other browsers.
+            // SAFETY: The name is a constant of AppKit.
+            let dark = objc2_app_kit::NSAppearance::appearanceNamed(unsafe {
+                objc2_app_kit::NSAppearanceNameDarkAqua
+            });
+            objc2_app_kit::NSAppearanceCustomization::setAppearance(&*window.ns, dark.as_deref());
+            window.ns.setTitle(ns_string!("Private"));
+            window.sidebar.private_label.setHidden(false);
+        }
         window.controller.attach(&window);
         window.sidebar.attach(&window);
         window.connect_views(mtm);
@@ -275,10 +297,10 @@ impl BrowserWindow {
         let window = self.clone();
         // Servo takes a moment to start, so let the sidebar appear before that.
         defer(move |app| match selected {
-            Some(id) if app.library.borrow().tree().get(id).is_some() => window.select(app, id),
+            Some(id) if window.library.borrow().tree().get(id).is_some() => window.select(app, id),
             _ => {
                 window.show_content(app);
-                if app.library.borrow().tree().is_empty() {
+                if window.library.borrow().tree().is_empty() {
                     // There is nothing to see yet, so offer to go somewhere.
                     window.perform(app, Command::NewTee);
                 }
@@ -300,12 +322,12 @@ impl BrowserWindow {
         self.sidebar.update_shortcuts(app);
     }
 
-    pub fn state(&self, app: &App) -> WindowState {
+    pub fn state(&self, _app: &App) -> WindowState {
         let frame = self.ns.frame();
         let outline = self.outline.borrow();
         WindowState {
             selected: self.selected.get(),
-            collapsed: outline.collapsed(app.library.borrow().tree()),
+            collapsed: outline.collapsed(self.library.borrow().tree()),
             focused: outline.focus.is_some(),
             scroll: self.sidebar.scroll(),
             sidebar_width: self.sidebar_width.get(),
@@ -345,7 +367,7 @@ impl BrowserWindow {
     /// Bring everything up to date with the library.
     pub fn refresh(self: &Rc<Self>, app: &App) {
         let (rows, missing) = {
-            let library = app.library.borrow();
+            let library = self.library.borrow();
             let tree = library.tree();
             let missing: Vec<_> = self
                 .pages
@@ -359,7 +381,7 @@ impl BrowserWindow {
         let selection_is_gone = self
             .selected
             .get()
-            .is_some_and(|id| app.library.borrow().tree().get(id).is_none());
+            .is_some_and(|id| self.library.borrow().tree().get(id).is_none());
         let successor = selection_is_gone
             .then(|| self.closest_remaining(&rows))
             .flatten();
@@ -379,8 +401,8 @@ impl BrowserWindow {
     }
 
     /// Whether there is some space above a row, see [`crate::cell::SPACED_ROW_HEIGHT`].
-    pub fn is_row_spaced(&self, app: &App, index: usize) -> bool {
-        let library = app.library.borrow();
+    pub fn is_row_spaced(&self, _app: &App, index: usize) -> bool {
+        let library = self.library.borrow();
         let tree = library.tree();
         let is_project = |id: NodeId| {
             tree.get(id)
@@ -410,7 +432,7 @@ impl BrowserWindow {
     }
 
     fn update_title(&self, app: &App) {
-        let library = app.library.borrow();
+        let library = self.library.borrow();
         let node = self.selected.get().and_then(|id| library.tree().get(id));
         let title = node.map_or("T-Shirt", |node| node.label());
         self.ns.setTitle(&ui::string(title));
@@ -423,11 +445,11 @@ impl BrowserWindow {
     /// bookmarks get a copy; anything else moves.
     pub fn drop_rows(self: &Rc<Self>, app: &App, ids: &[NodeId], place: linktree::Place) {
         let copies =
-            crate::controller::copies_into_bookmarks(app.library.borrow().tree(), ids, place);
+            crate::controller::copies_into_bookmarks(self.library.borrow().tree(), ids, place);
         match copies {
             true => {
-                let entries = linktree::markdown::entries(app.library.borrow().tree(), ids);
-                let _ = app.edit(|library| library.add_all(entries, place));
+                let entries = linktree::markdown::entries(self.library.borrow().tree(), ids);
+                let _ = self.edit(app, |library| library.add_all(entries, place));
             },
             false => self.move_rows(app, ids, place),
         }
@@ -486,17 +508,45 @@ impl BrowserWindow {
 
     /// Open a bookmark in a new Tee at the end of the sidebar.
     pub fn open_bookmark(self: &Rc<Self>, app: &App, id: NodeId) {
-        if let Ok(page) = app.edit(|library| library.open_bookmark(id)) {
+        if let Ok(page) = self.edit(app, |library| library.open_bookmark(id)) {
             self.select(app, page);
             self.focus_content();
         }
+    }
+
+    /// Change the Tees of this window, and show the change.
+    pub fn edit<T>(&self, app: &App, change: impl FnOnce(&mut linktree::Library) -> T) -> T {
+        match Rc::ptr_eq(&self.library, &app.library) {
+            true => app.edit(change),
+            false => {
+                let result = change(&mut self.library.borrow_mut());
+                let this = app
+                    .windows()
+                    .into_iter()
+                    .find(|window| std::ptr::eq(&**window, self));
+                if let Some(window) = this {
+                    window.refresh(app);
+                }
+                result
+            },
+        }
+    }
+
+    pub fn selected_id(&self) -> Option<NodeId> {
+        self.selected.get()
+    }
+
+    /// Start typing the address of a row.
+    pub fn edit_address(self: &Rc<Self>, app: &App, id: NodeId) {
+        self.sidebar
+            .edit(app, self, id, crate::sidebar::EditKind::Address, None);
     }
 
     /// Show a row and its content.
     pub fn select(self: &Rc<Self>, app: &App, id: NodeId) {
         self.save_note(app);
         {
-            let library = app.library.borrow();
+            let library = self.library.borrow();
             if library.tree().get(id).is_none() {
                 return;
             }
@@ -613,7 +663,7 @@ impl BrowserWindow {
         if self.pages.borrow().contains_key(&id) {
             return;
         }
-        let url = match app.library.borrow().tree().get(id) {
+        let url = match self.library.borrow().tree().get(id) {
             Some(node) if node.kind == NodeKind::Page => Url::parse(&node.url).ok(),
             _ => None,
         };
@@ -628,6 +678,7 @@ impl BrowserWindow {
         }
         let context = self.context(app);
         let builder = WebViewBuilder::new(&app.servo(), context)
+            .private(self.is_private)
             .url_request(UrlRequest::new(url).headers(headers));
         let webview = self.finish_webview(app, builder);
         self.add_page(app, id, webview);
@@ -636,7 +687,7 @@ impl BrowserWindow {
     /// Show the page or note of the selected row.
     pub fn show_content(self: &Rc<Self>, app: &App) {
         let kind = self.selected.get().and_then(|id| {
-            let library = app.library.borrow();
+            let library = self.library.borrow();
             let node = library.tree().get(id)?;
             Some((id, node.kind))
         });
@@ -762,12 +813,12 @@ impl BrowserWindow {
 
     // Notes
 
-    fn update_note(&self, app: &App) {
+    fn update_note(&self, _app: &App) {
         if self.note.view.isHidden() {
             self.shown_note.set(None);
             return;
         }
-        let library = app.library.borrow();
+        let library = self.library.borrow();
         let Some(node) = self.selected.get().and_then(|id| library.tree().get(id)) else {
             return;
         };
@@ -827,7 +878,7 @@ impl BrowserWindow {
             .get(id)
             .is_some_and(|node| node.kind == NodeKind::Note);
         if is_note {
-            app.edit(|library| library.update(id, |node| node.text = text));
+            self.edit(app, |library| library.update(id, |node| node.text = text));
         }
     }
 
@@ -838,7 +889,7 @@ impl BrowserWindow {
     pub fn note_title_changed(&self, app: &App) {
         let name = self.note.title.stringValue().to_string().trim().to_owned();
         if let Some(id) = self.selected.get().filter(|_| !self.note.view.isHidden()) {
-            app.edit(|library| library.update(id, |node| node.name = name));
+            self.edit(app, |library| library.update(id, |node| node.name = name));
         }
     }
 
@@ -1002,7 +1053,7 @@ impl BrowserWindow {
 
     pub fn toggle_expanded(self: &Rc<Self>, app: &App, id: NodeId) {
         {
-            let library = app.library.borrow();
+            let library = self.library.borrow();
             let mut outline = self.outline.borrow_mut();
             match outline.is_collapsed(library.tree(), id) {
                 true => outline.expand(id),
@@ -1020,7 +1071,7 @@ impl BrowserWindow {
 
     pub fn double_click(self: &Rc<Self>, app: &App, id: NodeId) {
         let (is_collapsed, is_page) = {
-            let library = app.library.borrow();
+            let library = self.library.borrow();
             let tree = library.tree();
             (
                 self.outline.borrow().is_collapsed(tree, id),
@@ -1028,7 +1079,7 @@ impl BrowserWindow {
             )
         };
         if is_collapsed {
-            let library = app.library.borrow();
+            let library = self.library.borrow();
             self.outline.borrow_mut().expand_all(library.tree(), id);
             drop(library);
             self.outline_changed(app);
@@ -1047,7 +1098,7 @@ impl BrowserWindow {
     pub fn add_row(self: &Rc<Self>, app: &App, kind: NodeKind, place: Place) {
         self.need_sidebar(app);
         let previous = self.selected.get();
-        let added = app.edit(|library| library.add(Node::new(kind), place));
+        let added = self.edit(app, |library| library.add(Node::new(kind), place));
         let Ok(id) = added else {
             return;
         };
@@ -1061,8 +1112,8 @@ impl BrowserWindow {
 
     /// Where a new row goes that does not belong to a specific one: at the top of the current
     /// project, or of the sidebar if there is none.
-    fn top_of_project(&self, app: &App) -> Place {
-        let library = app.library.borrow();
+    fn top_of_project(&self, _app: &App) -> Place {
+        let library = self.library.borrow();
         let tree = library.tree();
         let project = self
             .selected
@@ -1085,7 +1136,7 @@ impl BrowserWindow {
             return;
         };
         let place = self.top_of_project(app);
-        if let Ok(id) = app.edit(|library| library.add(Node::page(url), place)) {
+        if let Ok(id) = self.edit(app, |library| library.add(Node::page(url), place)) {
             self.select(app, id);
             self.focus_content();
         }
@@ -1097,13 +1148,13 @@ impl BrowserWindow {
             return self.open_new(app, url.as_str());
         };
         let decision = {
-            let library = app.library.borrow();
+            let library = self.library.borrow();
             decide_link(library.tree(), library.settings(), from, &url)
         };
         let id = match decision {
             LinkDecision::Existing(id) => id,
             _ => {
-                let added = app.edit(|library| {
+                let added = self.edit(app, |library| {
                     let place = end_of(library.tree(), from);
                     library.add(Node::page(url), place)
                 });
@@ -1125,7 +1176,7 @@ impl BrowserWindow {
         let Some(url) = parse_address(input, &engine) else {
             return;
         };
-        app.edit(|library| {
+        self.edit(app, |library| {
             library.update(id, |node| {
                 node.url = url.as_str().to_owned();
                 node.title = String::new();
@@ -1147,13 +1198,13 @@ impl BrowserWindow {
     /// Remove a row that turned out to be unnecessary.
     pub fn discard(self: &Rc<Self>, app: &App, id: NodeId) {
         let (parent, was_selected) = {
-            let library = app.library.borrow();
+            let library = self.library.borrow();
             let Some(node) = library.tree().get(id) else {
                 return;
             };
             (node.parent, self.selected.get() == Some(id))
         };
-        app.edit(|library| library.discard(id));
+        self.edit(app, |library| library.discard(id));
         if let Some(parent) = parent.filter(|_| was_selected) {
             self.select(app, parent);
         }

@@ -64,6 +64,9 @@ fn host_for_passwords(page: &Page) -> Option<String> {
 
 /// A page reported a login: offer to save it, unless it is saved already.
 pub fn offer_to_save(app: &App, window: &Rc<BrowserWindow>, page: &Page, report: LoginReport) {
+    if window.is_private {
+        return;
+    }
     let Some(host) = host_for_passwords(page) else {
         return;
     };
