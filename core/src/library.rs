@@ -928,10 +928,7 @@ mod tests {
         let folder = library.bookmarks().unwrap();
         let (p, a) = (find(&library, "P"), find(&library, "A"));
         let refusal = Refusal::Tree(TreeError::Misplaced);
-        assert_eq!(
-            library.move_to(&[a], place(Some(folder), 0)),
-            Err(refusal)
-        );
+        assert_eq!(library.move_to(&[a], place(Some(folder), 0)), Err(refusal));
         assert_eq!(library.move_to(&[bookmark], TOP), Err(refusal));
         assert_eq!(
             library.move_to(&[bookmark], place(Some(p), 0)),

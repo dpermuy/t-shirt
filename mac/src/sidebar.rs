@@ -70,7 +70,7 @@ pub struct Sidebar {
     /// While an address is edited: what the user typed, without the completion, and the
     /// addresses to complete it from.
     address_typed: RefCell<String>,
-    address_urls: RefCell<Vec<String>>,
+    address_pages: RefCell<Vec<(String, String)>>,
 }
 
 define_class!(
@@ -258,7 +258,7 @@ impl Sidebar {
             editor: RefCell::default(),
             is_updating: Cell::default(),
             address_typed: RefCell::default(),
-            address_urls: RefCell::default(),
+            address_pages: RefCell::default(),
         }
     }
 
@@ -536,7 +536,7 @@ impl Sidebar {
         };
         if kind == EditKind::Address {
             *self.address_typed.borrow_mut() = text.clone();
-            *self.address_urls.borrow_mut() = completion_urls(app);
+            *self.address_pages.borrow_mut() = completion_pages(app);
         }
         let field = NSTextField::new(app.mtm);
         field.setStringValue(&ui::string(&text));
@@ -583,6 +583,15 @@ impl Sidebar {
     /// The user typed into the field. Picking an emoji is all that it takes to set an icon.
     pub fn editor_changed(&self, app: &App, window: &Rc<BrowserWindow>) {
         self.complete_address();
+        let editor = self.editor.borrow();
+        if let Some(editor) = editor
+            .as_ref()
+            .filter(|editor| editor.kind == EditKind::Address)
+        {
+            let typed = self.address_typed.borrow().clone();
+            crate::suggestions::update(window, &editor.field, &typed, &self.address_pages.borrow());
+        }
+        drop(editor);
         let is_done = self.editor.borrow().as_ref().is_some_and(|editor| {
             editor.kind == EditKind::Icon &&
                 markdown::is_emoji(editor.field.stringValue().to_string().trim())
@@ -607,8 +616,8 @@ impl Sidebar {
         if text.len() <= typed.len() || !text.starts_with(&typed) {
             return;
         }
-        let urls = self.address_urls.borrow();
-        let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+        let pages = self.address_pages.borrow();
+        let urls: Vec<&str> = pages.iter().map(|(url, _)| url.as_str()).collect();
         let Some(completed) = linktree::complete_address(&text, &urls) else {
             return;
         };
@@ -632,7 +641,16 @@ impl Sidebar {
         self.finish_editing(app, window, keeps_text);
     }
 
+    /// Open an address that was chosen from the suggestions.
+    pub fn open_address(&self, app: &App, window: &Rc<BrowserWindow>, address: &str) {
+        if let Some(editor) = self.editor.borrow().as_ref() {
+            editor.field.setStringValue(&ui::string(address));
+        }
+        self.finish_editing(app, window, true);
+    }
+
     pub fn finish_editing(&self, app: &App, window: &Rc<BrowserWindow>, keeps_text: bool) {
+        crate::suggestions::hide();
         let Some(editor) = self.editor.take() else {
             return;
         };
@@ -997,23 +1015,23 @@ impl RowDrag {
     }
 }
 
-/// The addresses that typing in the address field completes from: recent visits, bookmarks and
-/// Tees.
-fn completion_urls(app: &App) -> Vec<String> {
-    let mut urls: Vec<String> = app
+/// The pages, by address and title, that typing in the address field completes from and suggests:
+/// recent visits, newest first, then bookmarks and Tees.
+fn completion_pages(app: &App) -> Vec<(String, String)> {
+    let mut pages: Vec<(String, String)> = app
         .with_store(|store| store.visits(5000))
         .into_iter()
-        .map(|visit| visit.url)
+        .map(|visit| (visit.url, visit.title))
         .collect();
     let library = app.library.borrow();
     let tree = library.tree();
-    urls.extend(
+    pages.extend(
         tree.all()
             .into_iter()
             .filter_map(|id| tree.get(id))
             .filter(|node| matches!(node.kind, NodeKind::Page | NodeKind::Bookmark))
-            .map(|node| node.url.clone())
-            .filter(|url| !url.is_empty()),
+            .filter(|node| !node.url.is_empty())
+            .map(|node| (node.url.clone(), node.label().to_owned())),
     );
-    urls
+    pages
 }

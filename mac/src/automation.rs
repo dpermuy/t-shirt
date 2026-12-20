@@ -198,6 +198,20 @@ fn run(app: &App, line: &str) {
                 0x30,
                 NSEventModifierFlags::empty(),
             ),
+            "up" => key(
+                &ns_app,
+                &ns_window,
+                "\u{f700}",
+                0x7e,
+                NSEventModifierFlags::NumericPad | NSEventModifierFlags::Function,
+            ),
+            "down" => key(
+                &ns_app,
+                &ns_window,
+                "\u{f701}",
+                0x7d,
+                NSEventModifierFlags::NumericPad | NSEventModifierFlags::Function,
+            ),
             _ => match rest.parse::<Shortcut>() {
                 Ok(shortcut) => press(&ns_app, &ns_window, &shortcut),
                 Err(()) => println!("unknown key"),
