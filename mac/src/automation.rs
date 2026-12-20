@@ -5,15 +5,14 @@
 //! Drives the app for tests, with commands from the standard input. Positions count from the top
 //! left of the front window. This is only built with the `automation` feature.
 
-use std::cell::Cell;
 use std::io::BufRead;
 
 use linktree::Shortcut;
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadOnly, Message};
+use objc2::{AnyThread, Message};
 use objc2_app_kit::{
     NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSEvent,
-    NSEventModifierFlags, NSEventType, NSMenu, NSTableViewDropOperation, NSTextField, NSWindow,
+    NSEventModifierFlags, NSEventType, NSTableViewDropOperation, NSTextField, NSWindow,
 };
 use objc2_core_foundation::CGRect;
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGWindowImageOption, CGWindowListOption};
@@ -24,35 +23,6 @@ use crate::page::Playback;
 use crate::page_view::PageView;
 use crate::run_loop::defer_from_any_thread;
 use crate::ui;
-
-thread_local! {
-    /// The position of the item to choose from the next menu.
-    static CHOICE: Cell<Option<isize>> = const { Cell::new(None) };
-}
-
-/// Choose an item as asked before, instead of showing a menu that would get in the way of whoever
-/// uses the Mac.
-pub fn choose_from(menu: &NSMenu) {
-    let Some(index) = CHOICE.take() else {
-        println!("menu without a choice");
-        return;
-    };
-    for item in menu.itemArray() {
-        println!("item {}", item.title());
-    }
-    // `performActionForItemAtIndex` does nothing the first time that a background app uses it.
-    let item = menu.itemAtIndex(index).filter(|item| item.isEnabled());
-    if let Some(item) = item &&
-        let Some(action) = item.action()
-    {
-        // SAFETY: These are the target and action that the app gave to the item.
-        unsafe {
-            let target = item.target();
-            let app = NSApplication::sharedApplication(item.mtm());
-            app.sendAction_to_from(action, target.as_deref(), Some(&item));
-        }
-    }
-}
 
 pub fn start() {
     std::thread::spawn(|| {
@@ -348,7 +318,6 @@ fn run(app: &App, line: &str) {
                 window.show_content(app);
             }
         },
-        ("choose", [index]) => CHOICE.set(Some(*index as isize)),
         ("rightclick", [x, y]) => {
             mouse(
                 &ns_app,
@@ -476,14 +445,7 @@ fn run(app: &App, line: &str) {
                 .collect();
             println!("browsers {}", names.join(", "));
         },
-        ("frames", _) => print_frames(),
         ("scrollfor", [milliseconds, delta]) => scroll_for(*milliseconds, *delta),
-        ("scrollframes", [frames, delta]) => {
-            SCROLL_FRAMES.with(|scroll| scroll.set((*frames as usize, *delta)));
-            if let Some(window) = app.front_window() {
-                window.scroll_page_for_test(*delta);
-            }
-        },
 
         ("quit", _) => ns_app.terminate(None),
         _ => println!("unknown command"),
@@ -716,69 +678,6 @@ fn print_state(app: &App) {
         }
     }
     println!("end");
-}
-
-static PAINTS: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
-
-thread_local! {
-    /// How many more frames to scroll for, and by how much each.
-    static SCROLL_FRAMES: Cell<(usize, f64)> = const { Cell::new((0, 0.0)) };
-}
-
-/// Called every time a window shows a new frame of a page.
-pub fn record_paint() {
-    // Scroll once per frame, as a trackpad does.
-    let (frames, delta) = SCROLL_FRAMES.with(Cell::get);
-    if frames > 0 {
-        SCROLL_FRAMES.with(|scroll| scroll.set((frames - 1, delta)));
-        crate::run_loop::defer(move |app| {
-            if let Some(window) = app.front_window() {
-                window.scroll_page_for_test(delta);
-            }
-            if frames == 1 {
-                println!("scrolled");
-            }
-        });
-    }
-    if let Ok(mut paints) = PAINTS.lock() {
-        paints.push(std::time::Instant::now());
-    }
-}
-
-/// Print how far apart the frames since the last time were, in milliseconds, and forget them.
-fn print_frames() {
-    let paints = PAINTS
-        .lock()
-        .map(|mut paints| std::mem::take(&mut *paints))
-        .unwrap_or_default();
-    let mut gaps: Vec<f64> = paints
-        .windows(2)
-        .map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1000.0)
-        .collect();
-    gaps.sort_by(f64::total_cmp);
-    let at = |fraction: f64| {
-        gaps.get(((gaps.len() as f64 - 1.0) * fraction) as usize)
-            .copied()
-            .unwrap_or(0.0)
-    };
-    let span = match (paints.first(), paints.last()) {
-        (Some(first), Some(last)) => (*last - *first).as_secs_f64(),
-        _ => 0.0,
-    };
-    println!(
-        "frames {} fps {:.1} gap p50 {:.1} p90 {:.1} p99 {:.1} max {:.1} over25 {} over50 {}",
-        paints.len(),
-        match span > 0.0 {
-            true => (paints.len() - 1) as f64 / span,
-            false => 0.0,
-        },
-        at(0.5),
-        at(0.9),
-        at(0.99),
-        at(1.0),
-        gaps.iter().filter(|gap| **gap > 25.0).count(),
-        gaps.iter().filter(|gap| **gap > 50.0).count(),
-    );
 }
 
 /// Scroll the page in front by `delta` pixels every 1/120 s, as a trackpad does, for a while.

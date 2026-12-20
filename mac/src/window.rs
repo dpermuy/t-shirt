@@ -11,8 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use linktree::{
-    Command, LinkDecision, Node, NodeId, NodeKind, Outline, Place, Row, SearchEngine, WindowState,
-    decide_link, parse_address,
+    Command, Node, NodeId, NodeKind, Outline, Place, Row, SearchEngine, WindowState, parse_address,
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -21,7 +20,7 @@ use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton,
     NSColor, NSSplitView, NSSplitViewDividerStyle, NSTextField, NSTextView,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindow, NSWindowButton, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSWindow, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSRange, NSSize, ns_string};
 use objc2_web_kit::WKWebViewConfiguration;
@@ -29,7 +28,6 @@ use url::Url;
 
 use crate::app::App;
 use crate::controller::WindowController;
-use crate::delegate::end_of;
 use crate::engine::{WebView, WebViewId};
 use crate::page::{Page, Playback};
 use crate::page_view::PageView;
@@ -74,7 +72,6 @@ pub struct BrowserWindow {
     forward: RefCell<Vec<NodeId>>,
     pub panel: RefCell<Option<Panel>>,
     /// Whether the page covers the whole window, including the sidebar.
-    page_fullscreen: Cell<bool>,
     /// How often the note was changed since it was saved.
     note_edits: Cell<u64>,
     /// The note whose text is in the editor.
@@ -183,7 +180,6 @@ impl BrowserWindow {
             pages: RefCell::default(),
             forward: RefCell::default(),
             panel: RefCell::default(),
-            page_fullscreen: Cell::default(),
             note_edits: Cell::default(),
             shown_note: Cell::default(),
             sidebar_width: Cell::new(width),
@@ -265,7 +261,7 @@ impl BrowserWindow {
     }
 
     fn place_content(&self, size: NSSize) {
-        let needs_strip = self.sidebar_hidden.get() && !self.page_fullscreen.get();
+        let needs_strip = self.sidebar_hidden.get();
         let top = match needs_strip {
             true => STRIP_HEIGHT,
             false => 0.0,
@@ -729,30 +725,6 @@ impl BrowserWindow {
         }
     }
 
-    pub fn set_page_fullscreen(self: &Rc<Self>, app: &App, is_fullscreen: bool) {
-        self.page_fullscreen.set(is_fullscreen);
-        self.show_sidebar(!is_fullscreen && !self.sidebar_hidden.get());
-        let is_window_fullscreen = self.ns.styleMask().contains(NSWindowStyleMask::FullScreen);
-        if is_fullscreen != is_window_fullscreen {
-            self.ns.toggleFullScreen(None);
-        }
-        self.update_title(app);
-    }
-
-    /// The window left full screen, which the page has to follow.
-    pub fn did_exit_fullscreen(&self) {
-        if self.page_fullscreen.get() &&
-            let Some(page) = self.current_page()
-        {
-            // SAFETY: This only ends the full screen of the page's media.
-            unsafe {
-                page.webview
-                    .view()
-                    .closeAllMediaPresentationsWithCompletionHandler(None)
-            };
-        }
-    }
-
     // Notes
 
     fn update_note(&self, _app: &App) {
@@ -884,20 +856,10 @@ impl BrowserWindow {
             self.sidebar_placed.set(true);
         }
         self.content.place_subviews();
-        let hide_buttons = self.page_fullscreen.get();
-        for kind in [
-            NSWindowButton::CloseButton,
-            NSWindowButton::MiniaturizeButton,
-            NSWindowButton::ZoomButton,
-        ] {
-            if let Some(button) = self.ns.standardWindowButton(kind) {
-                button.setHidden(hide_buttons);
-            }
-        }
     }
 
     pub fn sidebar_resized(&self) {
-        if self.sidebar_placed.get() && !self.sidebar_hidden.get() && !self.page_fullscreen.get() {
+        if self.sidebar_placed.get() && !self.sidebar_hidden.get() {
             let width = self.sidebar.view.frame().size.width;
             if width >= MIN_SIDEBAR_WIDTH {
                 self.sidebar_width.set(width);
@@ -921,7 +883,7 @@ impl BrowserWindow {
         }
         let reduce_motion =
             objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        if reduce_motion || self.page_fullscreen.get() || !self.sidebar_placed.get() {
+        if reduce_motion || !self.sidebar_placed.get() {
             self.show_sidebar(is_visible);
             return;
         }
@@ -1081,34 +1043,6 @@ impl BrowserWindow {
         if let Ok(id) = self.edit(app, |library| library.add(Node::page(url), place)) {
             self.select(app, id);
             self.focus_content();
-        }
-    }
-
-    /// Open an address beneath the current row, or show the row that already has it.
-    pub fn open_beneath(self: &Rc<Self>, app: &App, url: Url, in_background: bool) {
-        let Some(from) = self.selected.get() else {
-            return self.open_new(app, url.as_str());
-        };
-        let decision = {
-            let library = self.library.borrow();
-            decide_link(library.tree(), library.settings(), from, &url)
-        };
-        let id = match decision {
-            LinkDecision::Existing(id) => id,
-            _ => {
-                let added = self.edit(app, |library| {
-                    let place = end_of(library.tree(), from);
-                    library.add(Node::page(url), place)
-                });
-                let Ok(id) = added else {
-                    return;
-                };
-                id
-            },
-        };
-        match in_background {
-            true => self.load(app, id, None),
-            false => self.select(app, id),
         }
     }
 
