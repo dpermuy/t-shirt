@@ -8,14 +8,34 @@ use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
 
-/// The filter lists the ad blocker uses: one for ads and one for trackers.
+/// The filter lists the ad blocker uses: for ads, for trackers, and uBlock Origin's own, which
+/// also undo what pages do when they notice an ad blocker, and fix what other lists break.
 pub const FILTER_LISTS: &[(&str, &str)] = &[
     ("EasyList", "https://easylist.to/easylist/easylist.txt"),
     (
         "EasyPrivacy",
         "https://easylist.to/easylist/easyprivacy.txt",
     ),
+    (
+        "uBlock filters",
+        "https://ublockorigin.github.io/uAssets/filters/filters.txt",
+    ),
+    (
+        "uBlock quick fixes",
+        "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt",
+    ),
+    (
+        "uBlock unbreak",
+        "https://ublockorigin.github.io/uAssets/filters/unbreak.txt",
+    ),
 ];
+
+/// The scripts that filter lists can have pages run, such as those that keep pages from noticing
+/// the ad blocker, as Brave publishes them.
+pub const SCRIPTLETS: (&str, &str) = (
+    "Scriptlets",
+    "https://raw.githubusercontent.com/brave/adblock-resources/master/dist/resources.json",
+);
 
 /// Decides which requests to block. Building one takes a moment, so it is made away from the user
 /// interface and sent over when it is ready.
@@ -25,8 +45,9 @@ pub struct Blocker {
 }
 
 impl Blocker {
-    /// A blocker for the rules of filter lists in Adblock Plus syntax.
-    pub fn new(lists: &[String]) -> Self {
+    /// A blocker for the rules of filter lists in Adblock Plus syntax, with the scripts that
+    /// they can have pages run, as JSON, if there are any.
+    pub fn new(lists: &[String], scriptlets: Option<&str>) -> Self {
         let mut filters = FilterSet::new(false);
         let mut rules = 0;
         for list in lists {
@@ -37,10 +58,12 @@ impl Blocker {
                 .count();
             filters.add_filter_list(list.clone(), ParseOptions::default());
         }
-        Self {
-            engine: Engine::new_with_filter_set(filters),
-            rules,
-        }
+        let mut engine = Engine::new_with_filter_set(filters);
+        let resources: Vec<adblock::resources::Resource> = scriptlets
+            .and_then(|json| serde_json::from_str(json).ok())
+            .unwrap_or_default();
+        engine.use_resources(resources);
+        Self { engine, rules }
     }
 
     /// How many rules the lists have.
@@ -73,6 +96,11 @@ impl Blocker {
         }
     }
 
+    /// The script that the lists have the page at `page_url` run, or an empty one.
+    pub fn page_script(&self, page_url: &str) -> String {
+        self.engine.url_cosmetic_resources(page_url).injected_script
+    }
+
     /// CSS selectors for the elements that hold ads on the page at `page_url`, to hide them.
     pub fn hidden_elements(&self, page_url: &str) -> Vec<String> {
         let resources = self.engine.url_cosmetic_resources(page_url);
@@ -91,11 +119,18 @@ mod tests {
     use super::*;
 
     fn blocker() -> Blocker {
-        Blocker::new(&[
-            "! A comment\n||ads.example^\n/banner/*$image\n@@||ads.example/allowed.js\n\
-             news.example##.sponsored\n"
-                .to_owned(),
-        ])
+        Blocker::new(
+            &[
+                "! A comment\n||ads.example^\n/banner/*$image\n@@||ads.example/allowed.js\n\
+               news.example##.sponsored\nnews.example##+js(say, hello)\n"
+                    .to_owned(),
+            ],
+            // A scriptlet that logs its argument.
+            Some(
+                r#"[{"name": "say.js", "aliases": ["say"], "kind": {"mime": "application/javascript"},
+                     "content": "Y29uc29sZS5sb2coJ3t7MX19Jyk7"}]"#,
+            ),
+        )
     }
 
     #[test]
@@ -108,7 +143,18 @@ mod tests {
         assert!(!blocker.blocks("https://ads.example/allowed.js", page, "script"));
         assert!(!blocker.blocks("https://news.example/app.js", page, "script"));
         assert!(!blocker.blocks("not an address", page, "script"));
-        assert_eq!(blocker.rules(), 4);
+        assert_eq!(blocker.rules(), 5);
+    }
+
+    #[test]
+    fn runs_the_scripts_of_the_lists() {
+        let blocker = blocker();
+        assert!(
+            blocker
+                .page_script("https://news.example/")
+                .contains("console.log('hello')")
+        );
+        assert!(blocker.page_script("https://other.example/").is_empty());
     }
 
     #[test]
