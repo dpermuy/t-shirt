@@ -326,6 +326,9 @@ impl BrowserWindow {
                         Command::ZoomIn => (zoom * 1.1).min(5.0),
                         _ => (zoom / 1.1).max(0.25),
                     });
+                    if !self.is_private {
+                        crate::zoom::remember(app, &page.webview);
+                    }
                     crate::run_loop::wake();
                 }
             },

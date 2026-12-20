@@ -162,6 +162,9 @@ impl WebViewDelegate for Delegate {
             if status == LoadStatus::Started {
                 page.blocked.set(0);
             }
+            if status == LoadStatus::HeadParsed {
+                crate::zoom::apply(app, &page.webview);
+            }
             if status == LoadStatus::HeadParsed &&
                 let Some(script) = crate::ad_blocker::hiding_script(app, &page.webview)
             {

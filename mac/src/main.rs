@@ -59,6 +59,8 @@ mod ui;
 mod updater;
 #[cfg(target_os = "macos")]
 mod window;
+#[cfg(target_os = "macos")]
+mod zoom;
 
 #[cfg(target_os = "macos")]
 fn main() {
