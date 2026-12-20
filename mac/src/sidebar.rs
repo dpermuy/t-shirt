@@ -575,6 +575,16 @@ impl Sidebar {
         }
     }
 
+    /// Put the pointer on a row, or take it off, as moving the mouse would.
+    #[cfg(feature = "automation")]
+    pub fn hover_for_test(&self, row: Option<usize>) {
+        for index in 0..self.table.numberOfRows() as usize {
+            if let Some(cell) = self.cell_at(index) {
+                cell.set_hovered(Some(index) == row);
+            }
+        }
+    }
+
     fn cell_at(&self, row: usize) -> Option<Retained<RowCell>> {
         self.table
             .viewAtColumn_row_makeIfNecessary(0, row as isize, false)?
