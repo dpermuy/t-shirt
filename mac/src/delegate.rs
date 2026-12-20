@@ -328,7 +328,12 @@ impl WebViewDelegate for Delegate {
         });
     }
 
-    fn show_notification(&self, _: WebView, _: servo::Notification) {}
+    fn show_notification(&self, webview: WebView, notification: servo::Notification) {
+        with_page(webview, move |app, _, _, page| {
+            let host = crate::ad_blocker::host_of(&page.webview).unwrap_or_default();
+            crate::notifications::show(app.mtm, &host, &notification);
+        });
+    }
 }
 
 fn record_visit(app: &App, url: &Url, title: &str) {
