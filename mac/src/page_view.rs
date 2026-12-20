@@ -568,7 +568,8 @@ impl PageView {
     pub fn theme(&self) -> Theme {
         // SAFETY: The constants are always there.
         let names = unsafe { [NSAppearanceNameAqua, NSAppearanceNameDarkAqua] };
-        let best = self
+        // The app's, not the view's: private windows look dark, but their pages need not.
+        let best = objc2_app_kit::NSApplication::sharedApplication(self.mtm())
             .effectiveAppearance()
             .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&names));
         match best {
