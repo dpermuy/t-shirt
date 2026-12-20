@@ -12,9 +12,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSCursor,
-    NSDragOperation, NSDraggingInfo, NSEvent, NSEventModifierFlags, NSPasteboardTypeFileURL,
-    NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSURLNSPasteboardSupport, NSView,
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSCursor, NSDragOperation, NSDraggingInfo,
+    NSEvent, NSEventModifierFlags, NSPasteboardTypeFileURL, NSTextInputClient, NSTrackingArea,
+    NSTrackingAreaOptions, NSURLNSPasteboardSupport, NSView,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSPoint, NSRange,
