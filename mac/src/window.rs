@@ -1160,7 +1160,22 @@ impl NoteView {
         title.setDrawsBackground(false);
         title.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
         title.setFont(Some(&crate::ui::bold_font(26.0)));
-        title.setPlaceholderString(Some(ns_string!("Untitled Note")));
+        // The theme's colors, since a theme can put the note on a background of its own.
+        title.setTextColor(Some(&crate::theme::foreground()));
+        // SAFETY: The constant is always there, and the value is a color, as it asks for.
+        let placeholder = unsafe {
+            objc2_foundation::NSAttributedString::new_with_attributes(
+                ns_string!("Untitled Note"),
+                &objc2_foundation::NSDictionary::<
+                    objc2_foundation::NSString,
+                    objc2::runtime::AnyObject,
+                >::from_slices::<objc2_foundation::NSString>(
+                    &[objc2_app_kit::NSForegroundColorAttributeName],
+                    &[&*crate::theme::tertiary() as &objc2::runtime::AnyObject],
+                ),
+            )
+        };
+        title.setPlaceholderAttributedString(Some(&placeholder));
 
         let scroll = NSTextView::scrollableTextView(mtm);
         let text = scroll
@@ -1173,6 +1188,7 @@ impl NoteView {
         text.setAllowsUndo(true);
         text.setFont(Some(&crate::ui::font(15.0, 0.0)));
         text.setTextColor(Some(&crate::theme::foreground()));
+        text.setInsertionPointColor(Some(&crate::theme::foreground()));
         text.setAutomaticQuoteSubstitutionEnabled(false);
         text.setAutomaticDashSubstitutionEnabled(false);
         text.setSelectedRange(NSRange::new(0, 0));

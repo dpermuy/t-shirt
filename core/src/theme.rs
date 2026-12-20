@@ -81,7 +81,6 @@ pub const THEMES: &[(&str, [&str; 3])] = &[
     ("Johanna", ["#D6FEFD", "#4956E9", "#3246C1"]),
     ("Robbie", ["#4AA43C", "#F5BE41", "#CC2B1D"]),
     ("Iris", ["#DE34BC", "#1411E8", "#F7F753"]),
-    ("Ben", ["#000000", "#2D4B6D", "#4983C9"]),
     ("Fiona", ["#353D30", "#9EADCF", "#D74528"]),
     ("Will", ["#BE2B20", "#171712", "#86AC35"]),
     ("Jennie", ["#000000", "#FFFFFF", "#CE3160"]),
@@ -90,10 +89,10 @@ pub const THEMES: &[(&str, [&str; 3])] = &[
     ("Violette", ["#000000", "#CC2B1D", "#00007A"]),
     ("Calloway", ["#4983C9", "#CC2B1D", "#F5BE41"]),
     ("Donut", ["#FFFFFF", "#ED7138", "#5F3A1F"]),
-    ("Camron", ["#EFEAD8", "#F6C543", "#000000"]),
+    ("Cameron", ["#EFEAD8", "#F6C543", "#000000"]),
     ("Dakota", ["#18013C", "#B9FD4F", "#000000"]),
     ("Caroline", ["#80271B", "#D0CCDB", "#F4EDF0"]),
-    ("Blake", ["#6A4F3A", "#8EFC5B", "#EB489E"]),
+    ("Blake", ["#6A4F3A", "#EB489E", "#8EFC5B"]),
 ];
 
 impl Colors {
@@ -157,20 +156,23 @@ mod tests {
             }
         };
         // Light text on a dark background, even a bright one.
-        for dark in ["Warm Clay", "Academic", "Robbie", "Ben", "Dakota", "Jennie"] {
+        for dark in ["Warm Clay", "Academic", "Robbie", "Dakota", "Jennie"] {
             assert!(colors(dark).is_dark(), "{dark}");
         }
         // Dark text, even on a green one.
-        for light in ["Green", "Johanna", "Michael", "Camron", "Peter", "Will"] {
+        for light in ["Green", "Johanna", "Michael", "Cameron", "Peter", "Will"] {
             assert!(!colors(light).is_dark(), "{light}");
         }
     }
 
     #[test]
     fn has_the_themes_of_the_list() {
-        assert_eq!(THEMES.len(), 21);
+        assert_eq!(THEMES.len(), 20);
         assert_eq!(THEMES[0], ("Warm Clay", ["#442f29", "#e7e0de", "#7ebab5"]));
-        assert_eq!(THEMES[20], ("Blake", ["#6A4F3A", "#8EFC5B", "#EB489E"]));
+        assert_eq!(THEMES[19], ("Blake", ["#6A4F3A", "#EB489E", "#8EFC5B"]));
+        assert!(Colors::named("Cameron").is_some());
+        assert!(Colors::named("Camron").is_none());
+        assert!(Colors::named("Ben").is_none());
         for (name, colors) in THEMES {
             assert!(
                 colors.iter().all(|color| Rgb::parse(color).is_some()),
