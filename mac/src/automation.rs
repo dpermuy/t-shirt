@@ -230,33 +230,6 @@ fn run(app: &App, line: &str) {
                 );
             }
         },
-        ("mark", _) => {
-            // What an input method does while a word is not finished.
-            use objc2_app_kit::NSTextInputClient;
-            if let Some(window) = app.front_window() {
-                let text = ui::string(rest);
-                let range = objc2_foundation::NSRange::new(rest.encode_utf16().count(), 0);
-                let none = objc2_foundation::NSRange::new(objc2_foundation::NSNotFound as usize, 0);
-                // SAFETY: The text is a string.
-                unsafe {
-                    window
-                        .page_view
-                        .setMarkedText_selectedRange_replacementRange(&text, range, none);
-                }
-            }
-        },
-        ("commit", _) => {
-            use objc2_app_kit::NSTextInputClient;
-            if let Some(window) = app.front_window() {
-                let none = objc2_foundation::NSRange::new(objc2_foundation::NSNotFound as usize, 0);
-                // SAFETY: The text is a string.
-                unsafe {
-                    window
-                        .page_view
-                        .insertText_replacementRange(&ui::string(rest), none);
-                }
-            }
-        },
         ("resize", [width, height]) => {
             let mut frame = ns_window.frame();
             frame.size = NSSize::new(*width, *height);
@@ -279,15 +252,6 @@ fn run(app: &App, line: &str) {
             let library = app.library.borrow();
             let ids = library.tree().children(None).to_vec();
             print!("{}", linktree::markdown::export(library.tree(), &ids));
-        },
-        ("nowplaying", _) => println!("{}", crate::media::describe()),
-        ("mediakey", _) => {
-            let command = match rest {
-                "play" => crate::media::Command::Play,
-                "pause" => crate::media::Command::Pause,
-                _ => crate::media::Command::Toggle,
-            };
-            println!("mediakey {}", crate::media::run(command));
         },
         ("js", _) => {
             let page = app.front_window().and_then(|window| window.current_page());

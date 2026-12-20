@@ -45,8 +45,8 @@ impl BrowserWindow {
             };
             if is_possible {
                 match is_back {
-                    true => page.webview.go_back(1),
-                    false => page.webview.go_forward(1),
+                    true => page.webview.go_back(),
+                    false => page.webview.go_forward(),
                 };
                 crate::run_loop::wake();
                 return;
