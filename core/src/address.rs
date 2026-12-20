@@ -138,6 +138,41 @@ pub fn searched_text(url: &str) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+/// How an address reads without its scheme and `www.`, as completions show it.
+fn bare(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.strip_prefix("www.").unwrap_or(rest)
+}
+
+/// What to complete typed text to, from addresses visited or kept before: the site visited most
+/// that starts with it, or once a `/` is typed, the whole address. Returns the typed text with the
+/// rest added, keeping how it was typed.
+pub fn complete_address(typed: &str, urls: &[&str]) -> Option<String> {
+    if typed.is_empty() || typed.contains(char::is_whitespace) {
+        return None;
+    }
+    let wants_path = typed.contains('/');
+    let lowered = typed.to_lowercase();
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for url in urls {
+        let bare = bare(url).trim_end_matches('/');
+        let candidate = match wants_path {
+            true => bare,
+            false => bare.split(['/', '?', '#']).next().unwrap_or_default(),
+        };
+        if candidate.len() > typed.len() && candidate.to_lowercase().starts_with(&lowered) {
+            *counts.entry(candidate.to_owned()).or_default() += 1;
+        }
+    }
+    let best = counts
+        .into_iter()
+        .max_by(|(a, a_count), (b, b_count)| a_count.cmp(b_count).then(b.len().cmp(&a.len())))?
+        .0;
+    // The rest has to start where the typed text ends, also when it is not ASCII.
+    let rest = best.get(typed.len()..)?;
+    Some(format!("{typed}{rest}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +240,33 @@ mod tests {
         }
         assert_eq!(searched_text("https://example.com/search?q=a"), None);
         assert_eq!(searched_text("https://www.google.com/search"), None);
+    }
+
+    #[test]
+    fn completes_addresses() {
+        let urls = [
+            "https://github.com/servo/servo",
+            "https://github.com/",
+            "https://www.github.com/dpermuy",
+            "https://gist.github.com/x",
+            "https://www.google.com/search?q=a",
+        ];
+        assert_eq!(
+            complete_address("git", &urls).as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            complete_address("GitH", &urls).as_deref(),
+            Some("GitHub.com")
+        );
+        assert_eq!(complete_address("go", &urls).as_deref(), Some("google.com"));
+        assert_eq!(
+            complete_address("github.com/s", &urls).as_deref(),
+            Some("github.com/servo/servo")
+        );
+        assert_eq!(complete_address("github.com", &urls), None);
+        assert_eq!(complete_address("nothing", &urls), None);
+        assert_eq!(complete_address("two words", &urls), None);
+        assert_eq!(complete_address("", &urls), None);
     }
 }

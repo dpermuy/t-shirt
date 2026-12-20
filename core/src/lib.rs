@@ -22,7 +22,7 @@ mod store;
 mod tree;
 pub mod update;
 
-pub use address::{SEARCH_ENGINES, SearchEngine, parse_address, searched_text};
+pub use address::{SEARCH_ENGINES, SearchEngine, complete_address, parse_address, searched_text};
 pub use library::{Library, LibraryError, Refusal};
 pub use navigation::{LinkDecision, decide_link, may_navigate, same_page};
 pub use outline::{Outline, Row};
