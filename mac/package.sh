@@ -49,7 +49,23 @@ if otool -L "${binary}" | tail -n +2 | grep -v -E '^\s+(/usr/lib/|/System/Librar
     exit 1
 fi
 
-# This signature is enough for this Mac. Giving the app to others needs a developer account.
-codesign --force --sign - "${app}"
+# Releases are signed with the same certificate every time, so that macOS knows each update as
+# the same app and keeps what it was allowed, such as Full Disk Access. The certificate is made on
+# the Mac that builds releases and kept in a keychain of its own; see README.md. Without it, the
+# app gets a signature that is only enough for this Mac, and that macOS takes for a new app with
+# every build. Giving the app to others needs a developer account.
+readonly signing="${T_SHIRT_SIGNING:-${HOME}/.t-shirt-signing}"
+if [ -f "${signing}/signing.keychain-db" ]; then
+    keychain="${signing}/signing.keychain-db"
+    security unlock-keychain -p "$(cat "${signing}/password")" "${keychain}"
+    identity=$(openssl x509 -in "${signing}/cert.pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
+    codesign --force --keychain "${keychain}" --sign "${identity}" "${app}"
+    security lock-keychain "${keychain}"
+elif [ -n "${T_SHIRT_REQUIRE_SIGNING:-}" ]; then
+    echo "There is no signing certificate in ${signing}, and releases need one." >&2
+    exit 1
+else
+    codesign --force --sign - "${app}"
+fi
 codesign --verify --strict "${app}"
 echo "Created ${app} ($(du -sh "${app}" | cut -f1 | tr -d ' '))"

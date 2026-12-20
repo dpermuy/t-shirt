@@ -14,6 +14,25 @@ This creates `target/release/T-Shirt.app`. Pages are shown by the WebKit that co
 
 The app's own text uses ABC Areal Mono (see `font` in `mac/src/ui.rs`). Its license allows it inside the app but not in this repository, so `mac/package.sh` copies it from the fonts of the Mac that builds the app, or from the folder in `T_SHIRT_FONTS`. Without it, the app uses the system font.
 
+Releases are signed with a certificate made on the Mac that builds them, kept in a keychain of its own in `~/.t-shirt-signing` (or the folder in `T_SHIRT_SIGNING`), so that macOS knows every update as the same app and keeps the permissions it was given, such as Full Disk Access for importing Firefox's bookmarks. Without the certificate, `mac/package.sh` signs the app for this Mac only, and the release workflow stops. To make one:
+
+```sh
+mkdir -m 700 ~/.t-shirt-signing && cd ~/.t-shirt-signing && umask 077
+openssl rand -base64 32 > password
+openssl req -x509 -newkey rsa:3072 -nodes -keyout key.pem -out cert.pem -days 3650 \
+    -subj "/CN=T-Shirt Code Signing" -addext "keyUsage=critical,digitalSignature" \
+    -addext "extendedKeyUsage=critical,codeSigning"
+openssl pkcs12 -export -inkey key.pem -in cert.pem -out id.p12 -passout pass:import -legacy
+security create-keychain -p "$(cat password)" signing.keychain-db
+security set-keychain-settings signing.keychain-db
+security unlock-keychain -p "$(cat password)" signing.keychain-db
+security import id.p12 -k signing.keychain-db -P import -T /usr/bin/codesign
+security set-key-partition-list -S apple-tool:,apple: -s -k "$(cat password)" signing.keychain-db
+rm key.pem id.p12
+```
+
+A new certificate makes macOS take the next release for a new app once, so keep this one.
+
 Tees, sign-ins and settings are in `~/Library/Application Support/T-Shirt`. Set `T_SHIRT_DATA` to use a different folder, for example to try something without risking your own Tees. Cookies and other website data are kept by WebKit.
 
 ## Where things are
