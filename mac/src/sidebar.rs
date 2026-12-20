@@ -67,6 +67,10 @@ pub struct Sidebar {
     editor: RefCell<Option<Editor>>,
     /// Set while the app changes the selection, rather than the user.
     pub is_updating: Cell<bool>,
+    /// While an address is edited: what the user typed, without the completion, and the
+    /// addresses to complete it from.
+    address_typed: RefCell<String>,
+    address_urls: RefCell<Vec<String>>,
 }
 
 define_class!(
@@ -253,6 +257,8 @@ impl Sidebar {
             has_title_bar: Rc::default(),
             editor: RefCell::default(),
             is_updating: Cell::default(),
+            address_typed: RefCell::default(),
+            address_urls: RefCell::default(),
         }
     }
 
@@ -528,6 +534,10 @@ impl Sidebar {
                 EditKind::Icon => String::new(),
             }
         };
+        if kind == EditKind::Address {
+            *self.address_typed.borrow_mut() = text.clone();
+            *self.address_urls.borrow_mut() = completion_urls(app);
+        }
         let field = NSTextField::new(app.mtm);
         field.setStringValue(&ui::string(&text));
         field.setPlaceholderString(Some(&ui::string(match kind {
@@ -572,6 +582,7 @@ impl Sidebar {
 
     /// The user typed into the field. Picking an emoji is all that it takes to set an icon.
     pub fn editor_changed(&self, app: &App, window: &Rc<BrowserWindow>) {
+        self.complete_address();
         let is_done = self.editor.borrow().as_ref().is_some_and(|editor| {
             editor.kind == EditKind::Icon &&
                 markdown::is_emoji(editor.field.stringValue().to_string().trim())
@@ -579,6 +590,35 @@ impl Sidebar {
         if is_done {
             self.finish_editing(app, window, true);
         }
+    }
+
+    /// Finish the address that is typed with the one visited most that starts with it, selected,
+    /// so that typing goes on over it. Taking text away does not complete it again.
+    fn complete_address(&self) {
+        let editor = self.editor.borrow();
+        let Some(editor) = editor
+            .as_ref()
+            .filter(|editor| editor.kind == EditKind::Address)
+        else {
+            return;
+        };
+        let text = editor.field.stringValue().to_string();
+        let typed = self.address_typed.replace(text.clone());
+        if text.len() <= typed.len() || !text.starts_with(&typed) {
+            return;
+        }
+        let urls = self.address_urls.borrow();
+        let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+        let Some(completed) = linktree::complete_address(&text, &urls) else {
+            return;
+        };
+        let Some(field_editor) = editor.field.currentEditor() else {
+            return;
+        };
+        editor.field.setStringValue(&ui::string(&completed));
+        let start = text.encode_utf16().count();
+        let length = completed.encode_utf16().count() - start;
+        field_editor.setSelectedRange(objc2_foundation::NSRange::new(start, length));
     }
 
     /// The field lost the focus. Names are kept, as in the Finder, but addresses that were not
@@ -955,4 +995,25 @@ impl RowDrag {
         // SAFETY: This passes on the same argument.
         unsafe { msg_send![super(self), pasteboardPropertyListForType: kind] }
     }
+}
+
+/// The addresses that typing in the address field completes from: recent visits, bookmarks and
+/// Tees.
+fn completion_urls(app: &App) -> Vec<String> {
+    let mut urls: Vec<String> = app
+        .with_store(|store| store.visits(5000))
+        .into_iter()
+        .map(|visit| visit.url)
+        .collect();
+    let library = app.library.borrow();
+    let tree = library.tree();
+    urls.extend(
+        tree.all()
+            .into_iter()
+            .filter_map(|id| tree.get(id))
+            .filter(|node| matches!(node.kind, NodeKind::Page | NodeKind::Bookmark))
+            .map(|node| node.url.clone())
+            .filter(|url| !url.is_empty()),
+    );
+    urls
 }
