@@ -86,23 +86,29 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_url_changed(&self, webview: WebView, url: Url) {
-        with_page(webview, move |app, _, node, _| {
+        with_page(webview, move |app, window, node, _| {
             if url.as_str() != "about:blank" {
-                app.edit(|library| library.update(node, |node| node.url = url.into()));
+                window.edit(app, |library| {
+                    library.update(node, |node| node.url = url.into())
+                });
             }
         });
     }
 
     fn notify_page_title_changed(&self, webview: WebView, title: Option<String>) {
-        with_page(webview, move |app, _, node, page| {
+        with_page(webview, move |app, window, node, page| {
             // Pages have no title while they load or after they crash. The last one is still the
             // best name for the row then.
             let title = title.unwrap_or_default().trim().to_owned();
             if title.is_empty() {
                 return;
             }
-            app.edit(|library| library.update(node, |node| node.title = title.clone()));
-            if let Some(url) = page.webview.url() {
+            window.edit(app, |library| {
+                library.update(node, |node| node.title = title.clone())
+            });
+            if let Some(url) = page.webview.url() &&
+                !window.is_private
+            {
                 record_visit(app, &url, &title);
             }
         });
@@ -161,7 +167,7 @@ impl WebViewDelegate for Delegate {
             {
                 page.webview.evaluate_javascript(script, |_| {});
             }
-            if status == LoadStatus::Complete {
+            if status == LoadStatus::Complete && !window.is_private {
                 crate::passwords::fill(app, page);
             }
             page.is_loading.set(matches!(
@@ -185,9 +191,13 @@ impl WebViewDelegate for Delegate {
             {
                 let title = page.webview.page_title().unwrap_or_default();
                 let title = title.trim().to_owned();
-                record_visit(app, &url, &title);
+                if !window.is_private {
+                    record_visit(app, &url, &title);
+                }
                 if page.crash.borrow().is_none() {
-                    app.edit(|library| library.update(node, |node| node.title = title));
+                    window.edit(app, |library| {
+                        library.update(node, |node| node.title = title)
+                    });
                 }
             }
             window.refresh(app);
@@ -217,7 +227,10 @@ impl WebViewDelegate for Delegate {
                 .get(node)
                 .and_then(|node| node.parent);
             let was_selected = window.selected.get() == Some(node);
-            if app.edit(|library| library.delete_alone(node)).is_err() {
+            if window
+                .edit(app, |library| library.delete_alone(node))
+                .is_err()
+            {
                 window.put_to_sleep(app, node);
             }
             if let Some(parent) = parent.filter(|_| was_selected) {
@@ -248,7 +261,7 @@ impl WebViewDelegate for Delegate {
                 },
                 MediaSessionEvent::SetPositionState(_) => return,
             }
-            let library = app.library.borrow();
+            let library = window.library.borrow();
             if let Some(node) = library.tree().get(node) {
                 crate::media::changed(node, page);
             }
@@ -270,7 +283,7 @@ impl WebViewDelegate for Delegate {
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
         with_page(parent, move |app, window, node, _| {
             let builder = request.builder(window.context(app));
-            let child = app.edit(|library| {
+            let child = window.edit(app, |library| {
                 let place = end_of(library.tree(), node);
                 library.add(Node::new(NodeKind::Page), place)
             });
@@ -381,7 +394,7 @@ fn handle_navigation(
         return;
     }
     let decision = {
-        let library = app.library.borrow();
+        let library = window.library.borrow();
         decide_link(library.tree(), library.settings(), from, &request.url)
     };
     let in_background = window.page_view.is_background_click();
@@ -397,7 +410,7 @@ fn handle_navigation(
             let url = request.url.clone();
             let referrer = request.referrer.clone();
             request.deny();
-            let child = app.edit(|library| {
+            let child = window.edit(app, |library| {
                 let place = end_of(library.tree(), from);
                 library.add(Node::page(url), place)
             });

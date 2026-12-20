@@ -66,7 +66,7 @@ thread_local! {
 
 pub struct App {
     pub mtm: MainThreadMarker,
-    pub library: RefCell<Library>,
+    pub library: Rc<RefCell<Library>>,
     pub icons: Icons,
     pub downloads: Downloads,
     pub delegate: Rc<Delegate>,
@@ -167,7 +167,40 @@ impl App {
     }
 
     pub fn open_window(&self, state: WindowState) -> Rc<BrowserWindow> {
-        let window = BrowserWindow::new(self, state);
+        self.open_window_with(state, self.library.clone(), false)
+    }
+
+    /// Open a window that keeps nothing: its Tees are in a library of its own that is not saved,
+    /// and its pages are private.
+    pub fn open_private_window(&self) -> Rc<BrowserWindow> {
+        let library = Library::in_memory().expect("A library in memory can always be made");
+        let library = Rc::new(RefCell::new(library));
+        library.borrow_mut().set_settings(self.settings());
+        let place = linktree::Place {
+            parent: None,
+            index: 0,
+        };
+        let first = library
+            .borrow_mut()
+            .add(linktree::Node::new(linktree::NodeKind::Page), place);
+        let state = WindowState {
+            selected: first.ok(),
+            ..WindowState::default()
+        };
+        let window = self.open_window_with(state, library, true);
+        if let Some(id) = window.selected_id() {
+            window.edit_address(self, id);
+        }
+        window
+    }
+
+    fn open_window_with(
+        &self,
+        state: WindowState,
+        library: Rc<RefCell<Library>>,
+        is_private: bool,
+    ) -> Rc<BrowserWindow> {
+        let window = BrowserWindow::new(self, state, library, is_private);
         self.windows.borrow_mut().push(window.clone());
         match cfg!(feature = "automation") {
             true => window.ns.orderBack(None),
@@ -249,9 +282,11 @@ impl App {
     }
 
     pub fn save_windows(&self) {
+        // Private windows are not opened again.
         let states: Vec<_> = self
             .windows()
             .iter()
+            .filter(|window| !window.is_private)
             .map(|window| window.state(self))
             .collect();
         if !states.is_empty() {
@@ -560,7 +595,7 @@ fn start(mtm: MainThreadMarker) {
     };
     let app = Rc::new(App {
         mtm,
-        library: RefCell::new(library),
+        library: Rc::new(RefCell::new(library)),
         icons: Icons::new(directory.join("Icons")),
         downloads: Downloads::default(),
         delegate: Rc::new(Delegate),

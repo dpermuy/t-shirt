@@ -59,6 +59,8 @@ pub struct Sidebar {
     panel_buttons: Vec<(Command, &'static str, Retained<NSButton>)>,
     /// The ad blocker's button at the bottom, with what it blocked on the page.
     pub shield: Retained<NSButton>,
+    /// Says that the window is private, next to the panel buttons.
+    pub private_label: Retained<objc2_app_kit::NSTextField>,
     scroll: Retained<NSScrollView>,
     /// Find, downloads or history.
     pub panel: Retained<LayoutView>,
@@ -192,6 +194,10 @@ impl Sidebar {
             .into_iter()
             .map(|(command, help, symbol)| (command, help, command_button(command, symbol)))
             .collect();
+        let private_label = ui::label("Private", 11.0, mtm);
+        private_label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        private_label.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+        private_label.setHidden(true);
         let shield = command_button(Command::BlockAdsOnSite, "shield.lefthalf.filled");
         shield.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
         shield.setFont(Some(&crate::ui::font(11.0, 0.0)));
@@ -242,6 +248,7 @@ impl Sidebar {
             view.addSubview(button);
         }
         view.addSubview(&shield);
+        view.addSubview(&private_label);
 
         Self {
             view,
@@ -251,6 +258,7 @@ impl Sidebar {
             buttons,
             panel_buttons,
             shield,
+            private_label,
             scroll,
             panel,
             panel_height: Rc::default(),
@@ -290,6 +298,7 @@ impl Sidebar {
             .collect();
         let (scroll, panel) = (self.scroll.clone(), self.panel.clone());
         let shield = self.shield.clone();
+        let private_label = self.private_label.clone();
         let (table, panel_height) = (self.table.clone(), self.panel_height.clone());
         let has_title_bar = self.has_title_bar.clone();
         self.view.set_layout(move |view| {
@@ -314,6 +323,10 @@ impl Sidebar {
             for button in panel_buttons.iter().rev() {
                 right -= 25.0;
                 button.setFrame(rect(right, footer + 3.0, 24.0, 24.0));
+            }
+            if !private_label.isHidden() {
+                right -= 72.0;
+                private_label.setFrame(rect(right, footer + 7.0, 66.0, 16.0));
             }
             shield.setFrame(rect(10.0, footer + 3.0, right - 20.0, 24.0));
             let bottom = footer - panel_height.get();
@@ -442,7 +455,7 @@ impl Sidebar {
     }
 
     pub fn configure(&self, app: &App, window: &BrowserWindow, cell: &RowCell, row: &Row) {
-        let library = app.library.borrow();
+        let library = window.library.borrow();
         let tree = library.tree();
         let Some(node) = tree.get(row.id) else {
             return;
@@ -522,7 +535,7 @@ impl Sidebar {
     ) {
         self.finish_editing(app, window, false);
         let text = {
-            let library = app.library.borrow();
+            let library = window.library.borrow();
             let Some(node) = library.tree().get(id) else {
                 return;
             };
@@ -536,7 +549,7 @@ impl Sidebar {
         };
         if kind == EditKind::Address {
             *self.address_typed.borrow_mut() = text.clone();
-            *self.address_pages.borrow_mut() = completion_pages(app);
+            *self.address_pages.borrow_mut() = completion_pages(app, window);
         }
         let field = NSTextField::new(app.mtm);
         field.setStringValue(&ui::string(&text));
@@ -561,7 +574,7 @@ impl Sidebar {
             field: field.clone(),
             is_new,
         });
-        let library = app.library.borrow();
+        let library = window.library.borrow();
         window.outline.borrow_mut().reveal(library.tree(), id);
         drop(library);
         window.refresh(app);
@@ -661,7 +674,7 @@ impl Sidebar {
             window.ns.makeFirstResponder(None);
         }
         let (url, label) = {
-            let library = app.library.borrow();
+            let library = window.library.borrow();
             let Some(node) = library.tree().get(editor.id) else {
                 return;
             };
@@ -682,13 +695,17 @@ impl Sidebar {
                 }
             },
             EditKind::Name if keeps_text && text != label => {
-                app.edit(|library| library.update(editor.id, |node| node.name = text));
+                window.edit(app, |library| {
+                    library.update(editor.id, |node| node.name = text)
+                });
                 for window in app.windows() {
                     window.show_note_name(app);
                 }
             },
             EditKind::Icon if keeps_text => {
-                app.edit(|library| library.update(editor.id, |node| node.emoji = text));
+                window.edit(app, |library| {
+                    library.update(editor.id, |node| node.emoji = text)
+                });
             },
             _ => {},
         }
@@ -705,7 +722,9 @@ impl Sidebar {
             .is_some_and(|node| !node.emoji.is_empty());
         match has_emoji {
             true => {
-                app.edit(|library| library.update(id, |node| node.emoji = String::new()));
+                window.edit(app, |library| {
+                    library.update(id, |node| node.emoji = String::new())
+                });
             },
             false => self.edit(app, window, id, EditKind::Icon, None),
         }
@@ -713,7 +732,7 @@ impl Sidebar {
 
     pub fn return_to_locked_page(&self, app: &App, window: &Rc<BrowserWindow>, id: NodeId) {
         let locked = {
-            let library = app.library.borrow();
+            let library = window.library.borrow();
             library
                 .tree()
                 .get(id)
@@ -755,14 +774,14 @@ impl Sidebar {
             };
         let separate = || menu.addItem(&NSMenuItem::separatorItem(mtm));
 
-        let library = app.library.borrow();
+        let library = window.library.borrow();
         let tree = library.tree();
         if ids.len() > 1 {
             let count = ids.len();
             add(
                 &format!("New Folder with {count} Tees"),
                 true,
-                |app, window, ids| match app.edit(|library| library.group(ids)) {
+                |app, window, ids| match window.edit(app, |library| library.group(ids)) {
                     Ok(folder) => {
                         window.select(app, folder);
                         window
@@ -777,7 +796,7 @@ impl Sidebar {
             add(
                 &format!("Copy {count} Tees as Markdown"),
                 true,
-                |app, _, ids| copy_markdown(app, ids),
+                |_, window, ids| copy_markdown(window, ids),
             );
             separate();
             add(
@@ -801,8 +820,8 @@ impl Sidebar {
                     .sidebar
                     .edit(app, window, ids[0], EditKind::Address, None);
             });
-            add("Copy Link", !node.url.is_empty(), |app, _, ids| {
-                if let Some(node) = app.library.borrow().tree().get(ids[0]) {
+            add("Copy Link", !node.url.is_empty(), |_, window, ids| {
+                if let Some(node) = window.library.borrow().tree().get(ids[0]) {
                     ui::copy_text(&node.url);
                 }
             });
@@ -844,7 +863,7 @@ impl Sidebar {
         });
         if node.kind != NodeKind::Project {
             add("New Side Tee", true, |app, window, ids| {
-                let place = app.library.borrow().tree().place_of(ids[0]);
+                let place = window.library.borrow().tree().place_of(ids[0]);
                 if let Some(place) = place {
                     let place = Place {
                         index: place.index + 1,
@@ -867,20 +886,20 @@ impl Sidebar {
             add(title, true, action);
         }
         add("Duplicate", true, |app, window, ids| {
-            if let Ok(copy) = app.edit(|library| library.duplicate(ids[0])) {
+            if let Ok(copy) = window.edit(app, |library| library.duplicate(ids[0])) {
                 window.select(app, copy);
             }
         });
         separate();
-        add("Copy as Markdown", true, |app, _, ids| {
-            copy_markdown(app, ids)
+        add("Copy as Markdown", true, |_, window, ids| {
+            copy_markdown(window, ids)
         });
         let lock_title = match node.is_locked() {
             true => "Unlock",
             false => "Lock",
         };
-        add(lock_title, true, |app, _, ids| {
-            app.edit(|library| library.toggle_lock(ids[0]));
+        add(lock_title, true, |app, window, ids| {
+            window.edit(app, |library| library.toggle_lock(ids[0]));
         });
         separate();
         add("Delete", !node.is_locked(), |app, window, ids| {
@@ -901,7 +920,7 @@ impl Sidebar {
     // Dragging
 
     /// What a row stands for when it is dragged.
-    pub fn drag(&self, app: &App, window: &BrowserWindow, row: usize) -> Option<RowDragContent> {
+    pub fn drag(&self, _app: &App, window: &BrowserWindow, row: usize) -> Option<RowDragContent> {
         let rows = window.rows.borrow();
         let id = rows.get(row)?.id;
         let selected = self.selected_rows();
@@ -913,7 +932,7 @@ impl Sidebar {
             false => vec![id],
         };
         let is_first = !selected.contains(&row) || selected.first() == Some(&row);
-        let library = app.library.borrow();
+        let library = window.library.borrow();
         let tree = library.tree();
         Some(RowDragContent {
             id,
@@ -976,8 +995,8 @@ fn add_inside(app: &App, window: &Rc<BrowserWindow>, ids: &[NodeId], kind: NodeK
     window.add_row(app, kind, place);
 }
 
-fn copy_markdown(app: &App, ids: &[NodeId]) {
-    ui::copy_text(&markdown::export(app.library.borrow().tree(), ids));
+fn copy_markdown(window: &BrowserWindow, ids: &[NodeId]) {
+    ui::copy_text(&markdown::export(window.library.borrow().tree(), ids));
 }
 
 /// The parts of the methods above that return early, which the macro does not allow.
@@ -1017,13 +1036,13 @@ impl RowDrag {
 
 /// The pages, by address and title, that typing in the address field completes from and suggests:
 /// recent visits, newest first, then bookmarks and Tees.
-fn completion_pages(app: &App) -> Vec<(String, String)> {
+fn completion_pages(app: &App, window: &BrowserWindow) -> Vec<(String, String)> {
     let mut pages: Vec<(String, String)> = app
         .with_store(|store| store.visits(5000))
         .into_iter()
         .map(|visit| (visit.url, visit.title))
         .collect();
-    let library = app.library.borrow();
+    let library = window.library.borrow();
     let tree = library.tree();
     pages.extend(
         tree.all()

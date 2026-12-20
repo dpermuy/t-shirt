@@ -128,14 +128,14 @@ define_class!(
             operation: NSTableViewDropOperation,
         ) -> NSDragOperation {
             let found = App::get().zip(self.window());
-            let Some((app, window)) = found else {
+            let Some((_, window)) = found else {
                 return NSDragOperation::None;
             };
             let ids = dragged_rows(info);
             if ids.is_empty() {
                 return NSDragOperation::Copy;
             }
-            let library = app.library.borrow();
+            let library = window.library.borrow();
             let tree = library.tree();
             let place = self.drop_place(&window, tree, info, row, operation);
             if copies_into_bookmarks(tree, &ids, place) {
@@ -411,10 +411,16 @@ impl WindowController {
         operation: NSTableViewDropOperation,
     ) -> bool {
         let found = App::get().zip(self.window());
-        let Some((app, window)) = found else {
+        let Some((_, window)) = found else {
             return false;
         };
-        let place = self.drop_place(&window, app.library.borrow().tree(), info, row, operation);
+        let place = self.drop_place(
+            &window,
+            window.library.borrow().tree(),
+            info,
+            row,
+            operation,
+        );
         let ids = dragged_rows(info);
         if !ids.is_empty() {
             self.later(move |app, window| window.drop_rows(app, &ids, place));
@@ -442,7 +448,7 @@ impl WindowController {
                 },
                 false => place,
             };
-            let added = app.edit(|library| library.add_all(entries, place));
+            let added = window.edit(app, |library| library.add_all(entries, place));
             if let Some(id) = added.ok().and_then(|ids| ids.first().copied()) {
                 window.select(app, id);
             }

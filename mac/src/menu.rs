@@ -91,7 +91,7 @@ pub fn install(app: &App) {
 
     let menu = add_menu("File");
     for group in [
-        &[Command::NewWindow][..],
+        &[Command::NewWindow, Command::NewPrivateWindow][..],
         &[
             Command::NewTee,
             Command::NewSubtee,
@@ -304,6 +304,9 @@ pub fn perform_command(app: &App, command: Command) {
                 });
             app.open_window(state);
         },
+        Command::NewPrivateWindow => {
+            app.open_private_window();
+        },
         Command::Settings => settings::show(app),
         Command::Extensions => settings::show_extensions(app),
         Command::Import => import::show(app),
@@ -328,6 +331,7 @@ pub fn validate(app: &App, item: &NSMenuItem) -> bool {
         return matches!(
             command,
             Command::NewWindow |
+                Command::NewPrivateWindow |
                 Command::Settings |
                 Command::Extensions |
                 Command::ToggleAdBlocker |
