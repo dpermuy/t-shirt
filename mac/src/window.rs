@@ -17,10 +17,10 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton,
-    NSSplitView, NSSplitViewDividerStyle, NSTextField, NSTextView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSSplitView, NSSplitViewDividerStyle,
+    NSTextField, NSTextView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSRange, NSSize, ns_string};
 use objc2_web_kit::WKWebViewConfiguration;
@@ -123,12 +123,16 @@ pub struct BrowserWindow {
     sidebar_placed: Cell<bool>,
     /// Whether the sidebar is sliding in or out.
     sidebar_sliding: Cell<bool>,
+    /// While it slides: whether it ends collapsed.
+    slide_target: Cell<Option<bool>>,
     /// The pane next to the sidebar, with the page.
     page_pane: Retained<NSVisualEffectView>,
     /// Whether the sidebar is collapsed to a column of icons.
     sidebar_collapsed: Cell<bool>,
     /// Where the list was scrolled to when the app quit.
     initial_scroll: Cell<Option<f64>>,
+    /// How far down the page starts, under the top bar of a collapsed sidebar.
+    page_top: Cell<f64>,
     /// Small pictures of pages, taken as they stopped showing, for the cards of their rows.
     pictures: RefCell<std::collections::HashMap<NodeId, Retained<objc2_app_kit::NSImage>>>,
     /// The page that shows, to take its picture when another one shows instead.
@@ -260,12 +264,14 @@ impl BrowserWindow {
             sidebar_width: Cell::new(width),
             sidebar_placed: Cell::default(),
             sidebar_sliding: Cell::default(),
+            slide_target: Cell::default(),
             page_pane: backdrop.clone(),
             sidebar_collapsed: Cell::new(state.sidebar_hidden),
             initial_scroll: Cell::new(Some(state.scroll)),
             theme_fills: [sidebar_fill, page_fill, strip_fill],
             pictures: RefCell::default(),
             shown_page: Cell::default(),
+            page_top: Cell::default(),
             bookmark_manager,
         });
         if is_private {
@@ -326,10 +332,7 @@ impl BrowserWindow {
     }
 
     fn place_content(&self, size: NSSize) {
-        let top = match self.sidebar_collapsed.get() {
-            true => STRIP_HEIGHT,
-            false => 0.0,
-        };
+        let top = self.page_top.get();
         let below = rect(0.0, top, size.width, size.height - top);
         for view in [
             &*self.page_view as &objc2_app_kit::NSView,
@@ -510,8 +513,7 @@ impl BrowserWindow {
         let title = node.map_or("T-Shirt", |node| node.label());
         self.ns.setTitle(&ui::string(title));
         let (can_go_back, can_go_forward) = self.can_traverse(app);
-        self.sidebar.back.setEnabled(can_go_back);
-        self.sidebar.forward.setEnabled(can_go_forward);
+        self.sidebar.set_can_go(can_go_back, can_go_forward);
     }
 
     /// Mute the page of a row, or let it be heard again.
@@ -1043,16 +1045,31 @@ impl BrowserWindow {
                 first.as_deref(),
             );
         }
-        self.sidebar.set_collapsed(self, is_collapsed);
-        self.strip.setHidden(!is_collapsed);
-        self.split.adjustSubviews();
+        self.sidebar.layout_width.set(0.0);
         let width = match is_collapsed {
             true => RAIL_WIDTH,
             false => self.sidebar_width.get(),
         };
+        self.set_sidebar_look(width);
+        self.split.adjustSubviews();
         self.split.setPosition_ofDividerAtIndex(width, 0);
         self.sidebar_placed.set(true);
         self.content.place_subviews();
+    }
+
+    /// What goes with a width of the sidebar: how much the top bar shows, and how far down the
+    /// page starts under it. The bar is whole while the sidebar is narrower than the window's
+    /// buttons, which stand on it, and gone before the sidebar is wide.
+    fn set_sidebar_look(&self, width: f64) {
+        const WHOLE_BELOW: f64 = 90.0;
+        const GONE_ABOVE: f64 = 170.0;
+        let shown = ((GONE_ABOVE - width) / (GONE_ABOVE - WHOLE_BELOW)).clamp(0.0, 1.0);
+        self.strip.setAlphaValue(shown);
+        self.strip.setHidden(shown == 0.0);
+        let top = (STRIP_HEIGHT * shown).round();
+        if self.page_top.replace(top) != top {
+            self.content.place_subviews();
+        }
     }
 
     pub fn sidebar_resized(&self) {
@@ -1071,12 +1088,14 @@ impl BrowserWindow {
         app.save_windows();
     }
 
-    /// Collapse or expand the sidebar by sliding its edge, with the page next to it. Laying out
-    /// a page again is slow, so the page changes size once: before the sidebar narrows, or after
-    /// it has widened. In between, it only moves.
+    /// Collapse or expand the sidebar by sliding its edge. Every frame, the page takes the rest
+    /// of the width and lays itself out again, as when the window is resized, and the top bar,
+    /// the rows and the buttons take the look that goes with the sidebar's width then, so that
+    /// nothing jumps.
     fn slide_sidebar(self: &Rc<Self>, is_collapsed: bool) {
         if self.sidebar_sliding.get() {
-            // The slide that is under way ends where the sidebar should be now.
+            // The slide that is under way turns around where it is.
+            self.slide_target.set(Some(is_collapsed));
             return;
         }
         let reduce_motion =
@@ -1085,54 +1104,83 @@ impl BrowserWindow {
             self.show_sidebar(is_collapsed);
             return;
         }
-        let pane = &self.sidebar_pane;
-        let page = &self.page_pane;
-        let size = self.split.frame().size;
-        let from = pane.frame().size.width;
-        let to = match is_collapsed {
-            true => RAIL_WIDTH,
-            false => self.sidebar_width.get(),
-        };
         self.sidebar_sliding.set(true);
+        self.slide_target.set(Some(is_collapsed));
         self.split.hide_divider(true);
-        if is_collapsed {
-            // The page takes its new width now, starting where it is, beyond the window's edge.
-            page.setFrame(rect(from, 0.0, size.width - to, size.height));
-        } else {
-            // The full list shows while the sidebar widens.
-            self.sidebar.set_collapsed(self, false);
-            self.strip.setHidden(true);
-            self.content.place_subviews();
-        }
-        let changes = block2::RcBlock::new({
-            let pane = pane.clone();
-            let page = page.clone();
-            move |context: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
-                // SAFETY: AppKit passes the context of the group.
-                let context = unsafe { context.as_ref() };
-                context.setDuration(SIDEBAR_SLIDE);
-                let curve = objc2_quartz_core::CAMediaTimingFunction::functionWithName(
-                    // SAFETY: The name is a constant of Core Animation.
-                    unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseInEaseOut },
-                );
-                context.setTimingFunction(Some(&curve));
-                pane.animator().setFrameSize(NSSize::new(to, size.height));
-                page.animator()
-                    .setFrameOrigin(objc2_foundation::NSPoint::new(to, 0.0));
-            }
-        });
+        let from = self.sidebar_pane.frame().size.width;
+        let started = std::time::Instant::now();
         let window = Rc::downgrade(self);
-        let done = block2::RcBlock::new(move || {
-            if let Some(window) = window.upgrade() {
-                window.sidebar_sliding.set(false);
-                window.show_sidebar(window.sidebar_collapsed.get());
-                window.split.hide_divider(false);
-            }
-        });
-        objc2_app_kit::NSAnimationContext::runAnimationGroup_completionHandler(
-            &changes,
-            Some(&done),
-        );
+        // Where the slide started, when, and where it goes.
+        let start = Cell::new((from, started, is_collapsed));
+        let timer_block =
+            block2::RcBlock::new(move |timer: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+                let Some(window) = window.upgrade() else {
+                    // SAFETY: AppKit passes the timer that fired.
+                    unsafe { timer.as_ref() }.invalidate();
+                    return;
+                };
+                let (mut from, mut started, mut is_collapsed) = start.get();
+                // Toggled again while sliding: turn around from where the sidebar is.
+                if let Some(target) = window.slide_target.get() &&
+                    target != is_collapsed
+                {
+                    from = window.sidebar_pane.frame().size.width;
+                    started = std::time::Instant::now();
+                    is_collapsed = target;
+                    start.set((from, started, is_collapsed));
+                }
+                let to = match is_collapsed {
+                    true => RAIL_WIDTH,
+                    false => window.sidebar_width.get(),
+                };
+                let progress = (started.elapsed().as_secs_f64() / SIDEBAR_SLIDE).min(1.0);
+                // Slow at both ends.
+                let eased = match progress < 0.5 {
+                    true => 4.0 * progress.powi(3),
+                    false => 1.0 - (-2.0 * progress + 2.0).powi(3) / 2.0,
+                };
+                let width = (from + (to - from) * eased).round();
+                window.place_sidebar_edge(width, from.max(to));
+                if progress >= 1.0 {
+                    // SAFETY: AppKit passes the timer that fired.
+                    unsafe { timer.as_ref() }.invalidate();
+                    window.sidebar_sliding.set(false);
+                    window.slide_target.set(None);
+                    window.show_sidebar(is_collapsed);
+                    window.split.hide_divider(false);
+                }
+            });
+        // SAFETY: The block takes the timer, as the method asks for.
+        let timer = unsafe {
+            objc2_foundation::NSTimer::timerWithTimeInterval_repeats_block(
+                1.0 / 120.0,
+                true,
+                &timer_block,
+            )
+        };
+        // Also while a menu is open or the window is being dragged.
+        // SAFETY: The mode is a constant of AppKit.
+        unsafe {
+            objc2_foundation::NSRunLoop::currentRunLoop()
+                .addTimer_forMode(&timer, objc2_foundation::NSRunLoopCommonModes);
+        }
+    }
+
+    /// Put the sidebar's edge at a width while it slides, with the page next to it. Its buttons
+    /// are placed for `layout_width`, so that the edge goes over them.
+    fn place_sidebar_edge(&self, width: f64, layout_width: f64) {
+        let size = self.split.frame().size;
+        let divider = self.split.dividerThickness();
+        self.sidebar.layout_width.set(layout_width);
+        self.sidebar_pane
+            .setFrame(rect(0.0, 0.0, width, size.height));
+        self.page_pane.setFrame(rect(
+            width + divider,
+            0.0,
+            (size.width - width - divider).max(0.0),
+            size.height,
+        ));
+        self.set_sidebar_look(width);
     }
 
     /// Anything that needs the whole sidebar also expands it.
