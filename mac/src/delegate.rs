@@ -60,7 +60,6 @@ pub fn event(id: WebViewId, event: Event) {
             }
         }),
         Event::LoadStarted => with_page(id, |app, window, node, page| {
-            page.blocked.set(0);
             page.is_loading.set(true);
             // Media of the page that was there before stopped without saying so.
             if page.playback.get() != Playback::None {
@@ -232,6 +231,10 @@ fn handle_navigation(
     page: &Page,
     request: NavigationRequest,
 ) {
+    if request.is_top_level {
+        // The rules and scripts of the page have to be ready before it loads.
+        crate::ad_blocker::prepare_page(app, &page.webview, &request.url);
+    }
     let is_internal = matches!(
         request.url.scheme(),
         "http" | "https" | "file" | "data" | "about" | "blob" | "javascript"

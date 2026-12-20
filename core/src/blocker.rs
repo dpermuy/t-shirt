@@ -114,6 +114,31 @@ impl Blocker {
     }
 }
 
+/// The rules of filter lists as WebKit content rule lists, in JSON, at most about `size` rules
+/// each, since WebKit limits how big one list may be. Exceptions only act on the rules before
+/// them in the same list, so every list ends with all of them.
+pub fn content_rules(lists: &[String], size: usize) -> Vec<String> {
+    use adblock::content_blocking::{CbRule, CbType};
+
+    let mut filters = FilterSet::new(true);
+    for list in lists {
+        filters.add_filter_list(list.clone(), ParseOptions::default());
+    }
+    let Ok((rules, _)) = filters.into_content_blocking() else {
+        return Vec::new();
+    };
+    let (exceptions, blocks): (Vec<CbRule>, Vec<CbRule>) = rules
+        .into_iter()
+        .partition(|rule| matches!(rule.action.typ, CbType::IgnorePreviousRules));
+    blocks
+        .chunks(size.max(1))
+        .filter_map(|chunk| {
+            let list: Vec<&CbRule> = chunk.iter().chain(&exceptions).collect();
+            serde_json::to_string(&list).ok()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +180,35 @@ mod tests {
                 .contains("console.log('hello')")
         );
         assert!(blocker.page_script("https://other.example/").is_empty());
+    }
+
+    #[test]
+    fn makes_content_rules_for_webkit() {
+        let lists = [
+            "||ads.example^\n||track.example^\n@@||ads.example/allowed.js\n\
+                      news.example##.sponsored\n"
+                .to_owned(),
+        ];
+        let chunks = content_rules(&lists, 2);
+        assert!(chunks.len() >= 2, "{chunks:?}");
+        for chunk in &chunks {
+            let rules: Vec<serde_json::Value> = serde_json::from_str(chunk).unwrap();
+            assert!(!rules.is_empty());
+            // Exceptions only act on the rules before them in the same list, so every list
+            // ends with all of them.
+            assert_eq!(
+                rules.last().unwrap()["action"]["type"],
+                "ignore-previous-rules",
+                "{chunk}"
+            );
+        }
+        let all = chunks.concat();
+        assert!(
+            all.contains("ads\\\\.example") || all.contains("ads\\.example"),
+            "{all}"
+        );
+        assert!(all.contains("css-display-none"));
+        assert!(all.contains(".sponsored"));
     }
 
     #[test]

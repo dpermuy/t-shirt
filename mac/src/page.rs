@@ -17,8 +17,6 @@ pub struct Page {
     pub playback: Cell<Playback>,
     /// Why the page stopped working, if it did.
     pub crash: RefCell<Option<String>>,
-    /// How many requests of the page that is showing the ad blocker left out.
-    pub blocked: Cell<usize>,
     /// Whether the user muted the page.
     pub muted: Cell<bool>,
 }
@@ -41,7 +39,6 @@ impl Page {
             is_loading: Cell::new(true),
             playback: Cell::default(),
             crash: RefCell::default(),
-            blocked: Cell::default(),
             muted: Cell::default(),
         }
     }

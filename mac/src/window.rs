@@ -452,15 +452,11 @@ impl BrowserWindow {
         };
         shield.setHidden(false);
         let is_on = crate::ad_blocker::is_on_for(app, &host);
-        let blocked = page.map_or(0, |page| page.blocked.get());
         let (symbol, title, help) = match is_on {
             true => (
                 "shield.lefthalf.filled",
-                match blocked {
-                    0 => String::new(),
-                    count => format!(" {count}"),
-                },
-                format!("Blocked {blocked} ads and trackers. Click to allow them on {host}."),
+                String::new(),
+                format!("Blocking ads and trackers. Click to allow them on {host}."),
             ),
             false => (
                 "shield.slash",
@@ -562,6 +558,11 @@ impl BrowserWindow {
 
     // Content
 
+    /// The pages that are open in the window.
+    pub fn pages(&self) -> Vec<Rc<Page>> {
+        self.pages.borrow().values().cloned().collect()
+    }
+
     pub fn page_of(&self, webview: WebViewId) -> Option<(NodeId, Rc<Page>)> {
         self.pages
             .borrow()
@@ -636,7 +637,8 @@ impl BrowserWindow {
         let Some(url) = url else {
             return;
         };
-        let webview = WebView::with_configuration(app.mtm, &self.configuration(app));
+        let webview = WebView::new(app.mtm, &self.configuration(app));
+        crate::ad_blocker::prepare_page(app, &webview, &url);
         webview.load_with_referrer(url, referrer.as_ref());
         self.add_page(app, id, webview);
     }
