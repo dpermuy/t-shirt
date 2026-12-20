@@ -4,7 +4,7 @@
 
 //! Saved passwords, kept in the keychain like Safari's.
 //!
-//! A script in every page reports logins to the console (see `passwords.js`), and the app offers
+//! A script in every page reports logins to the app (see `passwords.js`), and the app offers
 //! to save them. The library keeps which sites have which accounts, so that the keychain, which
 //! may ask the user for permission, is only asked for a password where there is one.
 
@@ -173,10 +173,16 @@ pub fn fill(app: &App, page: &Page) {
         return;
     };
     let details = serde_json::json!({ "username": login.username, "password": password });
-    page.webview.evaluate_javascript(
-        format!("window.__teeFillLogin && window.__teeFillLogin({details})"),
-        |_| {},
-    );
+    page.webview.evaluate_apps_own_javascript(format!(
+        "window.__teeFillLogin && window.__teeFillLogin({details})"
+    ));
+}
+
+/// Give a page the script that reports logins, unless it is private.
+pub fn prepare_page(webview: &crate::engine::WebView) {
+    if !webview.is_private() {
+        crate::engine::add_script(&webview.content_controller(), SCRIPT, false, true);
+    }
 }
 
 /// Forget a saved login, in the keychain too.

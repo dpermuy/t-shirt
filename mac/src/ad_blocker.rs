@@ -299,6 +299,7 @@ pub fn prepare_page(app: &App, webview: &WebView, url: &Url) {
         controller.removeAllContentRuleLists();
         controller.removeAllUserScripts();
     }
+    crate::passwords::prepare_page(webview);
     if !is_on {
         return;
     }

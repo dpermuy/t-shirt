@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Tells T-Shirt when somebody logs in on a page, so that it can offer to save the password, by
-// logging a marked message to the console. Only the page itself reports, not frames in it.
+// sending it a marked message. It runs in WebKit's world for the app's own scripts, where pages
+// cannot see it or send T-Shirt messages. Only the page itself reports, not frames in it.
 (() => {
     if (window.top !== window || window.__teeLogins) {
         return;
@@ -41,7 +42,7 @@
         const details = JSON.stringify({ username: username ? username.value : "", password: password.value });
         if (details !== last) {
             last = details;
-            console.log(MARK + details);
+            window.webkit.messageHandlers.teeLogins.postMessage(MARK + details);
         }
     };
 
