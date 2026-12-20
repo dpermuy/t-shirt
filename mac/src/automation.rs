@@ -521,6 +521,40 @@ fn mouse(
                     return;
                 }
             }
+            // Other lists, such as the bookmark manager's, likewise.
+            let mut ancestor = Some(view.clone());
+            while let Some(current) = ancestor.clone() {
+                if let Ok(table) = current.clone().downcast::<objc2_app_kit::NSTableView>() {
+                    let point = table.convertPoint_fromView(event.locationInWindow(), None);
+                    if let Ok(row) = usize::try_from(table.rowAtPoint(point)) {
+                        let rows = NSIndexSet::indexSetWithIndex(row);
+                        table.selectRowIndexes_byExtendingSelection(&rows, false);
+                        if clicks == 2 &&
+                            let Some(action) = table.doubleAction()
+                        {
+                            // SAFETY: The target understands its action.
+                            unsafe { table.sendAction_to(Some(action), table.target().as_deref()) };
+                        }
+                    }
+                    window.makeFirstResponder(Some(&table));
+                    return;
+                }
+                // SAFETY: The superview is only used here.
+                ancestor = unsafe { current.superview() };
+            }
+            // Text fields only start editing in the key window. Some, such as search fields, are
+            // drawn by a view inside them.
+            let mut ancestor = Some(view.clone());
+            while let Some(current) = ancestor {
+                if let Some(field) = current.downcast_ref::<NSTextField>() &&
+                    field.isEditable()
+                {
+                    window.makeFirstResponder(Some(field));
+                    return;
+                }
+                // SAFETY: The superview is only used here.
+                ancestor = unsafe { current.superview() };
+            }
             // Buttons in an app in the background do not act on clicks that are made up, so press
             // them as if the click were real.
             if let Some(button) = view.downcast_ref::<NSButton>() {

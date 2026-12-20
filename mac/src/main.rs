@@ -15,6 +15,7 @@ mod app;
 mod automation;
 #[cfg(target_os = "macos")]
 mod bookmark_import;
+mod bookmark_manager;
 #[cfg(target_os = "macos")]
 mod cell;
 #[cfg(target_os = "macos")]
@@ -47,9 +48,9 @@ mod run_loop;
 mod settings;
 #[cfg(target_os = "macos")]
 mod sidebar;
-mod theme;
 #[cfg(target_os = "macos")]
 mod suggestions;
+mod theme;
 #[cfg(target_os = "macos")]
 mod ui;
 #[cfg(target_os = "macos")]
