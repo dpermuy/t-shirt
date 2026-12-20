@@ -122,7 +122,7 @@ impl BrowserWindow {
             Command::ToggleHistory => is_open(PanelKind::History),
             Command::ToggleDownloads => is_open(PanelKind::Downloads),
             Command::ToggleFind => is_open(PanelKind::Find),
-            Command::ToggleSidebar => !self.sidebar_hidden.get(),
+            Command::ToggleSidebar => !self.sidebar_collapsed.get(),
             Command::BlockAdsOnSite => self.current_page().is_some_and(|page| {
                 crate::ad_blocker::host_of(&page.webview)
                     .is_some_and(|host| crate::ad_blocker::is_on_for(app, &host))

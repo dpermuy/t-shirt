@@ -40,8 +40,11 @@ const DEFAULT_SIDEBAR_WIDTH: f64 = 280.0;
 /// How long the sidebar takes to slide in or out, in seconds.
 const SIDEBAR_SLIDE: f64 = 0.22;
 pub const MIN_SIDEBAR_WIDTH: f64 = 200.0;
-/// The height of the strip with the window buttons that replaces a hidden sidebar.
-const STRIP_HEIGHT: f64 = 30.0;
+/// The height of the bar across the top of a window whose sidebar is collapsed, with the
+/// window's buttons.
+pub const STRIP_HEIGHT: f64 = 30.0;
+/// The width of a collapsed sidebar: a column of icons.
+pub const RAIL_WIDTH: f64 = 52.0;
 
 pub struct BrowserWindow {
     pub ns: Retained<NSWindow>,
@@ -57,7 +60,8 @@ pub struct BrowserWindow {
     pub sidebar: Sidebar,
     pub page_view: Retained<PageView>,
     content: Retained<LayoutView>,
-    strip: Retained<LayoutView>,
+    /// The bar across the top of the window while the sidebar is collapsed.
+    strip: Retained<NSVisualEffectView>,
     note: NoteView,
     crash_view: Retained<LayoutView>,
     /// How the pages of a private window are set up, with a store of cookies and the like of its
@@ -84,12 +88,13 @@ pub struct BrowserWindow {
     sidebar_sliding: Cell<bool>,
     /// The pane next to the sidebar, with the page.
     page_pane: Retained<NSVisualEffectView>,
-    sidebar_hidden: Cell<bool>,
+    /// Whether the sidebar is collapsed to a column of icons.
+    sidebar_collapsed: Cell<bool>,
     /// Where the list was scrolled to when the app quit.
     initial_scroll: Cell<Option<f64>>,
     /// What fills the sidebar and the page pane with the theme's background, in place of the
     /// system's materials.
-    theme_fills: [Retained<objc2_app_kit::NSBox>; 2],
+    theme_fills: [Retained<objc2_app_kit::NSBox>; 3],
 }
 
 /// The editor of a note.
@@ -148,17 +153,35 @@ impl BrowserWindow {
         fill(&backdrop, &page_fill);
         fill(&backdrop, &content);
         let page_view = PageView::new(mtm);
-        let strip = LayoutView::new(mtm);
+        let strip = NSVisualEffectView::new(mtm);
+        strip.setMaterial(NSVisualEffectMaterial::Sidebar);
+        strip.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        strip.setState(NSVisualEffectState::FollowsWindowActiveState);
+        let strip_fill = theme_fill(mtm);
+        fill(&strip, &strip_fill);
+        fill(&strip, &sidebar.top_bar);
+        strip.setHidden(true);
         let note = NoteView::new(mtm);
         let crash_view = crash_view(mtm);
         content.addSubview(&page_view);
         content.addSubview(&note.view);
         content.addSubview(&crash_view);
-        content.addSubview(&strip);
 
         split.addSubview(&effect);
         split.addSubview(&backdrop);
-        ns.setContentView(Some(&split));
+        // The bar lies across both panes, so that it reads as one with a collapsed sidebar.
+        let root = LayoutView::new(mtm);
+        root.addSubview(&split);
+        root.addSubview(&strip);
+        {
+            let (split, strip) = (split.clone(), strip.clone());
+            root.set_layout(move |root| {
+                let size = root.frame().size;
+                split.setFrame(rect(0.0, 0.0, size.width, size.height));
+                strip.setFrame(rect(0.0, 0.0, size.width, STRIP_HEIGHT));
+            });
+        }
+        ns.setContentView(Some(&root));
 
         let controller = WindowController::new(mtm);
         let width = match state.sidebar_width {
@@ -193,9 +216,9 @@ impl BrowserWindow {
             sidebar_placed: Cell::default(),
             sidebar_sliding: Cell::default(),
             page_pane: backdrop.clone(),
-            sidebar_hidden: Cell::new(state.sidebar_hidden),
+            sidebar_collapsed: Cell::new(state.sidebar_hidden),
             initial_scroll: Cell::new(Some(state.scroll)),
-            theme_fills: [sidebar_fill, page_fill],
+            theme_fills: [sidebar_fill, page_fill, strip_fill],
         });
         if is_private {
             window.ns.setTitle(ns_string!("Private"));
@@ -203,7 +226,7 @@ impl BrowserWindow {
         }
         window.controller.attach(&window);
         window.sidebar.attach(&window);
-        window.connect_views(mtm);
+        window.connect_views();
         window.apply_settings(app);
         match state.frame {
             Some([x, y, width, height]) => {
@@ -231,7 +254,7 @@ impl BrowserWindow {
         }
     }
 
-    fn connect_views(self: &Rc<Self>, mtm: MainThreadMarker) {
+    fn connect_views(self: &Rc<Self>) {
         let delegate = ProtocolObject::from_ref(&*self.controller);
         self.ns.setDelegate(Some(delegate));
         self.split
@@ -246,14 +269,6 @@ impl BrowserWindow {
             .text
             .setDelegate(Some(ProtocolObject::from_ref(&*self.controller)));
 
-        let show_sidebar = ui::icon_button("sidebar.left", "Show Sidebar", mtm, |_| {
-            defer(|app| crate::menu::perform_command(app, Command::ToggleSidebar));
-        });
-        self.strip.addSubview(&show_sidebar);
-        self.strip.set_layout(move |_| {
-            show_sidebar.setFrame(rect(78.0, 3.0, 28.0, 24.0));
-        });
-
         let window = Rc::downgrade(self);
         self.content.set_layout(move |content| {
             if let Some(window) = window.upgrade() {
@@ -263,14 +278,10 @@ impl BrowserWindow {
     }
 
     fn place_content(&self, size: NSSize) {
-        let needs_strip = self.sidebar_hidden.get();
-        let top = match needs_strip {
+        let top = match self.sidebar_collapsed.get() {
             true => STRIP_HEIGHT,
             false => 0.0,
         };
-        self.strip.setHidden(!needs_strip);
-        self.strip
-            .setFrame(rect(0.0, 0.0, size.width, STRIP_HEIGHT));
         let below = rect(0.0, top, size.width, size.height - top);
         for view in [
             &*self.page_view as &objc2_app_kit::NSView,
@@ -283,7 +294,7 @@ impl BrowserWindow {
 
     /// Fill the window, once it is on the screen.
     pub fn start(self: &Rc<Self>, app: &App) {
-        self.show_sidebar(!self.sidebar_hidden.get());
+        self.show_sidebar(self.sidebar_collapsed.get());
         self.refresh(app);
         if let Some(scroll) = self.initial_scroll.take() {
             self.sidebar.set_scroll(scroll);
@@ -332,10 +343,13 @@ impl BrowserWindow {
             appearance(self.is_private.then_some(true)).as_deref(),
         );
         // The sidebar's own controls look as they do in dark mode on dark themes.
-        objc2_app_kit::NSAppearanceCustomization::setAppearance(
-            &*self.sidebar_pane,
-            appearance(colors.map(|colors| colors.is_dark())).as_deref(),
-        );
+        let sidebar_appearance = appearance(colors.map(|colors| colors.is_dark()));
+        for pane in [&self.sidebar_pane, &self.strip] {
+            objc2_app_kit::NSAppearanceCustomization::setAppearance(
+                &**pane,
+                sidebar_appearance.as_deref(),
+            );
+        }
         if let Some(view) = self.ns.contentView() {
             redraw(&view);
         }
@@ -350,7 +364,7 @@ impl BrowserWindow {
             focused: outline.focus.is_some(),
             scroll: self.sidebar.scroll(),
             sidebar_width: self.sidebar_width.get(),
-            sidebar_hidden: self.sidebar_hidden.get(),
+            sidebar_hidden: self.sidebar_collapsed.get(),
             frame: Some([
                 frame.origin.x,
                 frame.origin.y,
@@ -858,34 +872,37 @@ impl BrowserWindow {
         self.sidebar_sliding.get()
     }
 
-    fn show_sidebar(&self, is_visible: bool) {
-        // A hidden pane would leave the line next to it behind, so take it out altogether.
+    pub fn is_sidebar_collapsed(&self) -> bool {
+        self.sidebar_collapsed.get()
+    }
+
+    /// Put the sidebar at its width, or collapse it to a column of icons, at once.
+    fn show_sidebar(&self, is_collapsed: bool) {
         let pane = &self.sidebar_pane;
         // SAFETY: The view is not used.
-        let is_there = unsafe { pane.superview() }.is_some();
-        match is_visible {
-            true if !is_there => {
-                let first = self.split.subviews().firstObject();
-                self.split.addSubview_positioned_relativeTo(
-                    pane,
-                    NSWindowOrderingMode::Below,
-                    first.as_deref(),
-                );
-            },
-            false if is_there => pane.removeFromSuperview(),
-            _ => {},
+        if unsafe { pane.superview() }.is_none() {
+            let first = self.split.subviews().firstObject();
+            self.split.addSubview_positioned_relativeTo(
+                pane,
+                NSWindowOrderingMode::Below,
+                first.as_deref(),
+            );
         }
+        self.sidebar.set_collapsed(self, is_collapsed);
+        self.strip.setHidden(!is_collapsed);
         self.split.adjustSubviews();
-        if is_visible {
-            self.split
-                .setPosition_ofDividerAtIndex(self.sidebar_width.get(), 0);
-            self.sidebar_placed.set(true);
-        }
+        let width = match is_collapsed {
+            true => RAIL_WIDTH,
+            false => self.sidebar_width.get(),
+        };
+        self.split.setPosition_ofDividerAtIndex(width, 0);
+        self.sidebar_placed.set(true);
         self.content.place_subviews();
     }
 
     pub fn sidebar_resized(&self) {
-        if self.sidebar_placed.get() && !self.sidebar_hidden.get() {
+        if self.sidebar_placed.get() && !self.sidebar_collapsed.get() && !self.sidebar_sliding.get()
+        {
             let width = self.sidebar.view.frame().size.width;
             if width >= MIN_SIDEBAR_WIDTH {
                 self.sidebar_width.set(width);
@@ -894,15 +911,15 @@ impl BrowserWindow {
     }
 
     fn toggle_sidebar(self: &Rc<Self>, app: &App) {
-        self.sidebar_hidden.set(!self.sidebar_hidden.get());
-        self.slide_sidebar(!self.sidebar_hidden.get());
+        self.sidebar_collapsed.set(!self.sidebar_collapsed.get());
+        self.slide_sidebar(self.sidebar_collapsed.get());
         app.save_windows();
     }
 
-    /// Show or hide the sidebar by sliding it, with the page next to it. Laying out a page again
-    /// is slow, so the page changes size once: before the sidebar slides out, or after it has slid
-    /// in. In between, the two only move.
-    fn slide_sidebar(self: &Rc<Self>, is_visible: bool) {
+    /// Collapse or expand the sidebar by sliding its edge, with the page next to it. Laying out
+    /// a page again is slow, so the page changes size once: before the sidebar narrows, or after
+    /// it has widened. In between, it only moves.
+    fn slide_sidebar(self: &Rc<Self>, is_collapsed: bool) {
         if self.sidebar_sliding.get() {
             // The slide that is under way ends where the sidebar should be now.
             return;
@@ -910,34 +927,27 @@ impl BrowserWindow {
         let reduce_motion =
             objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
         if reduce_motion || !self.sidebar_placed.get() {
-            self.show_sidebar(is_visible);
+            self.show_sidebar(is_collapsed);
             return;
         }
         let pane = &self.sidebar_pane;
         let page = &self.page_pane;
         let size = self.split.frame().size;
-        let width = match is_visible {
-            true => self.sidebar_width.get(),
-            false => pane.frame().size.width,
+        let from = pane.frame().size.width;
+        let to = match is_collapsed {
+            true => RAIL_WIDTH,
+            false => self.sidebar_width.get(),
         };
         self.sidebar_sliding.set(true);
-        if is_visible {
-            let first = self.split.subviews().firstObject();
-            self.split.addSubview_positioned_relativeTo(
-                pane,
-                NSWindowOrderingMode::Below,
-                first.as_deref(),
-            );
-            pane.setFrame(rect(-width, 0.0, width, size.height));
-            page.setFrame(rect(0.0, 0.0, size.width, size.height));
+        if is_collapsed {
+            // The page takes its new width now, starting where it is, beyond the window's edge.
+            page.setFrame(rect(from, 0.0, size.width - to, size.height));
         } else {
-            // The page takes the whole width now, starting where it is, beyond the window's edge.
-            page.setFrame(rect(width, 0.0, size.width, size.height));
+            // The full list shows while the sidebar widens.
+            self.sidebar.set_collapsed(self, false);
+            self.strip.setHidden(true);
+            self.content.place_subviews();
         }
-        let (pane_x, page_x) = match is_visible {
-            true => (0.0, width),
-            false => (-width, 0.0),
-        };
         let changes = block2::RcBlock::new({
             let pane = pane.clone();
             let page = page.clone();
@@ -950,17 +960,16 @@ impl BrowserWindow {
                     unsafe { objc2_quartz_core::kCAMediaTimingFunctionEaseInEaseOut },
                 );
                 context.setTimingFunction(Some(&curve));
-                pane.animator()
-                    .setFrameOrigin(objc2_foundation::NSPoint::new(pane_x, 0.0));
+                pane.animator().setFrameSize(NSSize::new(to, size.height));
                 page.animator()
-                    .setFrameOrigin(objc2_foundation::NSPoint::new(page_x, 0.0));
+                    .setFrameOrigin(objc2_foundation::NSPoint::new(to, 0.0));
             }
         });
         let window = Rc::downgrade(self);
         let done = block2::RcBlock::new(move || {
             if let Some(window) = window.upgrade() {
                 window.sidebar_sliding.set(false);
-                window.show_sidebar(!window.sidebar_hidden.get());
+                window.show_sidebar(window.sidebar_collapsed.get());
             }
         });
         objc2_app_kit::NSAnimationContext::runAnimationGroup_completionHandler(
@@ -969,9 +978,9 @@ impl BrowserWindow {
         );
     }
 
-    /// Anything that needs the sidebar also brings it back.
+    /// Anything that needs the whole sidebar also expands it.
     pub fn need_sidebar(self: &Rc<Self>, app: &App) {
-        if self.sidebar_hidden.get() {
+        if self.sidebar_collapsed.get() {
             self.toggle_sidebar(app);
         }
     }

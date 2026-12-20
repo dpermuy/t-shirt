@@ -13,11 +13,11 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
 use objc2_app_kit::{
-    NSBezierPath, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightMedium,
-    NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSImageScaling, NSLineBreakMode,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSProgressIndicator,
-    NSProgressIndicatorStyle, NSTableRowView, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
-    NSUserInterfaceItemIdentification, NSView,
+    NSBezierPath, NSBox, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName,
+    NSFontWeightMedium, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage,
+    NSImageScaling, NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    NSProgressIndicator, NSProgressIndicatorStyle, NSTableRowView, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSUserInterfaceItemIdentification, NSView,
 };
 use objc2_foundation::{
     NSAttributedString, NSDictionary, NSMutableAttributedString, NSObjectProtocol, NSRect, NSSize,
@@ -80,6 +80,8 @@ pub struct RowContent<'a> {
     pub playback: Playback,
     pub muted: bool,
     pub icon: Option<Retained<NSImage>>,
+    /// Whether the sidebar is collapsed, so that the row only shows its icon.
+    pub is_compact: bool,
 }
 
 pub struct Parts {
@@ -88,6 +90,7 @@ pub struct Parts {
     has_arrow: Cell<bool>,
     is_project: Cell<bool>,
     is_hovered: Cell<bool>,
+    is_compact: Cell<bool>,
     arrow: Retained<NSButton>,
     icon: Retained<NSButton>,
     spinner: Retained<NSProgressIndicator>,
@@ -100,6 +103,8 @@ pub struct Parts {
     close: Retained<NSButton>,
     /// A text field that covers the label while the user changes it.
     editor: RefCell<Option<Retained<NSTextField>>>,
+    /// What stands for a project in a collapsed sidebar.
+    divider: Retained<NSBox>,
 }
 
 define_class!(
@@ -201,6 +206,9 @@ fn cell_button(
 impl RowCell {
     pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let icon = cell_button("globe", "Set Icon", CellAction::Icon, mtm);
+        let media = cell_button("speaker.wave.2.fill", "Pause", CellAction::Media, mtm);
+        // A collapsed sidebar shows it smaller, as a badge on the icon.
+        media.setImageScaling(NSImageScaling::ScaleProportionallyDown);
         icon.setImageScaling(NSImageScaling::ScaleProportionallyDown);
         let spinner = NSProgressIndicator::new(mtm);
         spinner.setStyle(NSProgressIndicatorStyle::Spinning);
@@ -212,16 +220,25 @@ impl RowCell {
             has_arrow: Cell::default(),
             is_project: Cell::default(),
             is_hovered: Cell::default(),
+            is_compact: Cell::default(),
             arrow: cell_button("chevron.right", "Expand", CellAction::Toggle, mtm),
             icon,
             spinner,
             label: ui::label("", 13.0, mtm),
-            media: cell_button("speaker.wave.2.fill", "Pause", CellAction::Media, mtm),
+            media,
             lock: cell_button("lock.fill", "Locked", CellAction::Lock, mtm),
             add: cell_button("plus", "New Subtee", CellAction::Add, mtm),
             more: cell_button("ellipsis", "More", CellAction::More, mtm),
             close: cell_button("xmark", "Delete", CellAction::Close, mtm),
             editor: RefCell::default(),
+            divider: {
+                let divider = NSBox::new(mtm);
+                divider.setBoxType(objc2_app_kit::NSBoxType::Custom);
+                divider.setBorderWidth(0.0);
+                divider.setFillColor(&crate::theme::tertiary());
+                divider.setHidden(true);
+                divider
+            },
         });
         // SAFETY: This is the right signature for `init`.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -232,6 +249,7 @@ impl RowCell {
         this.addSubview(&parts.spinner);
         this.addSubview(&parts.label);
         this.addSubview(&parts.media);
+        this.addSubview(&parts.divider);
         for button in [&parts.lock, &parts.add, &parts.more, &parts.close] {
             this.addSubview(button);
         }
@@ -250,6 +268,7 @@ impl RowCell {
         parts.indent.set(8.0 + content.indent as f64 * INDENT);
         parts.has_arrow.set(content.has_children);
         parts.is_project.set(is_project);
+        parts.is_compact.set(content.is_compact);
 
         let (symbol, help) = match (content.has_children, content.is_expanded) {
             (true, true) => ("chevron.down", "Collapse"),
@@ -297,6 +316,15 @@ impl RowCell {
         parts
             .icon
             .setHidden(content.is_loading || (is_project && node.emoji.is_empty()));
+        // A collapsed sidebar has no space for titles, so the icon tells them.
+        let icon_help = match content.is_compact {
+            true => node.label(),
+            false => "Set Icon",
+        };
+        parts.icon.setToolTip(Some(&ui::string(icon_help)));
+        parts
+            .divider
+            .setHidden(!content.is_compact || !is_project || !node.emoji.is_empty());
 
         parts
             .label
@@ -316,7 +344,9 @@ impl RowCell {
             .locked
             .as_ref()
             .is_some_and(|locked| node.kind == NodeKind::Page && *locked != node.url);
-        parts.lock.setHidden(!node.is_locked());
+        parts
+            .lock
+            .setHidden(!node.is_locked() || content.is_compact);
         match has_drifted {
             true => ui::set_symbol(&parts.lock, "arrow.uturn.backward", "Return to Locked Page"),
             false => ui::set_symbol(&parts.lock, "lock.fill", "Locked"),
@@ -344,6 +374,36 @@ impl RowCell {
         let size = self.frame().size;
         let top = size.height - ROW_HEIGHT;
         let middle = |height: f64| top + (ROW_HEIGHT - height) / 2.0;
+        if parts.is_compact.get() {
+            // Only the icon, in the middle, with what plays as a badge on it.
+            let center = size.width / 2.0;
+            for part in [&parts.arrow, &parts.add, &parts.more, &parts.close] {
+                part.setHidden(true);
+            }
+            parts.label.setHidden(true);
+            parts
+                .icon
+                .setFrame(rect(center - 10.0, middle(20.0), 20.0, 20.0));
+            parts
+                .spinner
+                .setFrame(rect(center - 8.0, middle(16.0), 16.0, 16.0));
+            parts
+                .media
+                .setFrame(rect(center + 8.0, middle(20.0) + 11.0, 11.0, 11.0));
+            parts
+                .divider
+                .setFrame(rect(center - 9.0, middle(1.0), 18.0, 1.0));
+            if let Some(editor) = &*parts.editor.borrow() {
+                editor.setHidden(true);
+            }
+            return;
+        }
+        parts
+            .arrow
+            .setHidden(parts.is_project.get() && !parts.has_arrow.get());
+        if let Some(editor) = &*parts.editor.borrow() {
+            editor.setHidden(false);
+        }
         let mut left = parts.indent.get() + 6.0;
         parts.arrow.setFrame(rect(left, middle(18.0), 16.0, 18.0));
         left += 20.0;
@@ -411,6 +471,8 @@ impl RowCell {
             };
             match action {
                 CellAction::Toggle => window.toggle_expanded(app, id),
+                // In a collapsed sidebar, the icon is the whole row.
+                CellAction::Icon if cell.ivars().is_compact.get() => window.select(app, id),
                 CellAction::Icon => window.sidebar.toggle_icon(app, &window, id),
                 CellAction::Media => {
                     if let Some(page) = window.page(id) {
