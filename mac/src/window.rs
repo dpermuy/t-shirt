@@ -92,6 +92,8 @@ pub struct BrowserWindow {
     sidebar_collapsed: Cell<bool>,
     /// Where the list was scrolled to when the app quit.
     initial_scroll: Cell<Option<f64>>,
+    /// What the window shows for the folder of bookmarks, or a folder in it.
+    pub bookmark_manager: crate::bookmark_manager::BookmarkManager,
     /// What fills the sidebar and the page pane with the theme's background, in place of the
     /// system's materials.
     theme_fills: [Retained<objc2_app_kit::NSBox>; 3],
@@ -166,6 +168,8 @@ impl BrowserWindow {
         content.addSubview(&page_view);
         content.addSubview(&note.view);
         content.addSubview(&crash_view);
+        let bookmark_manager = crate::bookmark_manager::BookmarkManager::new(mtm);
+        content.addSubview(&bookmark_manager.view);
 
         split.addSubview(&effect);
         split.addSubview(&backdrop);
@@ -219,6 +223,7 @@ impl BrowserWindow {
             sidebar_collapsed: Cell::new(state.sidebar_hidden),
             initial_scroll: Cell::new(Some(state.scroll)),
             theme_fills: [sidebar_fill, page_fill, strip_fill],
+            bookmark_manager,
         });
         if is_private {
             window.ns.setTitle(ns_string!("Private"));
@@ -287,6 +292,7 @@ impl BrowserWindow {
             &*self.page_view as &objc2_app_kit::NSView,
             &self.note.view,
             &self.crash_view,
+            &self.bookmark_manager.view,
         ] {
             view.setFrame(below);
         }
@@ -350,6 +356,13 @@ impl BrowserWindow {
                 sidebar_appearance.as_deref(),
             );
         }
+        // The manager's controls look as the theme's text needs, like the sidebar's.
+        let manager: &objc2_app_kit::NSView = &self.bookmark_manager.view;
+        objc2_app_kit::NSAppearanceCustomization::setAppearance(
+            manager,
+            sidebar_appearance.as_deref(),
+        );
+        self.bookmark_manager.reload(app);
         if let Some(view) = self.ns.contentView() {
             redraw(&view);
         }
@@ -395,6 +408,7 @@ impl BrowserWindow {
             .then(|| self.closest_remaining(&rows))
             .flatten();
         self.sidebar.update(app, self, rows);
+        self.bookmark_manager.reload(app);
 
         if selection_is_gone {
             self.selected.set(successor);
@@ -696,6 +710,13 @@ impl BrowserWindow {
 
         let is_note = matches!(kind, Some((_, NodeKind::Note)));
         self.note.view.setHidden(!is_note);
+        let managed = kind
+            .map(|(id, _)| id)
+            .filter(|id| linktree::bookmarks::is_managed_folder(self.library.borrow().tree(), *id));
+        match managed {
+            Some(folder) => self.bookmark_manager.show(app, folder),
+            None => self.bookmark_manager.hide(),
+        }
         self.crash_view.setHidden(!has_crashed);
         match page {
             Some(page) if !has_crashed => {
@@ -723,6 +744,8 @@ impl BrowserWindow {
             self.page_view.focus();
         } else if !self.note.view.isHidden() {
             self.ns.makeFirstResponder(Some(&self.note.text));
+        } else if !self.bookmark_manager.view.isHidden() {
+            self.bookmark_manager.focus();
         }
     }
 

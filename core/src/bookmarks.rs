@@ -13,7 +13,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::markdown::Entry;
-use crate::tree::{Node, NodeKind};
+use crate::tree::{LinkTree, Node, NodeId, NodeKind};
 
 /// A bookmark, or a folder of them when it has no address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -328,9 +328,120 @@ mod plist {
     }
 }
 
+/// Whether a row opens the bookmark manager: the folder of bookmarks, or a folder in it.
+pub fn is_managed_folder(tree: &LinkTree, id: NodeId) -> bool {
+    tree.get(id).is_some_and(|node| match node.kind {
+        NodeKind::Bookmarks => true,
+        NodeKind::Folder => tree.is_in_bookmarks(node.parent),
+        _ => false,
+    })
+}
+
+/// How many bookmarks a folder holds, at any depth.
+pub fn count(tree: &LinkTree, folder: NodeId) -> usize {
+    in_folder(tree, folder).count()
+}
+
+/// The bookmarks in a folder, at any depth, in the order of the sidebar.
+fn in_folder(tree: &LinkTree, folder: NodeId) -> impl Iterator<Item = &Node> {
+    tree.branch(folder)
+        .into_iter()
+        .filter_map(|id| tree.get(id))
+        .filter(|node| node.kind == NodeKind::Bookmark)
+}
+
+/// The bookmarks in a folder, at any depth and in the order of the sidebar, whose name, title or
+/// address holds every word of `query`, whatever the case. An empty query finds none.
+pub fn search(tree: &LinkTree, folder: NodeId, query: &str) -> Vec<NodeId> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    in_folder(tree, folder)
+        .filter(|node| {
+            let text = format!("{}\n{}\n{}", node.name, node.title, node.url).to_lowercase();
+            words.iter().all(|word| text.contains(word.as_str()))
+        })
+        .map(|node| node.id)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn library_with_bookmarks() -> (crate::Library, NodeId, NodeId, Vec<NodeId>) {
+        let mut library = crate::Library::in_memory().unwrap();
+        let rust = library
+            .add_bookmark("https://www.rust-lang.org/learn", "Learn Rust")
+            .unwrap();
+        let folder = library
+            .import_bookmarks(
+                "Firefox",
+                &[
+                    Imported::bookmark("Servo, the web engine", "https://servo.org/"),
+                    Imported::folder(
+                        "Reading",
+                        vec![Imported::bookmark(
+                            "The Rust Book",
+                            "https://doc.rust-lang.org/book/",
+                        )],
+                    ),
+                ],
+            )
+            .unwrap();
+        let bookmarks = library.tree().bookmarks().unwrap();
+        let page = library
+            .add(
+                Node::page("https://www.rust-lang.org/"),
+                crate::Place {
+                    parent: None,
+                    index: usize::MAX,
+                },
+            )
+            .unwrap();
+        (library, bookmarks, folder, vec![rust, page])
+    }
+
+    #[test]
+    fn tells_which_rows_open_the_bookmark_manager() {
+        let (library, bookmarks, folder, others) = library_with_bookmarks();
+        let tree = library.tree();
+        assert!(is_managed_folder(tree, bookmarks));
+        assert!(is_managed_folder(tree, folder));
+        let reading = tree.children(Some(folder))[1];
+        assert!(is_managed_folder(tree, reading));
+        // A bookmark, and a page outside of the bookmarks.
+        assert!(!is_managed_folder(tree, others[0]));
+        assert!(!is_managed_folder(tree, others[1]));
+    }
+
+    #[test]
+    fn counts_bookmarks_at_any_depth() {
+        let (library, bookmarks, folder, _) = library_with_bookmarks();
+        assert_eq!(count(library.tree(), bookmarks), 3);
+        assert_eq!(count(library.tree(), folder), 2);
+    }
+
+    #[test]
+    fn searches_names_and_addresses() {
+        let (library, bookmarks, folder, others) = library_with_bookmarks();
+        let tree = library.tree();
+        let titles = |ids: Vec<NodeId>| -> Vec<String> {
+            ids.iter()
+                .map(|id| tree.get(*id).unwrap().label().to_owned())
+                .collect()
+        };
+        assert_eq!(titles(search(tree, bookmarks, "RUST")), ["Learn Rust", "The Rust Book"]);
+        // Words may be anywhere, in any field.
+        assert_eq!(titles(search(tree, bookmarks, "book doc.rust")), ["The Rust Book"]);
+        assert_eq!(titles(search(tree, bookmarks, "servo.org")), ["Servo, the web engine"]);
+        // Only within the folder, and never pages outside of the bookmarks.
+        assert_eq!(titles(search(tree, folder, "rust")), ["The Rust Book"]);
+        assert!(!search(tree, bookmarks, "rust").contains(&others[1]));
+        assert!(search(tree, bookmarks, "  ").is_empty());
+        assert!(search(tree, bookmarks, "nothing like it").is_empty());
+    }
 
     #[test]
     fn reads_chrome_bookmarks() {
