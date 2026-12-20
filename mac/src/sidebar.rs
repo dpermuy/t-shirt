@@ -26,7 +26,7 @@ use crate::cell::{RowCell, RowContent};
 use crate::page::Playback;
 use crate::run_loop::defer;
 use crate::ui::{self, LayoutView, rect};
-use crate::window::{BrowserWindow, STRIP_HEIGHT};
+use crate::window::BrowserWindow;
 
 /// The kind of data that is used to drag rows within the app.
 pub const ROW_TYPE: &str = "local.t-shirt.row";
@@ -48,6 +48,8 @@ struct Editor {
 
 /// The height of the line at the bottom of the sidebar.
 const FOOTER_HEIGHT: f64 = 30.0;
+/// Below this width, the rows show only their icons.
+const COMPACT_BELOW: f64 = 100.0;
 
 pub struct Sidebar {
     pub view: Retained<LayoutView>,
@@ -73,13 +75,17 @@ pub struct Sidebar {
     /// addresses to complete it from.
     address_typed: RefCell<String>,
     address_pages: RefCell<Vec<(String, String)>>,
-    /// Whether the sidebar is collapsed to a column of icons.
+    /// Whether the rows show only their icons, which they do when the sidebar is narrow: when
+    /// it is collapsed, and on the way there.
     collapsed: Rc<Cell<bool>>,
-    /// The line at the top of a window whose sidebar is collapsed, which the buttons of the top
-    /// of the sidebar move to.
+    /// The line at the top of a window whose sidebar is collapsed, with buttons of its own in the
+    /// same places as those of the sidebar, so that one fades into the other.
     pub top_bar: Retained<LayoutView>,
-    /// The shortcut of the button that collapses and expands the sidebar, as symbols.
-    toggle_shortcut: RefCell<String>,
+    /// Back, forward, expanding the sidebar and a new tee, in the top bar.
+    top_bar_buttons: Vec<(Command, &'static str, Retained<NSButton>)>,
+    /// While the sidebar slides, the width its buttons are placed for, so that they stay where
+    /// they are as its edge goes over them, instead of moving along.
+    pub layout_width: Rc<Cell<f64>>,
 }
 
 define_class!(
@@ -217,6 +223,21 @@ impl Sidebar {
         .map(|(command, help, symbol)| (command, help, command_button(command, symbol)))
         .collect();
 
+        let top_bar = LayoutView::new(mtm);
+        let top_bar_buttons: Vec<_> = [
+            (Command::Back, "Back", "chevron.left"),
+            (Command::Forward, "Forward", "chevron.right"),
+            (Command::ToggleSidebar, "Expand Sidebar", "sidebar.left"),
+            (Command::NewTee, "New Tee", "plus"),
+        ]
+        .into_iter()
+        .map(|(command, help, symbol)| {
+            let button = command_button(command, symbol);
+            top_bar.addSubview(&button);
+            (command, help, button)
+        })
+        .collect();
+
         let table = SidebarTable::new(mtm);
         let column =
             NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("rows"));
@@ -275,70 +296,22 @@ impl Sidebar {
             address_typed: RefCell::default(),
             address_pages: RefCell::default(),
             collapsed: Rc::default(),
-            top_bar: LayoutView::new(mtm),
-            toggle_shortcut: RefCell::default(),
+            top_bar,
+            top_bar_buttons,
+            layout_width: Rc::default(),
         }
     }
 
-    /// The buttons that move to the top bar when the sidebar collapses.
-    fn top_bar_buttons(&self) -> Vec<Retained<NSButton>> {
-        let mut moving = vec![self.back.clone(), self.forward.clone()];
-        for command in [Command::ToggleSidebar, Command::NewTee] {
-            if let Some((_, _, button)) = self.buttons.iter().find(|(other, ..)| *other == command)
-            {
-                moving.push(button.clone());
+    /// Whether going back and forward can, on the buttons of the sidebar and the top bar.
+    pub fn set_can_go(&self, back: bool, forward: bool) {
+        self.back.setEnabled(back);
+        self.forward.setEnabled(forward);
+        for (command, _, button) in &self.top_bar_buttons {
+            match command {
+                Command::Back => button.setEnabled(back),
+                Command::Forward => button.setEnabled(forward),
+                _ => {},
             }
-        }
-        moving
-    }
-
-    /// Collapse the sidebar to a column of icons, or expand it to the full list.
-    pub fn set_collapsed(&self, window: &BrowserWindow, is_collapsed: bool) {
-        if self.collapsed.replace(is_collapsed) == is_collapsed {
-            return;
-        }
-        let parent = match is_collapsed {
-            true => &self.top_bar,
-            false => &self.view,
-        };
-        for button in self.top_bar_buttons() {
-            button.removeFromSuperview();
-            parent.addSubview(&button);
-        }
-        self.shield.setImagePosition(match is_collapsed {
-            true => objc2_app_kit::NSCellImagePosition::ImageOnly,
-            false => objc2_app_kit::NSCellImagePosition::ImageLeft,
-        });
-        self.panel.setHidden(is_collapsed);
-        self.show_toggle_help();
-        if let Some(editor) = self.editor.take() {
-            editor.field.removeFromSuperview();
-        }
-        // Every row shows itself anew, with or without its title.
-        self.is_updating.set(true);
-        self.table.reloadData();
-        self.select_current(window);
-        self.is_updating.set(false);
-        self.view.place_subviews();
-        self.top_bar.place_subviews();
-    }
-
-    fn show_toggle_help(&self) {
-        let title = match self.collapsed.get() {
-            true => "Expand Sidebar",
-            false => "Collapse Sidebar",
-        };
-        let shortcut = self.toggle_shortcut.borrow();
-        let text = match shortcut.is_empty() {
-            true => title.to_owned(),
-            false => format!("{title}  {shortcut}"),
-        };
-        if let Some((_, _, button)) = self
-            .buttons
-            .iter()
-            .find(|(command, ..)| *command == Command::ToggleSidebar)
-        {
-            button.setToolTip(Some(&ui::string(&text)));
         }
     }
 
@@ -363,7 +336,6 @@ impl Sidebar {
             .iter()
             .map(|(_, _, button)| button.clone())
             .collect();
-        let buttons_and_commands = self.buttons.clone();
         let panel_buttons: Vec<_> = self
             .panel_buttons
             .iter()
@@ -375,17 +347,22 @@ impl Sidebar {
         let (table, panel_height) = (self.table.clone(), self.panel_height.clone());
         let has_title_bar = self.has_title_bar.clone();
         let collapsed = self.collapsed.clone();
-        let moving = self.top_bar_buttons();
+        let layout_width = self.layout_width.clone();
         {
             let has_title_bar = has_title_bar.clone();
-            let moving = moving.clone();
+            let top_bar_buttons: Vec<_> = self
+                .top_bar_buttons
+                .iter()
+                .map(|(_, _, button)| button.clone())
+                .collect();
             self.top_bar.set_layout(move |_| {
-                // After the window's buttons: back and forward, then expanding and a new tee.
+                // After the window's buttons, where the sidebar has back and forward: back and
+                // forward, then expanding and a new tee.
                 let (mut left, top) = match has_title_bar.get() {
-                    true => (10.0, 3.0),
-                    false => (78.0, 3.0),
+                    true => (10.0, 4.0),
+                    false => (78.0, 6.0),
                 };
-                for (index, button) in moving.iter().enumerate() {
+                for (index, button) in top_bar_buttons.iter().enumerate() {
                     if index == 2 {
                         left += 10.0;
                     }
@@ -393,64 +370,101 @@ impl Sidebar {
                         true => 22.0,
                         false => 25.0,
                     };
-                    button.setFrame(rect(left, top, width - 1.0, 24.0));
-                    button.setHidden(false);
+                    button.setFrame(rect(left, top, width, 24.0));
                     left += width;
                 }
             });
         }
+        let table_for_cells = self.table.clone();
         self.view.set_layout(move |view| {
             let NSSize { width, height } = view.frame().size;
-            if collapsed.get() {
-                // A column of icons under the top bar, with the panel buttons and the shield at
-                // the bottom, one above the other.
-                for (_, _, button) in &buttons_and_commands {
-                    if !moving
-                        .iter()
-                        .any(|moving| std::ptr::eq(&**moving, &**button))
-                    {
-                        button.setHidden(true);
+            // Narrow, the rows show only their icons. They change where an icon is in the same
+            // place either way, so that it does not jump.
+            let is_compact = width < COMPACT_BELOW;
+            let changes = collapsed.replace(is_compact) != is_compact;
+            if changes {
+                for row in 0..table_for_cells.numberOfRows().max(0) as usize {
+                    let cell = table_for_cells
+                        .viewAtColumn_row_makeIfNecessary(0, row as isize, false)
+                        .and_then(|view| view.downcast::<RowCell>().ok());
+                    if let Some(cell) = cell {
+                        cell.set_compact(is_compact);
                     }
                 }
-                let center = ((width - 24.0) / 2.0).floor();
-                let mut bottom = height - 6.0;
-                for button in panel_buttons.iter().rev().chain([&shield]) {
-                    bottom -= 28.0;
-                    button.setFrame(rect(center, bottom, 24.0, 24.0));
-                }
-                private_label.setFrame(NSRect::ZERO);
-                let top = STRIP_HEIGHT;
-                scroll.setFrame(rect(0.0, top, width, bottom - 6.0 - top));
-                table.sizeLastColumnToFit();
-                return;
+                panel.setHidden(is_compact);
+                shield.setImagePosition(match is_compact {
+                    true => objc2_app_kit::NSCellImagePosition::ImageOnly,
+                    false => objc2_app_kit::NSCellImagePosition::ImageLeft,
+                });
             }
-            // The buttons share a line with the ones of the window.
             let (left, top) = match has_title_bar.get() {
                 true => (10.0, 4.0),
                 false => (78.0, 6.0),
             };
+            // The buttons at the bottom glide between their places for either width.
+            let place_footer = || {
+                let footer = height - FOOTER_HEIGHT;
+                if is_compact {
+                    let center = ((width - 24.0) / 2.0).floor();
+                    let mut bottom = height - 6.0;
+                    for button in panel_buttons.iter().rev().chain([&shield]) {
+                        bottom -= 28.0;
+                        button.setFrame(rect(center, bottom, 24.0, 24.0));
+                    }
+                    private_label.setFrame(NSRect::ZERO);
+                    return bottom - 6.0;
+                }
+                let mut right = width - 10.0;
+                for button in panel_buttons.iter().rev() {
+                    right -= 25.0;
+                    button.setFrame(rect(right, footer + 3.0, 24.0, 24.0));
+                }
+                if !private_label.isHidden() {
+                    right -= 72.0;
+                    private_label.setFrame(rect(right, footer + 7.0, 66.0, 16.0));
+                }
+                shield.setFrame(rect(10.0, footer + 3.0, right - 20.0, 24.0));
+                footer - panel_height.get()
+            };
+            let bottom = match changes {
+                true => {
+                    let bottom = Cell::new(0.0);
+                    let changes = block2::RcBlock::new(
+                        |context: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
+                            // SAFETY: AppKit passes the context of the group.
+                            let context = unsafe { context.as_ref() };
+                            context.setDuration(0.18);
+                            context.setAllowsImplicitAnimation(true);
+                            bottom.set(place_footer());
+                        },
+                    );
+                    objc2_app_kit::NSAnimationContext::runAnimationGroup_completionHandler(
+                        &changes, None,
+                    );
+                    bottom.get()
+                },
+                false => place_footer(),
+            };
+            if is_compact {
+                // The top bar has the buttons now.
+                for button in buttons.iter().chain([&back, &forward]) {
+                    button.setHidden(true);
+                }
+                scroll.setFrame(rect(0.0, top + 30.0, width, bottom - top - 30.0));
+                table.sizeLastColumnToFit();
+                return;
+            }
+            back.setHidden(false);
+            forward.setHidden(false);
             back.setFrame(rect(left, top, 22.0, 24.0));
             forward.setFrame(rect(left + 22.0, top, 22.0, 24.0));
-            let mut right = width - 10.0;
+            let mut right = width.max(layout_width.get()) - 10.0;
             for button in buttons.iter().rev() {
                 right -= 25.0;
                 button.setFrame(rect(right, top, 24.0, 24.0));
                 // A narrow sidebar has no space for everything.
                 button.setHidden(right < left + 46.0);
             }
-            // The panel buttons sit in a line of their own at the bottom, on the right.
-            let footer = height - FOOTER_HEIGHT;
-            let mut right = width - 10.0;
-            for button in panel_buttons.iter().rev() {
-                right -= 25.0;
-                button.setFrame(rect(right, footer + 3.0, 24.0, 24.0));
-            }
-            if !private_label.isHidden() {
-                right -= 72.0;
-                private_label.setFrame(rect(right, footer + 7.0, 66.0, 16.0));
-            }
-            shield.setFrame(rect(10.0, footer + 3.0, right - 20.0, 24.0));
-            let bottom = footer - panel_height.get();
             scroll.setFrame(rect(0.0, top + 30.0, width, bottom - top - 30.0));
             table.sizeLastColumnToFit();
             panel.setFrame(rect(0.0, bottom, width, panel_height.get()));
@@ -473,18 +487,16 @@ impl Sidebar {
             };
             button.setToolTip(Some(&ui::string(&text)));
         };
-        for (command, title, button) in self.buttons.iter().chain(&self.panel_buttons) {
+        for (command, title, button) in self
+            .buttons
+            .iter()
+            .chain(&self.panel_buttons)
+            .chain(&self.top_bar_buttons)
+        {
             set(*command, title, button);
         }
         set(Command::Back, "Back", &self.back);
         set(Command::Forward, "Forward", &self.forward);
-        self.toggle_shortcut.replace(
-            shortcuts
-                .get(Command::ToggleSidebar)
-                .map(|shortcut| shortcut.symbols())
-                .unwrap_or_default(),
-        );
-        self.show_toggle_help();
     }
 
     /// Show which panel is open on its button.

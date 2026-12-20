@@ -103,6 +103,10 @@ pub struct Parts {
     is_project: Cell<bool>,
     is_hovered: Cell<bool>,
     is_compact: Cell<bool>,
+    /// What the row is, for switching between its full look and only its icon on its own.
+    has_lock: Cell<bool>,
+    is_bare_project: Cell<bool>,
+    title: RefCell<String>,
     arrow: Retained<NSButton>,
     icon: Retained<NSButton>,
     spinner: Retained<NSProgressIndicator>,
@@ -248,6 +252,9 @@ impl RowCell {
             is_project: Cell::default(),
             is_hovered: Cell::default(),
             is_compact: Cell::default(),
+            has_lock: Cell::default(),
+            is_bare_project: Cell::default(),
+            title: RefCell::default(),
             arrow: cell_button("chevron.right", "Expand", CellAction::Toggle, mtm),
             icon,
             spinner,
@@ -300,11 +307,13 @@ impl RowCell {
         parts.indent.set(8.0 + content.indent as f64 * INDENT);
         parts.has_arrow.set(content.has_children);
         parts.is_project.set(is_project);
+        parts.has_lock.set(node.is_locked());
+        parts
+            .is_bare_project
+            .set(is_project && node.emoji.is_empty());
+        parts.title.replace(node.label().to_owned());
         parts.is_compact.set(content.is_compact);
-        match content.is_compact {
-            true => ui::set_symbol(&parts.close, "xmark.circle.fill", "Close"),
-            false => ui::set_symbol(&parts.close, "xmark", "Delete"),
-        }
+        self.show_compact_look();
 
         let (symbol, help) = match (content.has_children, content.is_expanded) {
             (true, true) => ("chevron.down", "Collapse"),
@@ -352,15 +361,6 @@ impl RowCell {
         parts
             .icon
             .setHidden(content.is_loading || (is_project && node.emoji.is_empty()));
-        // A collapsed sidebar has no space for titles, so the icon tells them.
-        let icon_help = match content.is_compact {
-            true => node.label(),
-            false => "Set Icon",
-        };
-        parts.icon.setToolTip(Some(&ui::string(icon_help)));
-        parts
-            .divider
-            .setHidden(!content.is_compact || !is_project || !node.emoji.is_empty());
 
         parts
             .label
@@ -380,9 +380,7 @@ impl RowCell {
             .locked
             .as_ref()
             .is_some_and(|locked| node.kind == NodeKind::Page && *locked != node.url);
-        parts
-            .lock
-            .setHidden(!node.is_locked() || content.is_compact);
+
         match has_drifted {
             true => ui::set_symbol(&parts.lock, "arrow.uturn.backward", "Return to Locked Page"),
             false => ui::set_symbol(&parts.lock, "lock.fill", "Locked"),
@@ -405,14 +403,45 @@ impl RowCell {
         self.place_parts();
     }
 
+    /// Show only the icon, or the whole row, as the sidebar narrows or widens.
+    pub fn set_compact(&self, is_compact: bool) {
+        if self.ivars().is_compact.replace(is_compact) != is_compact {
+            self.show_compact_look();
+            self.place_parts();
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    /// What differs between the two looks besides where the parts are.
+    fn show_compact_look(&self) {
+        let parts = self.ivars();
+        let is_compact = parts.is_compact.get();
+        match is_compact {
+            true => ui::set_symbol(&parts.close, "xmark.circle.fill", "Close"),
+            false => ui::set_symbol(&parts.close, "xmark", "Delete"),
+        }
+        // Without its title, the icon tells it.
+        let title = parts.title.borrow();
+        let icon_help = match is_compact {
+            true => title.as_str(),
+            false => "Set Icon",
+        };
+        parts.icon.setToolTip(Some(&ui::string(icon_help)));
+        parts
+            .divider
+            .setHidden(!is_compact || !parts.is_bare_project.get());
+        parts.lock.setHidden(!parts.has_lock.get() || is_compact);
+    }
+
     fn place_parts(&self) {
         let parts = self.ivars();
         let size = self.frame().size;
         let top = size.height - ROW_HEIGHT;
         let middle = |height: f64| top + (ROW_HEIGHT - height) / 2.0;
         if parts.is_compact.get() {
-            // Only the icon, in the middle, with what plays as a badge on it.
-            let center = size.width / 2.0;
+            // Only the icon, in the middle, with what plays as a badge on it. Not further right
+            // than in the whole row, so that it is where it was when the row changes its look.
+            let center = (size.width / 2.0).min(parts.indent.get() + 36.0).round();
             for part in [&parts.arrow, &parts.add, &parts.more] {
                 part.setHidden(true);
             }
