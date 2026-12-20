@@ -52,6 +52,8 @@ mod settings;
 #[cfg(target_os = "macos")]
 mod sidebar;
 #[cfg(target_os = "macos")]
+mod suggestions;
+#[cfg(target_os = "macos")]
 mod ui;
 #[cfg(target_os = "macos")]
 mod updater;

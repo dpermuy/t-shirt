@@ -173,6 +173,58 @@ pub fn complete_address(typed: &str, urls: &[&str]) -> Option<String> {
     Some(format!("{typed}{rest}"))
 }
 
+/// A page to offer while an address is typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    pub url: String,
+    pub title: String,
+}
+
+/// The pages that best fit typed text, best first: every word of it has to be in the title or the
+/// address. Addresses that start with the text come first, then those visited most, then those
+/// visited last. `pages` holds addresses with titles, newest first; it may hold one several times.
+pub fn suggest(typed: &str, pages: &[(String, String)], limit: usize) -> Vec<Suggestion> {
+    let words: Vec<String> = typed.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let lowered = typed.trim().to_lowercase();
+    // For each address: how often it is there, where it first is, and its title.
+    let mut found: std::collections::HashMap<&str, (usize, usize, &str)> = Default::default();
+    for (index, (url, title)) in pages.iter().enumerate() {
+        let haystack = format!("{} {}", bare(url), title).to_lowercase();
+        if !words.iter().all(|word| haystack.contains(word.as_str())) {
+            continue;
+        }
+        let entry = found
+            .entry(url.as_str())
+            .or_insert((0, index, title.as_str()));
+        entry.0 += 1;
+        if entry.2.is_empty() {
+            entry.2 = title.as_str();
+        }
+    }
+    let mut ranked: Vec<_> = found.into_iter().collect();
+    ranked.sort_by(
+        |(a_url, (a_count, a_index, _)), (b_url, (b_count, b_index, _))| {
+            let a_starts = bare(a_url).to_lowercase().starts_with(&lowered);
+            let b_starts = bare(b_url).to_lowercase().starts_with(&lowered);
+            b_starts
+                .cmp(&a_starts)
+                .then(b_count.cmp(a_count))
+                .then(a_index.cmp(b_index))
+        },
+    );
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(url, (_, _, title))| Suggestion {
+            url: url.to_owned(),
+            title: title.to_owned(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +320,44 @@ mod tests {
         assert_eq!(complete_address("nothing", &urls), None);
         assert_eq!(complete_address("two words", &urls), None);
         assert_eq!(complete_address("", &urls), None);
+    }
+
+    #[test]
+    fn suggests_pages() {
+        let page = |url: &str, title: &str| (url.to_owned(), title.to_owned());
+        let pages = [
+            page("https://news.example/rust", "Rust news"),
+            page("https://github.com/servo/servo", "Servo on GitHub"),
+            page("https://github.com/servo/servo", "Servo on GitHub"),
+            page("https://www.rust-lang.org/", "Rust Programming Language"),
+            page("https://github.com/rust-lang/rust", ""),
+        ];
+        let urls = |typed: &str| -> Vec<String> {
+            suggest(typed, &pages, 3)
+                .into_iter()
+                .map(|suggestion| suggestion.url)
+                .collect()
+        };
+        // Starting with the text wins, then visits, then how recent.
+        assert_eq!(
+            urls("rust"),
+            [
+                "https://www.rust-lang.org/",
+                "https://news.example/rust",
+                "https://github.com/rust-lang/rust"
+            ]
+        );
+        assert_eq!(
+            urls("github"),
+            [
+                "https://github.com/servo/servo",
+                "https://github.com/rust-lang/rust"
+            ]
+        );
+        // Every word has to be there, in the title or the address.
+        assert_eq!(urls("servo github"), ["https://github.com/servo/servo"]);
+        assert!(urls("nothing here").is_empty());
+        assert!(urls("  ").is_empty());
+        assert_eq!(suggest("servo", &pages, 3)[0].title, "Servo on GitHub");
     }
 }

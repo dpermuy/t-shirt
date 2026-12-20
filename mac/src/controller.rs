@@ -470,6 +470,17 @@ impl WindowController {
         let (Some(field), Some(window)) = (field, self.window()) else {
             return false;
         };
+        let is_up = command == sel!(moveUp:);
+        if (is_up || command == sel!(moveDown:)) && window.sidebar.is_editor(&field) {
+            return crate::suggestions::move_selection(!is_up);
+        }
+        if is_confirmed &&
+            window.sidebar.is_editor(&field) &&
+            let Some(address) = crate::suggestions::chosen()
+        {
+            self.later(move |app, window| window.sidebar.open_address(app, window, &address));
+            return true;
+        }
         if !is_confirmed && !is_cancelled {
             return false;
         }
