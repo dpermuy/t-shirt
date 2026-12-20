@@ -58,8 +58,18 @@
     <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <!-- Pages may still be on plain HTTP. The app's own requests stay on HTTPS. -->
+        <key>NSAllowsArbitraryLoadsInWebContent</key>
+        <true/>
+    </dict>
+    <key>NSCameraUsageDescription</key>
+    <string>Pages that you allow can use the camera.</string>
     <key>NSDownloadsFolderUsageDescription</key>
     <string>T-Shirt saves the files that you download here.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Pages that you allow can use the microphone.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>
