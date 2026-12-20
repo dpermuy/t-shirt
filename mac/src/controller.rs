@@ -64,12 +64,19 @@ define_class!(
     unsafe impl NSSplitViewDelegate for WindowController {
         #[unsafe(method(splitView:constrainMinCoordinate:ofSubviewAt:))]
         fn min_position(&self, _: &NSSplitView, _: f64, _: isize) -> f64 {
-            MIN_SIDEBAR_WIDTH
+            match self.window().is_some_and(|window| window.is_sidebar_collapsed()) {
+                // A collapsed sidebar keeps its width.
+                true => crate::window::RAIL_WIDTH,
+                false => MIN_SIDEBAR_WIDTH,
+            }
         }
 
         #[unsafe(method(splitView:constrainMaxCoordinate:ofSubviewAt:))]
         fn max_position(&self, split: &NSSplitView, _: f64, _: isize) -> f64 {
-            (split.frame().size.width * 0.6).min(600.0)
+            match self.window().is_some_and(|window| window.is_sidebar_collapsed()) {
+                true => crate::window::RAIL_WIDTH,
+                false => (split.frame().size.width * 0.6).min(600.0),
+            }
         }
 
         #[unsafe(method(splitView:shouldAdjustSizeOfSubview:))]

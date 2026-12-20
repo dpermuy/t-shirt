@@ -27,6 +27,7 @@ pub struct WindowState {
     pub focused: bool,
     pub scroll: f64,
     pub sidebar_width: f64,
+    /// Whether the sidebar is collapsed to a column of icons. Its name is from when it hid.
     pub sidebar_hidden: bool,
     /// The position and size of the window on the screen.
     pub frame: Option<[f64; 4]>,
