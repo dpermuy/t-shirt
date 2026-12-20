@@ -77,7 +77,6 @@ pub const THEMES: &[(&str, [&str; 3])] = &[
     ("Academic", ["#0400A6", "#F5BE41", "#FFFFFF"]),
     ("Red and Pink", ["#CC2B1D", "#F4B9C1", "#FFFFFF"]),
     ("Green", ["#4AA43C", "#000000", "#CC2B1D"]),
-    ("Soft white", ["#FBFAF6", "#E6FEFF", "#F4B9C1"]),
     ("UPS", ["#734214", "#F2A93B", "#FFFFFF"]),
     ("Johanna", ["#D6FEFD", "#4956E9", "#3246C1"]),
     ("Robbie", ["#4AA43C", "#F5BE41", "#CC2B1D"]),
@@ -87,10 +86,8 @@ pub const THEMES: &[(&str, [&str; 3])] = &[
     ("Will", ["#BE2B20", "#171712", "#86AC35"]),
     ("Jennie", ["#000000", "#FFFFFF", "#CE3160"]),
     ("Michael", ["#FFFFFF", "#0400A6", "#CC2B1D"]),
-    ("Rich", ["#CC2B1D", "#F5BE41", "#CC2B1D"]),
     ("Peter", ["#5CC9A5", "#D32DDF", "#FFFF7F"]),
     ("Violette", ["#000000", "#CC2B1D", "#00007A"]),
-    ("Bible", ["#C9C9C9", "#FCEFDF", "#FBE9EA"]),
     ("Calloway", ["#4983C9", "#CC2B1D", "#F5BE41"]),
     ("Donut", ["#FFFFFF", "#ED7138", "#5F3A1F"]),
     ("Camron", ["#EFEAD8", "#F6C543", "#000000"]),
@@ -171,9 +168,9 @@ mod tests {
 
     #[test]
     fn has_the_themes_of_the_list() {
-        assert_eq!(THEMES.len(), 24);
+        assert_eq!(THEMES.len(), 21);
         assert_eq!(THEMES[0], ("Warm Clay", ["#442f29", "#e7e0de", "#7ebab5"]));
-        assert_eq!(THEMES[23], ("Blake", ["#6A4F3A", "#8EFC5B", "#EB489E"]));
+        assert_eq!(THEMES[20], ("Blake", ["#6A4F3A", "#8EFC5B", "#EB489E"]));
         for (name, colors) in THEMES {
             assert!(
                 colors.iter().all(|color| Rgb::parse(color).is_some()),
