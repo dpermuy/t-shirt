@@ -406,6 +406,7 @@ impl BrowserWindow {
             sidebar_appearance.as_deref(),
         );
         self.bookmark_manager.reload(app);
+        crate::note_text::restyle(&self.note.text);
         if let Some(view) = self.ns.contentView() {
             redraw(&view);
         }
@@ -857,9 +858,9 @@ impl BrowserWindow {
         let is_other_note = self.shown_note.replace(Some(node.id)) != Some(node.id);
         // Replacing text moves the cursor, so leave it alone where it is being typed.
         if (is_other_note || self.note_edits.get() == 0) &&
-            self.note.text.string().to_string() != node.text
+            crate::note_text::markdown(&self.note.text) != node.text
         {
-            self.note.text.setString(&ui::string(&node.text));
+            crate::note_text::show(&self.note.text, &node.text);
         }
         if is_other_note || self.note.title.currentEditor().is_none() {
             self.note.title.setStringValue(&ui::string(&node.name));
@@ -873,6 +874,8 @@ impl BrowserWindow {
 
     /// The user is typing. This waits for a pause, so that not every letter is saved.
     pub fn note_typed(self: &Rc<Self>) {
+        // Typed and pasted text takes the look of the note.
+        crate::note_text::restyle(&self.note.text);
         self.note_edits.set(self.note_edits.get() + 1);
         let edits = self.note_edits.get();
         let window = Rc::downgrade(self);
@@ -899,7 +902,7 @@ impl BrowserWindow {
         if self.note_edits.take() == 0 {
             return;
         }
-        let text = self.note.text.string().to_string();
+        let text = crate::note_text::markdown(&self.note.text);
         let Some(id) = self.selected.get() else {
             return;
         };
@@ -923,6 +926,42 @@ impl BrowserWindow {
         if let Some(id) = self.selected.get().filter(|_| !self.note.view.isHidden()) {
             self.edit(app, |library| library.update(id, |node| node.name = name));
         }
+    }
+
+    /// Change the look of the note's selected text or lines.
+    pub fn format_note(&self, format: crate::note_text::Format) {
+        if self.note.view.isHidden() {
+            return;
+        }
+        self.ns.makeFirstResponder(Some(&self.note.text));
+        crate::note_text::format(&self.note.text, format);
+    }
+
+    #[cfg(feature = "automation")]
+    pub fn note_markdown_for_test(&self) -> String {
+        crate::note_text::markdown(&self.note.text)
+    }
+
+    #[cfg(feature = "automation")]
+    pub fn note_command_for_test(&self, command: &str) {
+        self.ns.makeFirstResponder(Some(&self.note.text));
+        let selector = objc2::runtime::Sel::register(&std::ffi::CString::new(command).unwrap());
+        // SAFETY: The selector is a command that text views know.
+        unsafe {
+            objc2_app_kit::NSTextInputClient::doCommandBySelector(&*self.note.text, selector)
+        };
+    }
+
+    /// What clicking the box at a character does.
+    #[cfg(feature = "automation")]
+    pub fn tick_note_for_test(&self, index: usize) {
+        crate::note_text::toggle_todo(&self.note.text, index);
+    }
+
+    #[cfg(feature = "automation")]
+    pub fn select_note_text_for_test(&self, from: usize, length: usize) {
+        self.ns.makeFirstResponder(Some(&self.note.text));
+        self.note.text.setSelectedRange(NSRange::new(from, length));
     }
 
     pub fn focus_note_text(&self) {
@@ -1311,8 +1350,29 @@ impl NoteView {
             .expect("This is what the method is for");
         scroll.setDrawsBackground(false);
         text.setDrawsBackground(false);
-        text.setRichText(false);
+        // Bold, italic and struck-out text, bullets and to-dos: see `note_text`.
+        text.setRichText(true);
+        text.setImportsGraphics(false);
+        text.setUsesFontPanel(false);
         text.setAllowsUndo(true);
+        // A to-do's box is a link, which looks like the rest of the text.
+        // SAFETY: The constants are always there, and the values have the types they ask for.
+        unsafe {
+            let attributes = objc2_foundation::NSDictionary::<
+                objc2_foundation::NSString,
+                objc2::runtime::AnyObject,
+            >::from_slices::<objc2_foundation::NSString>(
+                &[
+                    objc2_app_kit::NSForegroundColorAttributeName,
+                    objc2_app_kit::NSCursorAttributeName,
+                ],
+                &[
+                    &*crate::theme::foreground() as &objc2::runtime::AnyObject,
+                    &*objc2_app_kit::NSCursor::pointingHandCursor(),
+                ],
+            );
+            text.setLinkTextAttributes(Some(&attributes));
+        }
         text.setFont(Some(&crate::ui::font(15.0, 0.0)));
         text.setTextColor(Some(&crate::theme::foreground()));
         text.setInsertionPointColor(Some(&crate::theme::foreground()));
@@ -1321,6 +1381,31 @@ impl NoteView {
         text.setSelectedRange(NSRange::new(0, 0));
         view.addSubview(&title);
         view.addSubview(&scroll);
+        // Buttons for the look of the text, at the top on the right.
+        use crate::note_text::Format;
+        let buttons: Vec<_> = [
+            (Format::Bold, "bold", "Bold  ⌘B"),
+            (Format::Italic, "italic", "Italic  ⌘I"),
+            (Format::Strike, "strikethrough", "Strikethrough  ⇧⌘X"),
+            (Format::Bullet, "list.bullet", "Bulleted List  ⇧⌘8"),
+            (Format::Todo, "checklist", "Checklist  ⇧⌘9"),
+        ]
+        .into_iter()
+        .map(|(format, symbol, help)| {
+            let button = ui::icon_button(symbol, help, mtm, move |sender| {
+                let ns_window = sender
+                    .downcast_ref::<objc2_app_kit::NSView>()
+                    .and_then(|view| view.window());
+                defer(move |app| {
+                    if let Some(window) = ns_window.and_then(|ns| app.window_for(&ns)) {
+                        window.format_note(format);
+                    }
+                });
+            });
+            view.addSubview(&button);
+            button
+        })
+        .collect();
         view.setHidden(true);
         {
             let (title, scroll) = (title.clone(), scroll.clone());
@@ -1328,6 +1413,11 @@ impl NoteView {
                 let size = view.frame().size;
                 let width = (size.width - 80.0).min(720.0);
                 let left = (size.width - width) / 2.0;
+                let mut right = left + width;
+                for button in buttons.iter().rev() {
+                    right -= 26.0;
+                    button.setFrame(rect(right, 18.0, 24.0, 24.0));
+                }
                 title.setFrame(rect(left, 48.0, width, 36.0));
                 scroll.setFrame(rect(left - 3.0, 100.0, width + 6.0, size.height - 100.0));
             });

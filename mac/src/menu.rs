@@ -144,6 +144,23 @@ pub fn install(app: &App) {
         command(&menu, item);
     }
 
+    // The look of a note's text. The window's controller acts on these, through the chain of
+    // responders, when a note has the keyboard.
+    let menu = add_menu("Format");
+    let shifted = NSEventModifierFlags::Command | NSEventModifierFlags::Shift;
+    for (title, action, key, modifiers) in [
+        ("Bold", sel!(formatBold:), "b", plain),
+        ("Italic", sel!(formatItalic:), "i", plain),
+        ("Strikethrough", sel!(formatStrikethrough:), "x", shifted),
+        ("Bulleted List", sel!(formatBulletedList:), "8", shifted),
+        ("Checklist", sel!(formatChecklist:), "9", shifted),
+    ] {
+        system(&menu, title, action, key, modifiers);
+        if title == "Strikethrough" {
+            separate(&menu);
+        }
+    }
+
     let menu = add_menu("View");
     for item in [
         Command::ToggleSidebar,

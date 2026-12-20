@@ -386,6 +386,45 @@ fn run(app: &App, line: &str) {
             }
             println!("hovered");
         },
+        ("format", _) => {
+            use crate::note_text::Format;
+            let format = match rest.trim() {
+                "bold" => Some(Format::Bold),
+                "italic" => Some(Format::Italic),
+                "strike" => Some(Format::Strike),
+                "bullet" => Some(Format::Bullet),
+                "todo" => Some(Format::Todo),
+                _ => None,
+            };
+            if let (Some(window), Some(format)) = (app.front_window(), format) {
+                window.format_note(format);
+            }
+            println!("formatted");
+        },
+        ("notecmd", _) => {
+            // What a key such as Return does in the note: its command, through the delegate.
+            if let Some(window) = app.front_window() {
+                window.note_command_for_test(rest.trim());
+            }
+            println!("done");
+        },
+        ("notetick", [index]) => {
+            if let Some(window) = app.front_window() {
+                window.tick_note_for_test(*index as usize);
+            }
+            println!("ticked");
+        },
+        ("notemd", _) => {
+            if let Some(window) = app.front_window() {
+                println!("{:?}", window.note_markdown_for_test());
+            }
+        },
+        ("selectnote", [from, length]) => {
+            if let Some(window) = app.front_window() {
+                window.select_note_text_for_test(*from as usize, *length as usize);
+            }
+            println!("selected");
+        },
         ("card", _) => println!("{}", crate::preview::describe()),
         ("windowid", _) => println!("windowid {}", ns_window.windowNumber()),
         ("theme", _) => {
