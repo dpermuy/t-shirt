@@ -164,6 +164,11 @@ pub fn event(id: WebViewId, event: Event) {
                 reply.send(allowed)
             });
         }),
+        Event::LoginReported(message) => with_page(id, move |app, window, _, page| {
+            if let Some(report) = linktree::logins::LoginReport::from_console_message(&message) {
+                crate::passwords::offer_to_save(app, window, page, report);
+            }
+        }),
         Event::Download(download) => {
             defer(move |app| {
                 app.downloads.begin(download);

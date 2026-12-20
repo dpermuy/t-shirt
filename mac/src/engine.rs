@@ -26,11 +26,12 @@ use objc2_foundation::{
     NSURLSessionAuthChallengeDisposition,
 };
 use objc2_web_kit::{
-    WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
+    WKContentWorld, WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
     WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision,
-    WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration,
-    WKWindowFeatures,
+    WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWindowFeatures,
 };
 use url::Url;
 
@@ -83,7 +84,13 @@ pub enum Event {
     },
     /// Something the page loads is to be saved as a file.
     Download(Retained<WKDownload>),
+    /// The script of `passwords.js` saw somebody log in, as a report that
+    /// [`linktree::logins::LoginReport`] reads.
+    LoginReported(String),
 }
+
+/// What the scripts of the app call to tell it something, in WebKit's world for them.
+const LOGINS_HANDLER: &str = "teeLogins";
 
 /// An answer the engine waits for. WebKit insists that every question it asks is answered, so
 /// one that is dropped unanswered gets its fallback.
@@ -518,6 +525,74 @@ impl Observer {
     }
 }
 
+define_class!(
+    /// Receives what the app's own scripts in pages tell it.
+    // SAFETY: NSObject has no subclassing requirements, and this does not implement `Drop`.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSScriptHandler"]
+    pub struct ScriptHandler;
+
+    // SAFETY: There are no requirements.
+    unsafe impl NSObjectProtocol for ScriptHandler {}
+
+    // SAFETY: The method has the right signature.
+    unsafe impl WKScriptMessageHandler for ScriptHandler {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _: &WKUserContentController, message: &WKScriptMessage) {
+            // SAFETY: The properties are there on every message.
+            let (body, view) = unsafe { (message.body(), message.webView()) };
+            let Some(view) = view else {
+                return;
+            };
+            let Ok(text) = body.downcast::<NSString>() else {
+                return;
+            };
+            // The observer of a page knows which one it is.
+            let observer = unsafe { view.navigationDelegate() }
+                .and_then(|delegate| delegate.downcast::<Observer>().ok());
+            if let Some(observer) = observer {
+                crate::delegate::event(observer.ivars().id, Event::LoginReported(text.to_string()));
+            }
+        }
+    }
+);
+
+thread_local! {
+    static SCRIPT_HANDLER: std::cell::OnceCell<Retained<ScriptHandler>> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// Add a script that runs in every page that `controller` decides about. Scripts of the app
+/// run in a world of their own, which the page cannot see into.
+pub fn add_script(
+    controller: &WKUserContentController,
+    source: &str,
+    at_start: bool,
+    is_apps_own: bool,
+) {
+    let mtm = controller.mtm();
+    let time = match at_start {
+        true => WKUserScriptInjectionTime::AtDocumentStart,
+        false => WKUserScriptInjectionTime::AtDocumentEnd,
+    };
+    // SAFETY: The source is a string and the worlds are always there.
+    unsafe {
+        let world = match is_apps_own {
+            true => WKContentWorld::defaultClientWorld(mtm),
+            false => WKContentWorld::pageWorld(mtm),
+        };
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(source),
+            time,
+            true,
+            &world,
+        );
+        controller.addUserScript(&script);
+    }
+}
+
 fn url_of(url: &NSURL) -> Option<Url> {
     url.absoluteString()
         .and_then(|text| Url::parse(&text.to_string()).ok())
@@ -558,7 +633,23 @@ impl WebView {
     pub fn new(mtm: MainThreadMarker, configuration: &WKWebViewConfiguration) -> Self {
         let configuration = configuration.copy();
         // SAFETY: Any content controller will do.
-        unsafe { configuration.setUserContentController(&WKUserContentController::new(mtm)) };
+        let controller = unsafe { WKUserContentController::new(mtm) };
+        let handler = SCRIPT_HANDLER.with(|cell| {
+            cell.get_or_init(|| {
+                // SAFETY: NSObject's init is always fine.
+                unsafe { msg_send![ScriptHandler::alloc(mtm), init] }
+            })
+            .clone()
+        });
+        // SAFETY: Any content controller will do, and the handler has the right method.
+        unsafe {
+            controller.addScriptMessageHandler_contentWorld_name(
+                ProtocolObject::from_ref(&*handler),
+                &WKContentWorld::defaultClientWorld(mtm),
+                &NSString::from_str(LOGINS_HANDLER),
+            );
+            configuration.setUserContentController(&controller);
+        }
         Self::with_configuration(mtm, &configuration)
     }
 
@@ -675,6 +766,34 @@ impl WebView {
     }
 
     /// Run a script in the page, and call `done` with what it gives, as text, or an error.
+    /// Whether the page keeps nothing on disk, as in a private window.
+    pub fn is_private(&self) -> bool {
+        // SAFETY: Every configuration has a data store.
+        unsafe {
+            !self
+                .0
+                .view
+                .configuration()
+                .websiteDataStore()
+                .isPersistent()
+        }
+    }
+
+    /// Run a script in the world of the app's own scripts, see [`add_script`].
+    pub fn evaluate_apps_own_javascript(&self, script: impl AsRef<str>) {
+        // SAFETY: The world is always there, and no handler is needed.
+        unsafe {
+            self.0
+                .view
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(script.as_ref()),
+                    None,
+                    &WKContentWorld::defaultClientWorld(self.0.view.mtm()),
+                    None,
+                );
+        }
+    }
+
     pub fn evaluate_javascript(
         &self,
         script: impl AsRef<str>,
