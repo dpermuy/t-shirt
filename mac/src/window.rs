@@ -15,7 +15,7 @@ use linktree::{
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton,
     NSSplitView, NSSplitViewDividerStyle, NSTextField, NSTextView, NSVisualEffectBlendingMode,
@@ -46,10 +46,47 @@ pub const STRIP_HEIGHT: f64 = 30.0;
 /// The width of a collapsed sidebar: a column of icons.
 pub const RAIL_WIDTH: f64 = 52.0;
 
+define_class!(
+    /// The split view between the sidebar and the page, which leaves out the line between them
+    /// while the sidebar slides. It does not draw again during the slide, so the line would stay
+    /// where it was, showing through the sidebar.
+    // SAFETY: The overridden method has no special requirements, and this does not implement
+    // `Drop`.
+    #[unsafe(super = NSSplitView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSSplitView"]
+    #[ivars = Cell<bool>]
+    pub struct SplitView;
+
+    impl SplitView {
+        #[unsafe(method(drawDividerInRect:))]
+        fn draw_divider(&self, rect: objc2_foundation::NSRect) {
+            if !self.ivars().get() {
+                // SAFETY: This passes on the same argument.
+                let _: () = unsafe { msg_send![super(self), drawDividerInRect: rect] };
+            }
+        }
+    }
+);
+
+impl SplitView {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Cell::new(false));
+        // SAFETY: This is the right signature for `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// Leave out the line between the panes, or draw it again.
+    fn hide_divider(&self, is_hidden: bool) {
+        self.ivars().set(is_hidden);
+        self.setNeedsDisplay(true);
+    }
+}
+
 pub struct BrowserWindow {
     pub ns: Retained<NSWindow>,
     pub controller: Retained<WindowController>,
-    pub split: Retained<NSSplitView>,
+    pub split: Retained<SplitView>,
     /// The Tees this window shows: those of the app, or for a private window, its own.
     pub library: Rc<RefCell<linktree::Library>>,
     /// Whether the window keeps nothing: its Tees are not saved, its pages are private and
@@ -134,7 +171,7 @@ impl BrowserWindow {
         ns.setMinSize(NSSize::new(500.0, 300.0));
         ns.setTabbingMode(objc2_app_kit::NSWindowTabbingMode::Disallowed);
 
-        let split = NSSplitView::new(mtm);
+        let split = SplitView::new(mtm);
         split.setVertical(true);
         split.setDividerStyle(NSSplitViewDividerStyle::Thin);
 
@@ -962,6 +999,7 @@ impl BrowserWindow {
             false => self.sidebar_width.get(),
         };
         self.sidebar_sliding.set(true);
+        self.split.hide_divider(true);
         if is_collapsed {
             // The page takes its new width now, starting where it is, beyond the window's edge.
             page.setFrame(rect(from, 0.0, size.width - to, size.height));
@@ -993,6 +1031,7 @@ impl BrowserWindow {
             if let Some(window) = window.upgrade() {
                 window.sidebar_sliding.set(false);
                 window.show_sidebar(window.sidebar_collapsed.get());
+                window.split.hide_divider(false);
             }
         });
         objc2_app_kit::NSAnimationContext::runAnimationGroup_completionHandler(

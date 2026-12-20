@@ -379,6 +379,7 @@ fn run(app: &App, line: &str) {
             println!("{titles:?}");
         },
         ("closewindow", _) => ns_window.performClose(None),
+        ("windowid", _) => println!("windowid {}", ns_window.windowNumber()),
         ("theme", _) => {
             // Choose a theme by name, or make a custom one from three colors.
             let words: Vec<&str> = rest.split_whitespace().collect();
