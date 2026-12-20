@@ -638,7 +638,7 @@ impl BrowserWindow {
             return;
         };
         let webview = WebView::new(app.mtm, &self.configuration(app));
-        crate::ad_blocker::prepare_page(app, &webview, &url);
+        crate::delegate::prepare_page(app, &webview, &url);
         webview.load_with_referrer(url, referrer.as_ref());
         self.add_page(app, id, webview);
     }
@@ -745,7 +745,11 @@ impl BrowserWindow {
             let Some(page) = self.current_page()
         {
             // SAFETY: This only ends the full screen of the page's media.
-            unsafe { page.webview.view().closeAllMediaPresentations() };
+            unsafe {
+                page.webview
+                    .view()
+                    .closeAllMediaPresentationsWithCompletionHandler(None)
+            };
         }
     }
 

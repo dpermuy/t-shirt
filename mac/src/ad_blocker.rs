@@ -213,7 +213,7 @@ fn prepare_every_page(app: &App) {
     for window in app.windows() {
         for page in window.pages() {
             if let Some(url) = page.webview.url() {
-                prepare_page(app, &page.webview, &url);
+                crate::delegate::prepare_page(app, &page.webview, &url);
             }
         }
     }
@@ -288,18 +288,14 @@ pub fn is_on_for(app: &App, host: &str) -> bool {
 }
 
 /// Give a page the rules and scripts of the blocker for `url`, which it is about to load, or
-/// take them away if the blocker is off there.
+/// take them away if the blocker is off there. See [`crate::delegate::prepare_page`].
 pub fn prepare_page(app: &App, webview: &WebView, url: &Url) {
     let controller = webview.content_controller();
     let is_on = url
         .host_str()
         .is_some_and(|host| is_on_for(app, &host.to_ascii_lowercase()));
-    // SAFETY: The lists and scripts are valid ones.
-    unsafe {
-        controller.removeAllContentRuleLists();
-        controller.removeAllUserScripts();
-    }
-    crate::passwords::prepare_page(webview);
+    // SAFETY: Taking the rules away is always fine.
+    unsafe { controller.removeAllContentRuleLists() };
     if !is_on {
         return;
     }

@@ -173,15 +173,16 @@ pub fn fill(app: &App, page: &Page) {
         return;
     };
     let details = serde_json::json!({ "username": login.username, "password": password });
-    page.webview.evaluate_apps_own_javascript(format!(
-        "window.__teeFillLogin && window.__teeFillLogin({details})"
-    ));
+    page.webview.evaluate_apps_own_javascript(
+        format!("window.__teeFillLogin && window.__teeFillLogin({details})"),
+        None,
+    );
 }
 
 /// Give a page the script that reports logins, unless it is private.
 pub fn prepare_page(webview: &crate::engine::WebView) {
     if !webview.is_private() {
-        crate::engine::add_script(&webview.content_controller(), SCRIPT, false, true);
+        crate::engine::add_script(&webview.content_controller(), SCRIPT, false, true, false);
     }
 }
 

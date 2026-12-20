@@ -450,6 +450,12 @@ fn run(app: &App, line: &str) {
             );
         },
         ("state", _) => print_state(app),
+        ("playback", _) => {
+            // What the button for media in the row of the selected page does.
+            if let Some(page) = app.front_window().and_then(|window| window.current_page()) {
+                page.toggle_playback();
+            }
+        },
         ("logins", _) => {
             let logins: Vec<_> = crate::passwords::saved(app)
                 .iter()

@@ -6,6 +6,9 @@
 
 use std::cell::{Cell, RefCell};
 
+use objc2::rc::Retained;
+use objc2_web_kit::WKFrameInfo;
+
 use crate::engine::WebView;
 
 pub struct Page {
@@ -15,6 +18,8 @@ pub struct Page {
     pub has_content: Cell<bool>,
     pub is_loading: Cell<bool>,
     pub playback: Cell<Playback>,
+    /// The frame that last said what plays, to play it again there.
+    pub media_frame: RefCell<Option<Retained<WKFrameInfo>>>,
     /// Why the page stopped working, if it did.
     pub crash: RefCell<Option<String>>,
     /// Whether the user muted the page.
@@ -38,6 +43,7 @@ impl Page {
             has_content: Cell::default(),
             is_loading: Cell::new(true),
             playback: Cell::default(),
+            media_frame: RefCell::default(),
             crash: RefCell::default(),
             muted: Cell::default(),
         }
@@ -48,8 +54,11 @@ impl Page {
         let view = self.webview.view();
         // SAFETY: These only pause or resume the media of the page.
         match self.playback.get() {
-            Playback::Playing => unsafe { view.pauseAllMediaPlayback(None) },
-            Playback::Paused => unsafe { view.resumeAllMediaPlayback(None) },
+            Playback::Playing => unsafe { view.pauseAllMediaPlaybackWithCompletionHandler(None) },
+            Playback::Paused => self.webview.evaluate_apps_own_javascript(
+                "window.__teeResume && window.__teeResume()",
+                self.media_frame.borrow().as_deref(),
+            ),
             Playback::None => {},
         }
     }
