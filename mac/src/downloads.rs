@@ -4,46 +4,195 @@
 
 //! Saving files that pages point to.
 
-// Saving files comes back with WebKit's downloads.
-#![allow(dead_code)]
-
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
+use block2::RcBlock;
 use linktree::DownloadState;
+use objc2::rc::Retained;
+use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send};
+use objc2_foundation::{NSData, NSError, NSProgressReporting, NSString, NSURL, NSURLResponse};
+use objc2_web_kit::{WKDownload, WKDownloadDelegate};
 
 use crate::app::App;
-use crate::run_loop::defer_from_any_thread;
+use crate::run_loop::defer;
 
-/// How often the progress is shown.
-const UPDATE_INTERVAL: Duration = Duration::from_millis(250);
+/// How often the panels show how far downloads are.
+const UPDATE_INTERVAL: f64 = 0.25;
 
-pub struct Progress {
-    received: AtomicU64,
-    length: Option<u64>,
-    is_cancelled: AtomicBool,
+pub struct DelegateState {
+    /// The download's id in the library, once it has a file.
+    id: Cell<Option<i64>>,
+    path: RefCell<PathBuf>,
+}
+
+define_class!(
+    /// Tells the app where a download goes, and when it ends.
+    // SAFETY: NSObject has no subclassing requirements, and this does not implement `Drop`.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSDownloadDelegate"]
+    #[ivars = DelegateState]
+    pub struct Delegate;
+
+    // SAFETY: There are no requirements.
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    // SAFETY: The methods have the right signatures.
+    unsafe impl WKDownloadDelegate for Delegate {
+        #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
+        fn decide_destination(
+            &self,
+            download: &WKDownload,
+            response: &NSURLResponse,
+            suggested_name: &NSString,
+            completion_handler: &block2::DynBlock<dyn Fn(*mut NSURL)>,
+        ) {
+            let download = download.retain();
+            let handler = completion_handler.copy();
+            let suggested_name = suggested_name.to_string();
+            let mime_type = response.MIMEType().map(|mime_type| mime_type.to_string());
+            let url = response
+                .URL()
+                .and_then(|url| url.absoluteString())
+                .and_then(|url| url::Url::parse(&url.to_string()).ok());
+            defer(move |app| {
+                app.downloads
+                    .place(app, &download, url, &suggested_name, mime_type, handler)
+            });
+        }
+
+        #[unsafe(method(downloadDidFinish:))]
+        fn did_finish(&self, _: &WKDownload) {
+            let path = self.ivars().path.borrow().clone();
+            if let Err(error) = quarantine(&path) {
+                log::warn!("Could not mark {} as downloaded: {error}", path.display());
+            }
+            self.end(DownloadState::Finished);
+        }
+
+        #[unsafe(method(download:didFailWithError:resumeData:))]
+        fn did_fail(&self, _: &WKDownload, error: &NSError, _: Option<&NSData>) {
+            log::warn!("A download failed: {}", error.localizedDescription());
+            self.end(DownloadState::Failed);
+        }
+    }
+);
+
+impl Delegate {
+    fn new(mtm: objc2::MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DelegateState {
+            id: Cell::new(None),
+            path: RefCell::new(PathBuf::new()),
+        });
+        // SAFETY: NSObject's init is always fine.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn end(&self, state: DownloadState) {
+        let Some(id) = self.ivars().id.get() else {
+            return;
+        };
+        defer(move |app| {
+            app.downloads.running.borrow_mut().remove(&id);
+            app.with_store(|store| store.set_download_state(id, state));
+            update_panels(app);
+        });
+    }
+}
+
+struct Running {
+    download: Retained<WKDownload>,
+    // Downloads only hold on to their delegates weakly.
+    _delegate: Retained<Delegate>,
 }
 
 #[derive(Default)]
 pub struct Downloads {
     /// The downloads that are still running, by their id in the library.
-    running: RefCell<HashMap<i64, Arc<Progress>>>,
+    running: RefCell<HashMap<i64, Running>>,
+    /// The downloads that do not know their file yet.
+    starting: RefCell<Vec<Running>>,
+    is_updating: Cell<bool>,
 }
 
 impl Downloads {
     pub fn is_busy(&self) -> bool {
-        !self.running.borrow().is_empty()
+        !self.running.borrow().is_empty() || !self.starting.borrow().is_empty()
     }
 
+    /// Take care of a download that a page started.
+    pub fn begin(&self, download: Retained<WKDownload>) {
+        let delegate = Delegate::new(download.mtm());
+        // SAFETY: The delegate lives as long as the download is running, in `running`.
+        unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+        self.starting.borrow_mut().push(Running {
+            download,
+            _delegate: delegate,
+        });
+    }
+
+    /// Pick the file a download goes to, and start showing it.
+    fn place(
+        &self,
+        app: &App,
+        download: &WKDownload,
+        url: Option<url::Url>,
+        suggested_name: &str,
+        mime_type: Option<String>,
+        handler: RcBlock<dyn Fn(*mut NSURL)>,
+    ) {
+        let position = self
+            .starting
+            .borrow()
+            .iter()
+            .position(|running| std::ptr::eq(&*running.download, download));
+        let Some(position) = position else {
+            handler.call((std::ptr::null_mut(),));
+            return;
+        };
+        let running = self.starting.borrow_mut().remove(position);
+        let url = url.unwrap_or_else(|| url::Url::parse("about:blank").expect("A valid URL"));
+        let name = file_name(Some(suggested_name), &url, mime_type.as_deref());
+        let directory = directory();
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            log::warn!("Could not make {}: {error}", directory.display());
+        }
+        let path = unused_path(&directory, &name);
+        let id = app.with_store(|store| store.add_download(url.as_str(), &path));
+        running._delegate.ivars().id.set(Some(id));
+        *running._delegate.ivars().path.borrow_mut() = path.clone();
+        self.running.borrow_mut().insert(id, running);
+        let file_url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        handler.call((Retained::as_ptr(&file_url).cast_mut(),));
+        update_panels(app);
+        self.update_regularly();
+    }
+
+    /// Show how far downloads are, for as long as some are running.
+    fn update_regularly(&self) {
+        if self.is_updating.replace(true) {
+            return;
+        }
+        crate::ui::after(UPDATE_INTERVAL, || {
+            let Some(app) = App::get() else {
+                return;
+            };
+            app.downloads.is_updating.set(false);
+            if !app.downloads.running.borrow().is_empty() {
+                update_panels(&app);
+                app.downloads.update_regularly();
+            }
+        });
+    }
+
+    /// Stop a download if it is running, and take it off the list.
     pub fn remove(&self, app: &App, id: i64) {
-        if let Some(progress) = self.running.borrow().get(&id) {
-            progress.is_cancelled.store(true, Ordering::Relaxed);
+        if let Some(running) = self.running.borrow_mut().remove(&id) {
+            // SAFETY: Cancelling without wanting data to resume from is always fine.
+            unsafe { running.download.cancel(None) };
         }
         app.with_store(|store| store.remove_download(id));
         update_panels(app);
@@ -52,17 +201,20 @@ impl Downloads {
     /// A description of how far a running download is.
     pub fn progress(&self, id: i64) -> Option<String> {
         let running = self.running.borrow();
-        let progress = running.get(&id)?;
-        let received = progress.received.load(Ordering::Relaxed);
-        Some(match progress.length.filter(|length| *length > 0) {
-            Some(length) => format!(
-                "{} of {} · {}%",
-                size_text(received),
-                size_text(length),
-                (received * 100 / length).min(100)
-            ),
-            None => size_text(received),
-        })
+        let progress = running.get(&id)?.download.progress();
+        let received = progress.completedUnitCount().max(0) as u64;
+        let length = progress.totalUnitCount();
+        Some(
+            match u64::try_from(length).ok().filter(|length| *length > 0) {
+                Some(length) => format!(
+                    "{} of {} · {}%",
+                    size_text(received),
+                    size_text(length),
+                    (received * 100 / length).min(100)
+                ),
+                None => size_text(received),
+            },
+        )
     }
 }
 

@@ -10,10 +10,10 @@ use std::io::BufRead;
 
 use linktree::Shortcut;
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadOnly};
+use objc2::{AnyThread, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSEvent,
-    NSEventModifierFlags, NSEventType, NSMenu, NSTableViewDropOperation, NSWindow,
+    NSEventModifierFlags, NSEventType, NSMenu, NSTableViewDropOperation, NSTextField, NSWindow,
 };
 use objc2_core_foundation::CGRect;
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGWindowImageOption, CGWindowListOption};
@@ -271,6 +271,27 @@ fn run(app: &App, line: &str) {
                 Some(parent) => parent.endSheet_returnCode(&sheet, codes),
                 None => println!("no dialog"),
             }
+        },
+        ("fill", _) => {
+            // Put text in the text fields of the open dialog, in order, one word each.
+            fn fields(view: &objc2_app_kit::NSView, found: &mut Vec<Retained<NSTextField>>) {
+                if let Ok(field) = view.retain().downcast::<NSTextField>() &&
+                    field.isEditable()
+                {
+                    found.push(field);
+                }
+                for subview in view.subviews() {
+                    fields(&subview, found);
+                }
+            }
+            let mut found = Vec::new();
+            if let Some(content) = ns_window.contentView() {
+                fields(&content, &mut found);
+            }
+            for (field, word) in found.iter().zip(rest.split(' ')) {
+                field.setStringValue(&ui::string(word));
+            }
+            println!("filled {}", found.len());
         },
         ("shot", _) => println!("shot {}", take_picture(&ns_window, rest)),
         ("drop", [from, to, x]) => {
