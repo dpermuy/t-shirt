@@ -113,9 +113,14 @@ fn prepare(folder: PathBuf, force: bool) {
     }
 }
 
-/// What tells the lists apart from those of another week: when each was downloaded.
+/// How the lists are turned into WebKit's rules. Change it when that changes, so that rules
+/// compiled the old way are compiled again.
+const RULES_VERSION: &str = "rules 2";
+
+/// What tells the lists apart from those of another week, when each was downloaded, and rules
+/// made from them another way.
 fn lists_key(folder: &Path) -> String {
-    FILTER_LISTS
+    let downloaded = FILTER_LISTS
         .iter()
         .map(|(name, _)| {
             std::fs::metadata(folder.join(format!("{name}.txt")))
@@ -126,7 +131,8 @@ fn lists_key(folder: &Path) -> String {
                 .to_string()
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    format!("{RULES_VERSION} {downloaded}")
 }
 
 /// How many lists WebKit compiled from the lists that `key` names, if it did.
