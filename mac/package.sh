@@ -5,16 +5,16 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Builds T-Shirt.app, which contains everything that it needs.
-# Usage: [T_SHIRT_BUILD=<build number>] ports/tee/mac/package.sh [folder for the app, target/release by default]
+# Usage: [T_SHIRT_BUILD=<build number>] mac/package.sh [folder for the app, target/release by default]
 
 set -o errexit
 set -o nounset
 set -o pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 readonly destination="${1:-target/release}"
 readonly app="${destination}/T-Shirt.app"
-readonly bundle="ports/tee/mac/bundle"
+readonly bundle="mac/bundle"
 
 # Homebrew's cargo ignores the version of Rust that the repository asks for.
 if [[ -x "${HOME}/.cargo/bin/cargo" ]]; then

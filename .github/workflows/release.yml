@@ -1,0 +1,88 @@
+# Builds T-Shirt.app for Apple silicon and publishes it as a GitHub release every time something is
+# pushed to main. Installed apps offer to update to the latest release when they start. Pages are
+# shown by the WebKit of macOS, so the app has nothing else to bundle.
+name: T-Shirt release
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Releases are made one at a time, in the order of the pushes.
+concurrency:
+  group: t-shirt-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and release
+    # A Mac of the owner's, registered as a runner with the label t-shirt.
+    # GitHub's own Apple silicon runners are often too busy to take the job.
+    if: github.repository == 'dpermuy/t-shirt'
+    runs-on: [self-hosted, macOS, ARM64, t-shirt]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The release notes list the changes since the last release.
+          fetch-depth: 0
+
+      - name: Test
+        run: cargo test --release --locked --package linktree
+
+      - name: Number the build
+        id: build
+        # Apps compare build numbers to know whether a release is newer. The numbers go on from
+        # those of the releases made in T-Shirt's first repository, a fork of Servo's, whose last
+        # was 17.
+        run: echo "number=$((GITHUB_RUN_NUMBER + 17))" >> "${GITHUB_OUTPUT}"
+
+      - name: Build T-Shirt.app
+        env:
+          T_SHIRT_BUILD: ${{ steps.build.outputs.number }}
+          # Every release has the same signature, so that updates keep what macOS allowed.
+          T_SHIRT_REQUIRE_SIGNING: 1
+        run: mac/package.sh
+
+      - name: Zip the app
+        id: zip
+        env:
+          BUILD: ${{ steps.build.outputs.number }}
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" mac/bundle/Info.plist)
+          tag="v${version}-${BUILD}"
+          zip="T-Shirt-${tag}-arm64.zip"
+          ditto -c -k --keepParent target/release/T-Shirt.app "${zip}"
+          shasum -a 256 "${zip}" > "${zip}.sha256"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "zip=${zip}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.zip.outputs.tag }}
+          ZIP: ${{ steps.zip.outputs.zip }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          # What changed since the last release, as the app shows it when it offers the update.
+          git fetch --quiet --tags origin
+          previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
+          changes=$(git log --first-parent --no-merges --format='- %s' ${previous:+"${previous}..HEAD"} | head -n 30)
+          cat > notes.md <<EOF
+          ${changes}
+
+          T-Shirt for Macs with Apple silicon, built from ${sha}.
+
+          T-Shirt offers new releases when it starts. To install it the first time, unzip it and move
+          T-Shirt.app to Applications. The app is not signed with a developer account, so the first
+          time macOS refuses to open it: open System Settings, then Privacy & Security, and choose
+          Open Anyway.
+          EOF
+          gh release create "${TAG}" "${ZIP}" "${ZIP}.sha256" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${sha}" \
+            --title "T-Shirt ${TAG}" \
+            --notes-file notes.md

@@ -2,12 +2,12 @@
 
 A web browser for the Mac that keeps your pages in a tree instead of in tabs. The WebKit of macOS draws the pages, and the sidebar is native. Everything around WebKit is written in Rust.
 
-The design, and why it is the way it is: [2026-12-16-tee-browser-design.md](../../docs/superpowers/specs/2026-12-16-tee-browser-design.md).
+The design, and why it is the way it is: [2026-12-16-tee-browser-design.md](docs/specs/2026-12-16-tee-browser-design.md).
 
 ## Build the app
 
 ```sh
-ports/tee/mac/package.sh
+mac/package.sh
 ```
 
 This creates `target/release/T-Shirt.app`. Pages are shown by the WebKit that comes with macOS, so the app has nothing else to bundle. You need the Xcode command line tools and [rustup](https://rustup.rs).
@@ -55,6 +55,8 @@ cargo test -p t-shirt
 
 To drive the real app, build it with `--features automation` and write commands such as `open https://example.com`, `key main+t` or `shot /tmp/picture.png` to its standard input. All of them are in `mac/src/automation.rs`.
 
-## Servo
+## History
 
-T-Shirt began on Servo, in a fork of its repository, and moved to WebKit because WebKit plays video, scrolls and handles today's sites better. The changes it made to Servo are still in this repository's history, but the app no longer uses them, and `update_servo.sh` is no longer run by the release workflow.
+T-Shirt began on Servo, in a fork of its repository, and moved to WebKit because WebKit plays video, scrolls and handles today's sites better. Then it moved here, with the history of its own code. The fork is kept, archived, at [dpermuy/t-shirt-servo](https://github.com/dpermuy/t-shirt-servo), with the releases made there.
+
+The code comes from that fork and keeps its license, the Mozilla Public License 2.0, in `LICENSE`.
