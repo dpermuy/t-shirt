@@ -164,6 +164,17 @@ pub fn event(id: WebViewId, event: Event) {
                 reply.send(allowed)
             });
         }),
+        Event::MediaChanged { state, frame } => with_page(id, move |app, window, node, page| {
+            let playback = match state.as_str() {
+                "playing" => Playback::Playing,
+                "paused" => Playback::Paused,
+                _ => Playback::None,
+            };
+            *page.media_frame.borrow_mut() = Some(frame);
+            if page.playback.replace(playback) != playback {
+                window.sidebar.update_row(app, window, node);
+            }
+        }),
         Event::LoginReported(message) => with_page(id, move |app, window, _, page| {
             if let Some(report) = linktree::logins::LoginReport::from_console_message(&message) {
                 crate::passwords::offer_to_save(app, window, page, report);
@@ -188,6 +199,19 @@ pub fn event(id: WebViewId, event: Event) {
         },
     }
 }
+
+/// The scripts and rules a page needs for `url`, which it is about to load.
+pub fn prepare_page(app: &App, webview: &WebView, url: &Url) {
+    let controller = webview.content_controller();
+    // SAFETY: Taking the scripts away is always fine.
+    unsafe { controller.removeAllUserScripts() };
+    crate::engine::add_script(&controller, MEDIA_SCRIPT, true, true, true);
+    crate::passwords::prepare_page(webview);
+    crate::ad_blocker::prepare_page(app, webview, url);
+}
+
+/// The script that says whether a page plays something.
+const MEDIA_SCRIPT: &str = include_str!("media.js");
 
 /// A page opened another, as with `window.open()`. The new page is shown in a new row beneath it.
 pub fn open_child(parent: WebViewId, child: WebView, _url: Option<Url>) {
@@ -238,7 +262,7 @@ fn handle_navigation(
 ) {
     if request.is_top_level {
         // The rules and scripts of the page have to be ready before it loads.
-        crate::ad_blocker::prepare_page(app, &page.webview, &request.url);
+        prepare_page(app, &page.webview, &request.url);
     }
     let is_internal = matches!(
         request.url.scheme(),

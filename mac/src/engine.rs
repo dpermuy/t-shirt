@@ -87,10 +87,17 @@ pub enum Event {
     /// The script of `passwords.js` saw somebody log in, as a report that
     /// [`linktree::logins::LoginReport`] reads.
     LoginReported(String),
+    /// Whether the page plays something that can be heard, from `media.js`, with the frame that
+    /// said so.
+    MediaChanged {
+        state: String,
+        frame: Retained<WKFrameInfo>,
+    },
 }
 
 /// What the scripts of the app call to tell it something, in WebKit's world for them.
 const LOGINS_HANDLER: &str = "teeLogins";
+const MEDIA_HANDLER: &str = "teeMedia";
 
 /// An answer the engine waits for. WebKit insists that every question it asks is answered, so
 /// one that is dropped unanswered gets its fallback.
@@ -541,7 +548,14 @@ define_class!(
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _: &WKUserContentController, message: &WKScriptMessage) {
             // SAFETY: The properties are there on every message.
-            let (body, view) = unsafe { (message.body(), message.webView()) };
+            let (body, view, name, frame) = unsafe {
+                (
+                    message.body(),
+                    message.webView(),
+                    message.name(),
+                    message.frameInfo(),
+                )
+            };
             let Some(view) = view else {
                 return;
             };
@@ -551,9 +565,18 @@ define_class!(
             // The observer of a page knows which one it is.
             let observer = unsafe { view.navigationDelegate() }
                 .and_then(|delegate| delegate.downcast::<Observer>().ok());
-            if let Some(observer) = observer {
-                crate::delegate::event(observer.ivars().id, Event::LoginReported(text.to_string()));
-            }
+            let Some(observer) = observer else {
+                return;
+            };
+            let event = match name.to_string().as_str() {
+                LOGINS_HANDLER => Event::LoginReported(text.to_string()),
+                MEDIA_HANDLER => Event::MediaChanged {
+                    state: text.to_string(),
+                    frame,
+                },
+                _ => return,
+            };
+            crate::delegate::event(observer.ivars().id, event);
         }
     }
 );
@@ -570,6 +593,7 @@ pub fn add_script(
     source: &str,
     at_start: bool,
     is_apps_own: bool,
+    in_every_frame: bool,
 ) {
     let mtm = controller.mtm();
     let time = match at_start {
@@ -586,7 +610,7 @@ pub fn add_script(
             WKUserScript::alloc(mtm),
             &NSString::from_str(source),
             time,
-            true,
+            !in_every_frame,
             &world,
         );
         controller.addUserScript(&script);
@@ -643,11 +667,13 @@ impl WebView {
         });
         // SAFETY: Any content controller will do, and the handler has the right method.
         unsafe {
-            controller.addScriptMessageHandler_contentWorld_name(
-                ProtocolObject::from_ref(&*handler),
-                &WKContentWorld::defaultClientWorld(mtm),
-                &NSString::from_str(LOGINS_HANDLER),
-            );
+            for name in [LOGINS_HANDLER, MEDIA_HANDLER] {
+                controller.addScriptMessageHandler_contentWorld_name(
+                    ProtocolObject::from_ref(&*handler),
+                    &WKContentWorld::defaultClientWorld(mtm),
+                    &NSString::from_str(name),
+                );
+            }
             configuration.setUserContentController(&controller);
         }
         Self::with_configuration(mtm, &configuration)
@@ -779,15 +805,20 @@ impl WebView {
         }
     }
 
-    /// Run a script in the world of the app's own scripts, see [`add_script`].
-    pub fn evaluate_apps_own_javascript(&self, script: impl AsRef<str>) {
+    /// Run a script in the world of the app's own scripts, see [`add_script`], in the page or
+    /// one of its frames.
+    pub fn evaluate_apps_own_javascript(
+        &self,
+        script: impl AsRef<str>,
+        frame: Option<&WKFrameInfo>,
+    ) {
         // SAFETY: The world is always there, and no handler is needed.
         unsafe {
             self.0
                 .view
                 .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
                     &NSString::from_str(script.as_ref()),
-                    None,
+                    frame,
                     &WKContentWorld::defaultClientWorld(self.0.view.mtm()),
                     None,
                 );
