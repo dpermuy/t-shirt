@@ -896,6 +896,43 @@ pub fn configuration(mtm: MainThreadMarker, is_private: bool) -> Retained<WKWebV
         configuration
             .preferences()
             .setElementFullscreenEnabled(true);
+        configuration.setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name(
+            safari_version().as_deref(),
+        ))));
         configuration
+    }
+}
+
+/// The version of the Safari on this Mac, whose WebKit pages are shown with.
+fn safari_version() -> Option<String> {
+    let safari = objc2_foundation::NSBundle::bundleWithPath(&NSString::from_str(
+        "/Applications/Safari.app",
+    ))?;
+    let version =
+        safari.objectForInfoDictionaryKey(&NSString::from_str("CFBundleShortVersionString"))?;
+    Some(version.downcast::<NSString>().ok()?.to_string())
+}
+
+/// What ends the user agent: Safari's, since sites give browsers they do not know less, such
+/// as YouTube not following the system's dark mode.
+fn application_name(safari_version: Option<&str>) -> String {
+    let version = safari_version
+        .filter(|version| !version.is_empty())
+        .unwrap_or("26.0");
+    format!("Version/{version} Safari/605.1.15")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_safari_in_the_user_agent() {
+        assert_eq!(
+            application_name(Some("27.2")),
+            "Version/27.2 Safari/605.1.15"
+        );
+        assert_eq!(application_name(None), "Version/26.0 Safari/605.1.15");
+        assert_eq!(application_name(Some("")), "Version/26.0 Safari/605.1.15");
     }
 }
