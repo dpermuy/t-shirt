@@ -19,7 +19,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
+    NSArray, NSCopying, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
     NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSString, NSURL,
     NSURLAuthenticationChallenge, NSURLAuthenticationMethodHTTPBasic,
     NSURLAuthenticationMethodHTTPDigest, NSURLCredential, NSURLCredentialPersistence,
@@ -29,7 +29,8 @@ use objc2_web_kit::{
     WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
     WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision,
-    WKSecurityOrigin, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration,
+    WKWindowFeatures,
 };
 use url::Url;
 
@@ -552,6 +553,21 @@ impl Drop for Inner {
 pub struct WebView(Rc<Inner>);
 
 impl WebView {
+    /// A new page with its own rules and scripts, see [`Self::content_controller`], and otherwise
+    /// a configuration such as [`configuration`] makes.
+    pub fn new(mtm: MainThreadMarker, configuration: &WKWebViewConfiguration) -> Self {
+        let configuration = configuration.copy();
+        // SAFETY: Any content controller will do.
+        unsafe { configuration.setUserContentController(&WKUserContentController::new(mtm)) };
+        Self::with_configuration(mtm, &configuration)
+    }
+
+    /// What decides the rules and scripts of the page. Pages that a page opens share it.
+    pub fn content_controller(&self) -> Retained<WKUserContentController> {
+        // SAFETY: Every configuration has a content controller.
+        unsafe { self.0.view.configuration().userContentController() }
+    }
+
     /// A page in a new `WKWebView` with a configuration such as [`configuration`] makes.
     pub fn with_configuration(
         mtm: MainThreadMarker,
