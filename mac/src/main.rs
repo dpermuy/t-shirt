@@ -42,6 +42,7 @@ mod page_view;
 mod panels;
 #[cfg(target_os = "macos")]
 mod passwords;
+mod preview;
 #[cfg(target_os = "macos")]
 mod run_loop;
 #[cfg(target_os = "macos")]

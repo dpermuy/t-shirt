@@ -144,6 +144,16 @@ fn bare(url: &str) -> &str {
     rest.strip_prefix("www.").unwrap_or(rest)
 }
 
+/// The site of an address, short: its host without `www.`, such as `github.com` for
+/// `https://www.github.com/servo`. Addresses without a host, such as `about:blank`, are shown
+/// whole.
+pub fn site(url: &str) -> String {
+    match Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_owned)) {
+        Some(host) => host.strip_prefix("www.").unwrap_or(&host).to_owned(),
+        None => url.to_owned(),
+    }
+}
+
 /// What to complete typed text to, from addresses visited or kept before: the site visited most
 /// that starts with it, or once a `/` is typed, the whole address. Returns the typed text with the
 /// rest added, keeping how it was typed.
@@ -359,5 +369,15 @@ mod tests {
         assert!(urls("nothing here").is_empty());
         assert!(urls("  ").is_empty());
         assert_eq!(suggest("servo", &pages, 3)[0].title, "Servo on GitHub");
+    }
+
+    #[test]
+    fn shortens_addresses_to_their_site() {
+        assert_eq!(site("https://github.com/servo/servo"), "github.com");
+        assert_eq!(site("https://www.youtube.com/watch?v=1"), "youtube.com");
+        assert_eq!(site("http://mail.google.com:8080/"), "mail.google.com");
+        assert_eq!(site("about:blank"), "about:blank");
+        assert_eq!(site(""), "");
+        assert_eq!(site("not an address"), "not an address");
     }
 }

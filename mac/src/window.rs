@@ -129,6 +129,10 @@ pub struct BrowserWindow {
     sidebar_collapsed: Cell<bool>,
     /// Where the list was scrolled to when the app quit.
     initial_scroll: Cell<Option<f64>>,
+    /// Small pictures of pages, taken as they stopped showing, for the cards of their rows.
+    pictures: RefCell<std::collections::HashMap<NodeId, Retained<objc2_app_kit::NSImage>>>,
+    /// The page that shows, to take its picture when another one shows instead.
+    shown_page: Cell<Option<NodeId>>,
     /// What the window shows for the folder of bookmarks, or a folder in it.
     pub bookmark_manager: crate::bookmark_manager::BookmarkManager,
     /// What fills the sidebar and the page pane with the theme's background, in place of the
@@ -260,6 +264,8 @@ impl BrowserWindow {
             sidebar_collapsed: Cell::new(state.sidebar_hidden),
             initial_scroll: Cell::new(Some(state.scroll)),
             theme_fills: [sidebar_fill, page_fill, strip_fill],
+            pictures: RefCell::default(),
+            shown_page: Cell::default(),
             bookmark_manager,
         });
         if is_private {
@@ -446,6 +452,12 @@ impl BrowserWindow {
             .flatten();
         self.sidebar.update(app, self, rows);
         self.bookmark_manager.reload(app);
+        {
+            let library = self.library.borrow();
+            self.pictures
+                .borrow_mut()
+                .retain(|id, _| library.tree().get(*id).is_some());
+        }
 
         if selection_is_gone {
             self.selected.set(successor);
@@ -611,6 +623,7 @@ impl BrowserWindow {
 
     /// Show a row and its content.
     pub fn select(self: &Rc<Self>, app: &App, id: NodeId) {
+        crate::preview::ended();
         self.save_note(app);
         {
             let library = self.library.borrow();
@@ -741,6 +754,11 @@ impl BrowserWindow {
             self.load(app, id, None);
         }
         let page = self.current_page();
+        let showing = page.as_ref().and(self.selected.get());
+        let left = self.shown_page.replace(showing);
+        if let Some(left) = left.filter(|left| Some(*left) != showing) {
+            self.take_picture(left);
+        }
         let has_crashed = page
             .as_ref()
             .is_some_and(|page| page.crash.borrow().is_some());
@@ -930,6 +948,44 @@ impl BrowserWindow {
 
     pub fn is_sidebar_sliding(&self) -> bool {
         self.sidebar_sliding.get()
+    }
+
+    /// The picture of a page, for the card of its row.
+    pub fn picture_of(&self, id: NodeId) -> Option<Retained<objc2_app_kit::NSImage>> {
+        self.pictures.borrow().get(&id).cloned()
+    }
+
+    /// Keep a small picture of a page, as it stops showing.
+    fn take_picture(self: &Rc<Self>, id: NodeId) {
+        let Some(page) = self.page(id) else {
+            return;
+        };
+        let mtm = self.ns.mtm();
+        // SAFETY: These are plain property changes on a new configuration.
+        let configuration = unsafe {
+            let configuration = objc2_web_kit::WKSnapshotConfiguration::new(mtm);
+            configuration.setSnapshotWidth(Some(&objc2_foundation::NSNumber::new_f64(
+                crate::preview::PICTURE_WIDTH,
+            )));
+            configuration
+        };
+        let window = Rc::downgrade(self);
+        let done = block2::RcBlock::new(
+            move |image: *mut objc2_app_kit::NSImage, _: *mut objc2_foundation::NSError| {
+                // SAFETY: WebKit passes an image or nothing.
+                let image = unsafe { image.as_ref() };
+                if let (Some(image), Some(window)) = (image, window.upgrade()) {
+                    use objc2::Message;
+                    window.pictures.borrow_mut().insert(id, image.retain());
+                }
+            },
+        );
+        // SAFETY: The handler has the types WebKit calls it with.
+        unsafe {
+            page.webview
+                .view()
+                .takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &done);
+        }
     }
 
     pub fn is_sidebar_collapsed(&self) -> bool {

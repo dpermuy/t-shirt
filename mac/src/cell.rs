@@ -502,6 +502,12 @@ impl RowCell {
         if self.ivars().is_hovered.replace(is_hovered) != is_hovered {
             self.place_parts();
             self.setNeedsDisplay(true);
+            if let Some(id) = self.node() {
+                match is_hovered {
+                    true => crate::preview::hovered(self, id),
+                    false => crate::preview::left(id),
+                }
+            }
         }
     }
 

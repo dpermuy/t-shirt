@@ -384,7 +384,9 @@ fn run(app: &App, line: &str) {
                 let row = rows.first().map(|row| *row as usize);
                 window.sidebar.hover_for_test(row);
             }
+            println!("hovered");
         },
+        ("card", _) => println!("{}", crate::preview::describe()),
         ("windowid", _) => println!("windowid {}", ns_window.windowNumber()),
         ("theme", _) => {
             // Choose a theme by name, or make a custom one from three colors.
