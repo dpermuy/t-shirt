@@ -21,6 +21,8 @@ pub struct Page {
     pub crash: RefCell<Option<String>>,
     /// How many requests of the page that is showing the ad blocker left out.
     pub blocked: Cell<usize>,
+    /// Whether the user muted the page.
+    pub muted: Cell<bool>,
 }
 
 /// Whether a page plays sound or video.
@@ -53,6 +55,7 @@ impl Page {
             metadata: RefCell::default(),
             crash: RefCell::default(),
             blocked: Cell::default(),
+            muted: Cell::default(),
         }
     }
 

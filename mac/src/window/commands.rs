@@ -128,6 +128,7 @@ impl BrowserWindow {
                     .is_some_and(|host| crate::ad_blocker::is_on_for(app, &host))
             }),
             Command::ToggleAdBlocker => app.library.borrow().settings().ad_blocker,
+            Command::ToggleMute => self.current_page().is_some_and(|page| page.muted.get()),
             Command::ToggleLinks => {
                 let library = self.library.borrow();
                 let node = self.selected.get().and_then(|id| library.tree().get(id));
@@ -179,6 +180,11 @@ impl BrowserWindow {
                 });
                 if let Some((url, title)) = page {
                     let _ = self.edit(app, |library| library.add_bookmark(&url, &title));
+                }
+            },
+            Command::ToggleMute => {
+                if let Some(id) = selected {
+                    self.toggle_mute(app, id);
                 }
             },
             Command::BlockAdsOnSite => {

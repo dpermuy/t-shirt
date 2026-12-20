@@ -78,6 +78,7 @@ pub struct RowContent<'a> {
     pub is_awake: bool,
     pub is_loading: bool,
     pub playback: Playback,
+    pub muted: bool,
     pub icon: Option<Retained<NSImage>>,
 }
 
@@ -298,10 +299,13 @@ impl RowCell {
             .setAttributedStringValue(&row_text(node, content.is_awake));
         parts.label.setToolTip(Some(&ui::string(node.label())));
 
-        parts.media.setHidden(content.playback == Playback::None);
-        match content.playback {
-            Playback::Paused => ui::set_symbol(&parts.media, "speaker.slash.fill", "Play"),
-            _ => ui::set_symbol(&parts.media, "speaker.wave.2.fill", "Pause"),
+        parts
+            .media
+            .setHidden(content.playback == Playback::None && !content.muted);
+        match (content.muted, content.playback) {
+            (true, _) => ui::set_symbol(&parts.media, "speaker.slash", "Muted"),
+            (false, Playback::Paused) => ui::set_symbol(&parts.media, "speaker.slash.fill", "Play"),
+            (false, _) => ui::set_symbol(&parts.media, "speaker.wave.2.fill", "Pause"),
         }
 
         let has_drifted = node
