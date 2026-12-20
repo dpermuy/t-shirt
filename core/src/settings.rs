@@ -29,6 +29,11 @@ pub struct Settings {
     pub save_passwords: bool,
     /// Sites whose passwords are never saved.
     pub never_save_passwords: Vec<String>,
+    /// The name of the theme of the browser's own parts: [`crate::theme::DEFAULT_THEME`],
+    /// [`crate::theme::CUSTOM_THEME`] or one of [`crate::theme::THEMES`].
+    pub theme: String,
+    /// The colors of [`crate::theme::CUSTOM_THEME`].
+    pub custom_theme: crate::theme::CustomTheme,
 }
 
 impl Default for Settings {
@@ -52,11 +57,21 @@ impl Default for Settings {
             ad_blocker_off_sites: Vec::new(),
             save_passwords: true,
             never_save_passwords: Vec::new(),
+            theme: crate::theme::DEFAULT_THEME.to_owned(),
+            custom_theme: crate::theme::CustomTheme::default(),
         }
     }
 }
 
 impl Settings {
+    /// The colors of the chosen theme, or none for the system's.
+    pub fn theme_colors(&self) -> Option<crate::theme::Colors> {
+        match self.theme.as_str() {
+            crate::theme::CUSTOM_THEME => self.custom_theme.colors(),
+            name => crate::theme::Colors::named(name),
+        }
+    }
+
     /// Whether links on a host open in the same row. An entry covers its own host with or
     /// without `www.`, and one that starts with `*.` covers everything beneath it too.
     pub fn is_excluded(&self, host: &str) -> bool {
@@ -122,6 +137,42 @@ fn site_of(entry: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_the_colors_of_the_theme() {
+        use crate::theme::{Colors, CustomTheme, Rgb};
+
+        let mut settings = Settings::default();
+        assert_eq!(settings.theme_colors(), None);
+        settings.theme = "Academic".to_owned();
+        assert_eq!(
+            settings.theme_colors(),
+            Some(Colors {
+                background: Rgb(0x04, 0x00, 0xa6),
+                foreground: Rgb(0xf5, 0xbe, 0x41),
+                accent: Rgb(255, 255, 255),
+            })
+        );
+        settings.theme = "No such theme".to_owned();
+        assert_eq!(settings.theme_colors(), None);
+        settings.theme = "Custom".to_owned();
+        settings.custom_theme = CustomTheme {
+            background: "#101010".to_owned(),
+            foreground: "#eeeeee".to_owned(),
+            accent: "#ff0000".to_owned(),
+        };
+        assert_eq!(
+            settings.theme_colors().map(|colors| colors.accent),
+            Some(Rgb(255, 0, 0))
+        );
+        // A custom theme that is not whole is no theme.
+        settings.custom_theme.accent.clear();
+        assert_eq!(settings.theme_colors(), None);
+        // Settings from before themes have the default one.
+        let old: Settings = serde_json::from_str(r#"{"awake_pages": 4}"#).unwrap();
+        assert_eq!(old.theme, "Default");
+        assert_eq!(old.theme_colors(), None);
+    }
 
     #[test]
     fn exclusions() {

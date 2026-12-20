@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSButton, NSColor, NSControl, NSFont, NSImage,
+    NSAlert, NSAlertFirstButtonReturn, NSButton, NSControl, NSFont, NSImage,
     NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem, NSPasteboard,
     NSPasteboardTypeString, NSTextField, NSView, NSWindow,
 };
@@ -138,7 +138,7 @@ pub fn icon_button(
 
 pub fn set_symbol(button: &NSButton, name: &str, help: &str) {
     button.setImage(symbol(name, 13.0).as_deref());
-    button.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    button.setContentTintColor(Some(&crate::theme::secondary()));
     button.setToolTip(Some(&string(help)));
     // SAFETY: Every view has this property.
     let _: () = unsafe { msg_send![button, setAccessibilityLabel: &*string(help)] };

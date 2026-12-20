@@ -55,7 +55,7 @@ define_class!(
             // Projects have some space above them that is not part of the row.
             let top = (size.height - ROW_HEIGHT).max(0.0);
             let shape = rect(8.0, top + 1.0, size.width - 16.0, ROW_HEIGHT - 2.0);
-            NSColor::labelColor().colorWithAlphaComponent(0.11).setFill();
+            crate::theme::selection().setFill();
             NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, 6.0, 6.0).fill();
         }
     }
@@ -267,7 +267,11 @@ impl RowCell {
 
         let title = match node.emoji.as_str() {
             "" => NSAttributedString::new(),
-            emoji => styled(emoji, &crate::ui::font(14.0, 0.0), &NSColor::labelColor()),
+            emoji => styled(
+                emoji,
+                &crate::ui::font(14.0, 0.0),
+                &crate::theme::foreground(),
+            ),
         };
         let default_symbol = match node.kind {
             NodeKind::Folder => "folder",
@@ -460,20 +464,20 @@ fn row_text(node: &Node, is_awake: bool) -> Retained<NSAttributedString> {
     if node.kind == NodeKind::Project {
         let font = crate::ui::font(11.0, semibold);
         let text = node.label().to_uppercase();
-        return styled(&text, &font, &NSColor::secondaryLabelColor());
+        return styled(&text, &font, &crate::theme::secondary());
     }
     let font = crate::ui::font(13.0, medium);
     // Bookmarks are not pages that sleep.
     let color = match is_awake || node.kind != NodeKind::Page {
-        true => NSColor::labelColor().colorWithAlphaComponent(0.85),
-        false => NSColor::labelColor().colorWithAlphaComponent(0.6),
+        true => crate::theme::foreground().colorWithAlphaComponent(0.85),
+        false => crate::theme::foreground().colorWithAlphaComponent(0.6),
     };
     let result = NSMutableAttributedString::new();
     result.appendAttributedString(&styled(node.label(), &font, &color));
     if !node.detail().is_empty() {
         let detail = format!("  {}", node.detail());
         let font = crate::ui::font(13.0, 0.0);
-        result.appendAttributedString(&styled(&detail, &font, &NSColor::tertiaryLabelColor()));
+        result.appendAttributedString(&styled(&detail, &font, &crate::theme::tertiary()));
     }
     Retained::into_super(result)
 }

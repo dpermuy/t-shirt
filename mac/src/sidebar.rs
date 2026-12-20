@@ -195,7 +195,7 @@ impl Sidebar {
             .map(|(command, help, symbol)| (command, help, command_button(command, symbol)))
             .collect();
         let private_label = ui::label("Private", 11.0, mtm);
-        private_label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        private_label.setTextColor(Some(&crate::theme::secondary()));
         private_label.setAlignment(objc2_app_kit::NSTextAlignment::Right);
         private_label.setHidden(true);
         let shield = command_button(Command::BlockAdsOnSite, "shield.lefthalf.filled");
@@ -363,8 +363,8 @@ impl Sidebar {
     pub fn mark_open_panel(&self, open: Option<Command>) {
         for (command, _, button) in &self.panel_buttons {
             let color = match Some(*command) == open {
-                true => NSColor::controlAccentColor(),
-                false => NSColor::secondaryLabelColor(),
+                true => crate::theme::accent(),
+                false => crate::theme::secondary(),
             };
             button.setContentTintColor(Some(&color));
         }
