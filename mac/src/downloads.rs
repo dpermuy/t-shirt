@@ -4,6 +4,9 @@
 
 //! Saving files that pages point to.
 
+// Saving files comes back with WebKit's downloads.
+#![allow(dead_code)]
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
@@ -14,7 +17,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use linktree::DownloadState;
-use servo::{Download, DownloadEvent};
 
 use crate::app::App;
 use crate::run_loop::defer_from_any_thread;
@@ -39,48 +41,6 @@ impl Downloads {
         !self.running.borrow().is_empty()
     }
 
-    pub fn start(&self, app: &App, download: Download) {
-        let directory = directory();
-        let name = file_name(
-            download.suggested_name.as_deref(),
-            download.url.as_url(),
-            download.mime_type.as_deref(),
-        );
-        let path = unused_path(&directory, &name);
-        let id = app.with_store(|store| store.add_download(download.url.as_str(), &path));
-        let progress = Arc::new(Progress {
-            received: AtomicU64::new(0),
-            length: download.length,
-            is_cancelled: AtomicBool::new(false),
-        });
-        self.running.borrow_mut().insert(id, progress.clone());
-        update_panels(app);
-
-        let result = std::thread::Builder::new()
-            .name("Download".to_owned())
-            .spawn(move || {
-                let result = save(download, &path, &progress);
-                if let Err(error) = &result {
-                    log::warn!("Could not download {}: {error}", path.display());
-                }
-                let state = match result {
-                    Ok(()) => DownloadState::Finished,
-                    Err(_) => DownloadState::Failed,
-                };
-                defer_from_any_thread(move |app| {
-                    app.downloads.running.borrow_mut().remove(&id);
-                    app.with_store(|store| store.set_download_state(id, state));
-                    update_panels(app);
-                });
-            });
-        if let Err(error) = result {
-            log::error!("Could not start a download: {error}");
-            self.running.borrow_mut().remove(&id);
-            app.with_store(|store| store.set_download_state(id, DownloadState::Failed));
-        }
-    }
-
-    /// Stop a download if it is running, and take it off the list.
     pub fn remove(&self, app: &App, id: i64) {
         if let Some(progress) = self.running.borrow().get(&id) {
             progress.is_cancelled.store(true, Ordering::Relaxed);
@@ -118,56 +78,6 @@ fn update_panels(app: &App) {
     for window in app.windows() {
         window.refresh_downloads(app);
     }
-}
-
-fn save(download: Download, path: &Path, progress: &Progress) -> Result<(), String> {
-    let to_text = |error: std::io::Error| error.to_string();
-    // The file only gets its real name when it is complete.
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".download");
-    let partial = PathBuf::from(partial);
-    let mut file = File::create_new(&partial).map_err(to_text)?;
-    let mut last_update = Instant::now();
-
-    let mut receive = || -> Result<(), String> {
-        loop {
-            if progress.is_cancelled.load(Ordering::Relaxed) {
-                return Err("Cancelled".to_owned());
-            }
-            match download.events.recv_timeout(UPDATE_INTERVAL) {
-                Ok(DownloadEvent::Data(data)) => {
-                    file.write_all(&data).map_err(to_text)?;
-                    progress
-                        .received
-                        .fetch_add(data.len() as u64, Ordering::Relaxed);
-                },
-                Ok(DownloadEvent::Finished) => return file.sync_all().map_err(to_text),
-                Ok(DownloadEvent::Failed(reason)) => return Err(reason),
-                Err(error) if error.is_timeout() => continue,
-                Err(_) => return Err("The connection was lost".to_owned()),
-            }
-            if last_update.elapsed() > UPDATE_INTERVAL {
-                last_update = Instant::now();
-                defer_from_any_thread(update_panels);
-            }
-        }
-    };
-    let result = receive().and_then(|()| {
-        quarantine(&partial)?;
-        // Something else may have taken the name in the meantime.
-        let path = match path.exists() {
-            true => unused_path(
-                path.parent().unwrap_or(Path::new("/")),
-                &path.file_name().unwrap_or_default().to_string_lossy(),
-            ),
-            false => path.to_owned(),
-        };
-        std::fs::rename(&partial, path).map_err(to_text)
-    });
-    if result.is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
-    result
 }
 
 /// Mark a file as coming from the internet, so that macOS checks it before opening it.

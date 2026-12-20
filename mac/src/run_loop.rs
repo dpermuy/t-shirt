@@ -4,19 +4,18 @@
 
 //! Getting work to the main thread.
 //!
-//! Servo calls back into the app while it is busy, when the app must not call into Servo or show
-//! anything that runs an event loop of its own. So callbacks only queue a task, and tasks run when
-//! Servo is done. Tasks use the run loop rather than a dispatch queue, because a dispatch queue
-//! would stand still for as long as a task shows a menu.
+//! The web engine calls back into the app in the middle of its own work, when the app must not
+//! call into it or show anything that runs an event loop of its own. So callbacks only queue a
+//! task, and tasks run once the engine is done. Tasks use the run loop rather than a dispatch
+//! queue, because a dispatch queue would stand still for as long as a task shows a menu.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use block2::RcBlock;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-use servo::EventLoopWaker;
 
 use crate::app::App;
 
@@ -25,7 +24,6 @@ type RemoteTask = Box<dyn FnOnce(&App) + Send>;
 
 thread_local! {
     static TASKS: RefCell<VecDeque<Task>> = const { RefCell::new(VecDeque::new()) };
-    static IS_SPINNING: Cell<bool> = const { Cell::new(false) };
 }
 static REMOTE_TASKS: Mutex<VecDeque<RemoteTask>> = Mutex::new(VecDeque::new());
 static IS_SCHEDULED: AtomicBool = AtomicBool::new(false);
@@ -66,10 +64,6 @@ fn tick() {
     let Some(app) = App::get() else {
         return;
     };
-    if !IS_SPINNING.replace(true) {
-        app.spin_servo();
-        IS_SPINNING.set(false);
-    }
     loop {
         let remote_task = REMOTE_TASKS
             .lock()
@@ -83,19 +77,5 @@ fn tick() {
             break;
         };
         task(&app);
-    }
-    app.paint_windows();
-}
-
-/// Lets Servo ask for attention.
-pub struct Waker;
-
-impl EventLoopWaker for Waker {
-    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
-        Box::new(Self)
-    }
-
-    fn wake(&self) {
-        wake();
     }
 }

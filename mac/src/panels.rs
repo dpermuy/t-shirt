@@ -14,7 +14,6 @@ use objc2_app_kit::{
     NSBox, NSBoxType, NSButton, NSColor, NSScrollView, NSSearchField, NSTextField, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSDate, NSDateFormatter, NSDateFormatterStyle, NSURL, ns_string};
-use servo::JSValue;
 use url::Url;
 
 use crate::app::App;
@@ -469,19 +468,13 @@ impl BrowserWindow {
             _ => 0,
         };
         let arguments = serde_json::to_string(&(&text, wanted)).unwrap_or_default();
-        let script = format!("({FIND_SCRIPT})(...{arguments})");
+        let script = format!("JSON.stringify(({FIND_SCRIPT})(...{arguments}))");
         page.webview.evaluate_javascript(script, move |result| {
             // The page could have replaced what the script uses, so take nothing for granted.
-            let numbers: Vec<_> = match result {
-                Ok(JSValue::Array(values)) => values
-                    .iter()
-                    .filter_map(|value| match value {
-                        JSValue::Number(number) => Some(*number as i64),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
+            let numbers: Vec<i64> = result
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default();
             defer(move |_| {
                 let (index, total) = match numbers[..] {
                     [index, total] if total > 0 => (index, total),

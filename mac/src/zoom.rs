@@ -6,9 +6,8 @@
 
 use std::collections::BTreeMap;
 
-use servo::WebView;
-
 use crate::app::App;
+use crate::engine::WebView;
 
 const KEY: &str = "site_zoom";
 

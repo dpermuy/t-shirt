@@ -19,12 +19,11 @@ workspace = true
 
 [features]
 # Lets a script on the standard input click, type and take pictures. Used for testing.
-automation = ["servo/testbinding"]
+automation = []
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 dirs = { workspace = true }
-dpi = { workspace = true }
 euclid = { workspace = true }
 image = { workspace = true }
 libc = { workspace = true }
@@ -35,26 +34,13 @@ objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["default", "objc2-quartz-core", "objc2-uniform-type-identifiers"] }
 objc2-core-foundation = { workspace = true }
 objc2-core-graphics = { workspace = true }
-objc2-foundation = { workspace = true, features = ["default"] }
+objc2-foundation = { workspace = true, features = ["default", "NSKeyValueObserving"] }
+objc2-web-kit = { version = "0.3", features = ["default"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CAMediaTimingFunction"] }
-raw-window-handle = { workspace = true }
-rustls = { workspace = true, features = ["aws-lc-rs"] }
 security-framework = "3"
 security-framework-sys = "2"
-servo = { workspace = true, default-features = false, features = [
-    "brotli-compression-stream",
-    "bundled",
-    "clipboard",
-    "js_jit",
-    "media-gstreamer",
-    "subtlecrypto",
-    "webgl",
-] }
 serde_json = { workspace = true }
-servo-allocator = { workspace = true, features = ["use-jemalloc"] }
 objc2-uniform-type-identifiers = "0.3"
-objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotification", "UNNotificationTrigger"] }
 url = { workspace = true }
 
 [dependencies]
-objc2-media-player = { version = "0.3", default-features = false, features = ["std", "block2", "MPNowPlayingInfoCenter", "MPRemoteCommandCenter", "MPRemoteCommand", "MPRemoteCommandEvent", "MPMediaItem"] }

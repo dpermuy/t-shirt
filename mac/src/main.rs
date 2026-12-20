@@ -4,8 +4,8 @@
 
 //! The T-Shirt browser for macOS.
 //!
-//! Everything here runs on the main thread. [`app::App`] owns the saved link tree and Servo, each
-//! [`window::BrowserWindow`] shows the tree in a native sidebar next to a page that Servo draws.
+//! Everything here runs on the main thread. [`app::App`] owns the saved link tree and WebKit, each
+//! [`window::BrowserWindow`] shows the tree in a native sidebar next to a page that WebKit draws.
 
 #[cfg(target_os = "macos")]
 mod ad_blocker;
@@ -26,17 +26,13 @@ mod delegate;
 #[cfg(target_os = "macos")]
 mod downloads;
 #[cfg(target_os = "macos")]
+mod engine;
+#[cfg(target_os = "macos")]
 mod icons;
 #[cfg(target_os = "macos")]
 mod import;
 #[cfg(target_os = "macos")]
-mod keys;
-#[cfg(target_os = "macos")]
-mod media;
-#[cfg(target_os = "macos")]
 mod menu;
-#[cfg(target_os = "macos")]
-mod notifications;
 #[cfg(target_os = "macos")]
 mod page;
 #[cfg(target_os = "macos")]

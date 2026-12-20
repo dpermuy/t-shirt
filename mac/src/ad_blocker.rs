@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use linktree::blocker::{Blocker, FILTER_LISTS, SCRIPTLETS};
-use servo::{WebResourceRequest, WebView};
 
 use crate::app::App;
+use crate::engine::WebView;
 use crate::run_loop;
 
 /// How old the lists may get before they are downloaded again.
@@ -150,49 +150,6 @@ pub fn host_of(webview: &WebView) -> Option<String> {
 /// Whether the ad blocker acts on the pages of a host.
 pub fn is_on_for(app: &App, host: &str) -> bool {
     app.library.borrow().settings().blocks_ads_on(host)
-}
-
-/// Whether to leave out a request that a page makes.
-pub fn blocks(app: &App, webview: &WebView, request: &WebResourceRequest) -> bool {
-    // The page itself always loads; what it brings with it may not.
-    if request.is_for_main_frame {
-        return false;
-    }
-    let Some(page_url) = webview.url() else {
-        return false;
-    };
-    let Some(host) = page_url.host_str() else {
-        return false;
-    };
-    if !is_on_for(app, &host.to_ascii_lowercase()) {
-        return false;
-    }
-    BLOCKER.with_borrow(|blocker| {
-        blocker.as_ref().is_some_and(|blocker| {
-            blocker.blocks(
-                request.url.as_str(),
-                page_url.as_str(),
-                request.destination.as_str(),
-            )
-        })
-    })
-}
-
-/// What a blocked request gets instead: an empty file of the kind that the page asked for, and
-/// for images a transparent pixel.
-pub fn stand_in(kind: &str) -> (&'static str, &'static [u8]) {
-    const PIXEL: &[u8] = &[
-        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00,
-        0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
-    ];
-    match kind {
-        "script" => ("text/javascript", b""),
-        "style" => ("text/css", b""),
-        "image" => ("image/gif", PIXEL),
-        "iframe" | "frame" => ("text/html", b""),
-        _ => ("text/plain", b""),
-    }
 }
 
 /// A script that hides the elements that held ads on a page, or nothing.

@@ -904,9 +904,13 @@ impl Sidebar {
             true => "Unmute",
             false => "Mute",
         };
-        add(mute_title, window.page(ids[0]).is_some(), |app, window, ids| {
-            window.toggle_mute(app, ids[0]);
-        });
+        add(
+            mute_title,
+            window.page(ids[0]).is_some(),
+            |app, window, ids| {
+                window.toggle_mute(app, ids[0]);
+            },
+        );
         add(lock_title, true, |app, window, ids| {
             window.edit(app, |library| library.toggle_lock(ids[0]));
         });

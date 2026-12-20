@@ -17,48 +17,13 @@ use objc2_app_kit::{
     NSApplicationTerminateReply, NSMenuItem, NSWindow,
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSURL};
-use servo::{
-    Opts, Preferences, Servo, ServoBuilder, UserContentManager, UserScript, UserStyleSheet,
-};
+use objc2_web_kit::WKWebViewConfiguration;
 
-use crate::delegate::Delegate;
 use crate::downloads::Downloads;
 use crate::icons::Icons;
-use crate::run_loop::{Waker, defer};
+use crate::run_loop::defer;
 use crate::window::BrowserWindow;
 use crate::{menu, ui};
-
-/// Features that Servo leaves off by default, but that everyday websites rely on.
-const ENABLED_FEATURES: &[&str] = &[
-    "dom_async_clipboard_enabled",
-    "dom_entries_api_enabled",
-    "dom_exec_command_enabled",
-    "dom_fontface_enabled",
-    "dom_indexeddb_enabled",
-    "dom_intersection_observer_enabled",
-    "dom_notification_enabled",
-    "dom_media_source_enabled",
-    "dom_offscreen_canvas_enabled",
-    "dom_permissions_enabled",
-    "dom_sanitizer_enabled",
-    "dom_storage_manager_api_enabled",
-    "dom_webgl2_enabled",
-    "downloads_enabled",
-    "layout_css_aspect_ratio_enabled",
-    "layout_css_backdrop_filter_enabled",
-    "layout_css_columns_enabled",
-    "layout_css_container_queries_enabled",
-    "layout_css_font_variations_enabled",
-    "layout_css_has_selector_enabled",
-    "layout_css_writing_mode_enabled",
-];
-
-/// Styles that pages can override. Servo takes the dark mode of the system for a wish of every page
-/// that does not say otherwise, but then pages without any colors get light text on white.
-const DEFAULT_STYLES: &str = ":root { color-scheme: light }";
-
-/// How often cookies are saved, in seconds.
-const SAVE_INTERVAL: f64 = 60.0;
 
 thread_local! {
     static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
@@ -69,12 +34,9 @@ pub struct App {
     pub library: Rc<RefCell<Library>>,
     pub icons: Icons,
     pub downloads: Downloads,
-    pub delegate: Rc<Delegate>,
     windows: RefCell<Vec<Rc<BrowserWindow>>>,
-    /// Started when the first page is opened, so that the sidebar does not have to wait for it.
-    servo: RefCell<Option<Servo>>,
-    /// Set together with `servo`.
-    user_content: RefCell<Option<Rc<UserContentManager>>>,
+    /// How the pages of windows that are not private are set up, shared by all of them.
+    configuration: OnceCell<Retained<WKWebViewConfiguration>>,
     pub data_directory: PathBuf,
     /// Goes up whenever a page is shown, to find the one that was used the longest ago.
     clock: Cell<u64>,
@@ -92,59 +54,11 @@ impl App {
         self.clock.get()
     }
 
-    pub fn servo(&self) -> Servo {
-        self.servo
-            .borrow_mut()
-            .get_or_insert_with(|| {
-                let mut preferences = Preferences::default();
-                for feature in ENABLED_FEATURES {
-                    preferences.set_value(feature, servo::PrefValue::Bool(true));
-                }
-                // This lets tests crash a page on purpose.
-                preferences.dom_servo_helpers_enabled = cfg!(feature = "automation");
-                let opts = Opts {
-                    storage_directory: Some(self.data_directory.join("Profile")),
-                    cache_directory: Some(self.data_directory.join("Cache")),
-                    // Show a message in place of a page that crashes, and keep everything else.
-                    hard_fail: false,
-                    ..Default::default()
-                };
-                let servo = ServoBuilder::default()
-                    .opts(opts)
-                    .preferences(preferences)
-                    .event_loop_waker(Box::new(Waker))
-                    .build();
-                servo.set_delegate(self.delegate.clone());
-                // Besides printing messages, this is how Servo finds out that a page crashed.
-                servo.setup_logging();
-                save_regularly(self.mtm);
-                let styles = UserStyleSheet::new(
-                    DEFAULT_STYLES.to_owned(),
-                    url::Url::parse("about:blank").expect("This is an address"),
-                );
-                let content = UserContentManager::new(&servo);
-                content.add_stylesheet(Rc::new(styles));
-                // Servo has no Web Animations yet; this keeps sites that use them working.
-                content.add_script(Rc::new(UserScript::new(ANIMATE_SCRIPT.to_owned(), None)));
-                content.add_script(Rc::new(UserScript::new(
-                    crate::passwords::SCRIPT.to_owned(),
-                    None,
-                )));
-                *self.user_content.borrow_mut() = Some(Rc::new(content));
-                servo
-            })
+    /// How the pages of windows that are not private are set up.
+    pub fn configuration(&self) -> Retained<WKWebViewConfiguration> {
+        self.configuration
+            .get_or_init(|| crate::engine::configuration(self.mtm, false))
             .clone()
-    }
-
-    pub fn user_content(&self) -> Option<Rc<UserContentManager>> {
-        self.user_content.borrow().clone()
-    }
-
-    pub fn spin_servo(&self) {
-        let servo = self.servo.borrow().clone();
-        if let Some(servo) = servo {
-            servo.spin_event_loop();
-        }
     }
 
     pub fn windows(&self) -> Vec<Rc<BrowserWindow>> {
@@ -218,12 +132,6 @@ impl App {
             .borrow_mut()
             .retain(|other| !std::ptr::eq(&**other, window));
         window.close_pages();
-    }
-
-    pub fn paint_windows(&self) {
-        for window in self.windows() {
-            window.paint_if_needed();
-        }
     }
 
     /// Change the library, and update every window.
@@ -377,10 +285,6 @@ impl App {
             window.close_pages();
         }
         self.windows.borrow_mut().clear();
-        // Servo writes cookies and the like when the last reference to it goes away.
-        self.user_content.borrow_mut().take();
-        let servo = self.servo.borrow_mut().take();
-        drop(servo);
     }
 }
 
@@ -495,11 +399,7 @@ define_class!(
 );
 
 pub fn run() {
-    use_bundled_gstreamer();
     report_panics();
-    rustls::crypto::aws_lc_rs::default_provider()
-        .install_default()
-        .expect("Nothing else sets up cryptography");
 
     let mtm = MainThreadMarker::new().expect("This is the main thread");
     let ns_app = NSApplication::sharedApplication(mtm);
@@ -514,26 +414,7 @@ pub fn run() {
     ns_app.run();
 }
 
-/// Keep GStreamer to the plugins inside the app, which Servo loads itself, instead of whatever
-/// is installed on this Mac.
-fn use_bundled_gstreamer() {
-    let registry = dirs::cache_dir().map(|caches| caches.join("T-Shirt/gstreamer-registry.bin"));
-    let settings = [
-        ("GST_PLUGIN_SYSTEM_PATH_1_0", Some(PathBuf::new())),
-        ("GST_PLUGIN_PATH_1_0", Some(PathBuf::new())),
-        ("GST_REGISTRY_1_0", registry),
-        // Looking at plugins in a separate process needs a helper that the app does not have.
-        ("GST_REGISTRY_FORK", Some(PathBuf::from("no"))),
-    ];
-    for (name, value) in settings {
-        if let Some(value) = value.filter(|_| std::env::var_os(name).is_none()) {
-            // SAFETY: No other thread exists yet, so nothing else reads the environment.
-            unsafe { std::env::set_var(name, value) };
-        }
-    }
-}
-
-/// Tell Servo about panics in its threads, so that it can give up on the page that is affected.
+/// Print panics, also those of other threads.
 fn report_panics() {
     std::panic::set_hook(Box::new(|info| {
         let payload = info.payload();
@@ -550,29 +431,6 @@ fn report_panics() {
         log::error!("{message}");
     }));
 }
-
-/// Do not sign the user out of everything if the app crashes.
-fn save_regularly(_: MainThreadMarker) {
-    let save = block2::RcBlock::new(|_| {
-        let servo = App::get().and_then(|app| app.servo.borrow().clone());
-        if let Some(servo) = servo {
-            servo.network_manager().save_state();
-        }
-    });
-    // SAFETY: The block stays on the main thread, as that is where the timer is added.
-    let timer = unsafe {
-        objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(
-            SAVE_INTERVAL,
-            true,
-            &save,
-        )
-    };
-    // Let the system choose the moment, to save power.
-    timer.setTolerance(SAVE_INTERVAL / 4.0);
-}
-
-/// A stand-in for `Element.animate()`, which Servo does not have yet.
-const ANIMATE_SCRIPT: &str = include_str!("animate.js");
 
 /// Where everything is kept. Tests use a directory of their own.
 fn data_directory() -> PathBuf {
@@ -598,10 +456,8 @@ fn start(mtm: MainThreadMarker) {
         library: Rc::new(RefCell::new(library)),
         icons: Icons::new(directory.join("Icons")),
         downloads: Downloads::default(),
-        delegate: Rc::new(Delegate),
         windows: RefCell::default(),
-        servo: RefCell::default(),
-        user_content: RefCell::default(),
+        configuration: OnceCell::new(),
         data_directory: directory,
         clock: Cell::default(),
         panels: RefCell::default(),
@@ -617,7 +473,6 @@ fn start(mtm: MainThreadMarker) {
     for state in windows {
         app.open_window(state);
     }
-    crate::media::start();
     crate::updater::start();
     crate::ad_blocker::start(&app);
     // Tests run while somebody uses the Mac, so they stay in the background.

@@ -10,7 +10,6 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use http::{HeaderMap, HeaderValue, header};
 use linktree::{
     Command, LinkDecision, Node, NodeId, NodeKind, Outline, Place, Row, SearchEngine, WindowState,
     decide_link, parse_address,
@@ -25,15 +24,13 @@ use objc2_app_kit::{
     NSWindow, NSWindowButton, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSRange, NSSize, ns_string};
-use servo::{
-    DeviceIntPoint, DeviceIntRect, DeviceIntSize, RenderingContext, ScreenGeometry, UrlRequest,
-    WebView, WebViewBuilder, WebViewId, WindowRenderingContext,
-};
+use objc2_web_kit::WKWebViewConfiguration;
 use url::Url;
 
 use crate::app::App;
 use crate::controller::WindowController;
 use crate::delegate::end_of;
+use crate::engine::{WebView, WebViewId};
 use crate::page::{Page, Playback};
 use crate::page_view::PageView;
 use crate::panels::Panel;
@@ -65,7 +62,9 @@ pub struct BrowserWindow {
     strip: Retained<LayoutView>,
     note: NoteView,
     crash_view: Retained<LayoutView>,
-    context: OnceCell<Rc<WindowRenderingContext>>,
+    /// How the pages of a private window are set up, with a store of cookies and the like of its
+    /// own, in memory only.
+    private_configuration: OnceCell<Retained<WKWebViewConfiguration>>,
 
     pub outline: RefCell<Outline>,
     pub rows: RefCell<Vec<Row>>,
@@ -73,7 +72,6 @@ pub struct BrowserWindow {
     pages: RefCell<HashMap<NodeId, Rc<Page>>>,
     /// The rows that Back left, which Forward returns to.
     forward: RefCell<Vec<NodeId>>,
-    pub needs_paint: Cell<bool>,
     pub panel: RefCell<Option<Panel>>,
     /// Whether the page covers the whole window, including the sidebar.
     page_fullscreen: Cell<bool>,
@@ -178,13 +176,12 @@ impl BrowserWindow {
             strip,
             note,
             crash_view,
-            context: OnceCell::new(),
+            private_configuration: OnceCell::new(),
             outline: RefCell::new(outline),
             rows: RefCell::default(),
             selected: Cell::new(state.selected),
             pages: RefCell::default(),
             forward: RefCell::default(),
-            needs_paint: Cell::default(),
             panel: RefCell::default(),
             page_fullscreen: Cell::default(),
             note_edits: Cell::default(),
@@ -341,30 +338,6 @@ impl BrowserWindow {
         }
     }
 
-    pub fn screen_geometry(&self) -> Option<ScreenGeometry> {
-        let screen = self.ns.screen()?;
-        let scale = self.ns.backingScaleFactor();
-        let all = screen.frame();
-        let to_size = |size: NSSize| {
-            DeviceIntSize::new((size.width * scale) as i32, (size.height * scale) as i32)
-        };
-        let frame = self.ns.frame();
-        // The web counts from the top, unlike AppKit.
-        let top = all.origin.y + all.size.height - frame.origin.y - frame.size.height;
-        let origin = DeviceIntPoint::new(
-            ((frame.origin.x - all.origin.x) * scale) as i32,
-            (top * scale) as i32,
-        );
-        Some(ScreenGeometry {
-            size: to_size(all.size),
-            available_size: to_size(screen.visibleFrame().size),
-            window_rect: DeviceIntRect::from_origin_and_size(origin, to_size(frame.size)),
-        })
-    }
-
-    // Rows
-
-    /// Bring everything up to date with the library.
     pub fn refresh(self: &Rc<Self>, app: &App) {
         let (rows, missing) = {
             let library = self.library.borrow();
@@ -589,17 +562,6 @@ impl BrowserWindow {
 
     // Content
 
-    /// The surface that the pages of this window are drawn on.
-    pub fn context(&self, app: &App) -> Rc<WindowRenderingContext> {
-        self.context
-            .get_or_init(|| {
-                // The network and the like have to be there before the first surface.
-                app.servo();
-                Rc::new(self.page_view.create_context())
-            })
-            .clone()
-    }
-
     pub fn page_of(&self, webview: WebViewId) -> Option<(NodeId, Rc<Page>)> {
         self.pages
             .borrow()
@@ -643,25 +605,18 @@ impl BrowserWindow {
         self.pages.borrow_mut().clear();
     }
 
-    /// Apply what every page needs, whichever way it was created.
-    pub fn finish_webview(&self, app: &App, builder: WebViewBuilder) -> WebView {
-        let mut builder = builder
-            .hidpi_scale_factor(euclid::Scale::new(self.page_view.device_scale()))
-            .delegate(app.delegate.clone());
-        if let Some(content) = app.user_content() {
-            builder = builder.user_content_manager(content);
+    /// How the pages of this window are set up.
+    fn configuration(&self, app: &App) -> Retained<WKWebViewConfiguration> {
+        match self.is_private {
+            true => self
+                .private_configuration
+                .get_or_init(|| crate::engine::configuration(app.mtm, true))
+                .clone(),
+            false => app.configuration(),
         }
-        let webview = builder.build();
-        webview.notify_theme_change(self.page_view.theme());
-        webview.set_focused(false);
-        webview
     }
 
     pub fn add_page(self: &Rc<Self>, app: &App, id: NodeId, webview: WebView) {
-        // Pages of a window share a surface, and a new one would cover the others.
-        if self.selected.get() != Some(id) {
-            webview.hide();
-        }
         let page = Rc::new(Page::new(webview));
         page.last_used.set(app.tick_clock());
         self.pages.borrow_mut().insert(id, page);
@@ -681,17 +636,8 @@ impl BrowserWindow {
         let Some(url) = url else {
             return;
         };
-        let mut headers = HeaderMap::new();
-        if let Some(value) =
-            referrer.and_then(|referrer| HeaderValue::from_str(referrer.as_str()).ok())
-        {
-            headers.insert(header::REFERER, value);
-        }
-        let context = self.context(app);
-        let builder = WebViewBuilder::new(&app.servo(), context)
-            .private(self.is_private)
-            .url_request(UrlRequest::new(url).headers(headers));
-        let webview = self.finish_webview(app, builder);
+        let webview = WebView::with_configuration(app.mtm, &self.configuration(app));
+        webview.load_with_referrer(url, referrer.as_ref());
         self.add_page(app, id, webview);
     }
 
@@ -710,12 +656,6 @@ impl BrowserWindow {
             .as_ref()
             .is_some_and(|page| page.crash.borrow().is_some());
 
-        for (id, other) in self.pages.borrow().iter() {
-            match Some(*id) == self.selected.get() {
-                true => other.webview.show(),
-                false => other.webview.hide(),
-            }
-        }
         let is_note = matches!(kind, Some((_, NodeKind::Note)));
         self.note.view.setHidden(!is_note);
         self.crash_view.setHidden(!has_crashed);
@@ -724,8 +664,6 @@ impl BrowserWindow {
                 page.last_used.set(app.tick_clock());
                 self.page_view.setHidden(false);
                 self.page_view.set_webview(Some(page.webview.clone()));
-                self.needs_paint.set(true);
-                crate::run_loop::wake();
             },
             _ => {
                 self.page_view.set_webview(None);
@@ -744,7 +682,7 @@ impl BrowserWindow {
             return;
         }
         if !self.page_view.isHidden() {
-            self.ns.makeFirstResponder(Some(&self.page_view));
+            self.page_view.focus();
         } else if !self.note.view.isHidden() {
             self.ns.makeFirstResponder(Some(&self.note.text));
         }
@@ -753,53 +691,39 @@ impl BrowserWindow {
     /// Scroll the page as a trackpad would, in the middle of the page.
     #[cfg(feature = "automation")]
     pub fn scroll_page_for_test(&self, delta: f64) {
-        let size = self.page_view.device_size();
-        let point = servo::DevicePoint::new(size.width as f32 / 2.0, size.height as f32 / 2.0);
-        self.page_view
-            .send(servo::InputEvent::Wheel(servo::WheelEvent::new(
-                servo::WheelDelta {
-                    x: 0.0,
-                    y: -delta,
-                    z: 0.0,
-                    mode: servo::WheelMode::DeltaPixel,
-                },
-                point.into(),
-                servo::Modifiers::empty(),
-            )));
-    }
-
-    pub fn paint_if_needed(&self) {
-        if !self.needs_paint.take() {
-            return;
-        }
-        let (Some(page), Some(context)) = (self.current_page(), self.context.get()) else {
+        use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
+        let Some(page) = self.current_page() else {
             return;
         };
-        if self.page_view.isHidden() || context.make_current().is_err() {
-            return;
+        let event = CGEvent::new_scroll_wheel_event2(
+            None,
+            CGScrollEventUnit::Pixel,
+            1,
+            -(delta as i32),
+            0,
+            0,
+        );
+        if let Some(event) =
+            event.and_then(|event| objc2_app_kit::NSEvent::eventWithCGEvent(&event))
+        {
+            page.webview.view().scrollWheel(&event);
         }
-        page.webview.paint();
-        context.present();
-        #[cfg(feature = "automation")]
-        crate::automation::record_paint();
     }
 
     pub fn reload(self: &Rc<Self>, app: &App, force: bool) {
         let (Some(id), Some(page)) = (self.selected.get(), self.current_page()) else {
             return;
         };
-        if page.crash.borrow().is_some() || force {
+        if page.crash.borrow().is_some() {
             drop(page);
-            if force {
-                app.servo().network_manager().clear_cache();
-            }
-            // Starting over with a new page also gets rid of anything that Servo remembers.
+            // A page whose process stopped starts over.
             self.put_to_sleep(app, id);
             self.show_content(app);
             self.focus_content();
+        } else if force {
+            page.webview.reload_from_origin();
         } else {
             page.webview.reload();
-            crate::run_loop::wake();
         }
     }
 
@@ -818,7 +742,8 @@ impl BrowserWindow {
         if self.page_fullscreen.get() &&
             let Some(page) = self.current_page()
         {
-            page.webview.exit_fullscreen();
+            // SAFETY: This only ends the full screen of the page's media.
+            unsafe { page.webview.view().closeAllMediaPresentations() };
         }
     }
 

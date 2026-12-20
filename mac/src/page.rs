@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use servo::{MediaMetadata, MediaSessionActionType, MediaSessionPlaybackState, WebView};
+use crate::engine::WebView;
 
 pub struct Page {
     pub webview: WebView,
@@ -15,8 +15,6 @@ pub struct Page {
     pub has_content: Cell<bool>,
     pub is_loading: Cell<bool>,
     pub playback: Cell<Playback>,
-    /// What the page says it plays.
-    pub metadata: RefCell<Option<MediaMetadata>>,
     /// Why the page stopped working, if it did.
     pub crash: RefCell<Option<String>>,
     /// How many requests of the page that is showing the ad blocker left out.
@@ -34,16 +32,6 @@ pub enum Playback {
     Paused,
 }
 
-impl From<MediaSessionPlaybackState> for Playback {
-    fn from(state: MediaSessionPlaybackState) -> Self {
-        match state {
-            MediaSessionPlaybackState::None_ => Self::None,
-            MediaSessionPlaybackState::Playing => Self::Playing,
-            MediaSessionPlaybackState::Paused => Self::Paused,
-        }
-    }
-}
-
 impl Page {
     pub fn new(webview: WebView) -> Self {
         Self {
@@ -52,7 +40,6 @@ impl Page {
             has_content: Cell::default(),
             is_loading: Cell::new(true),
             playback: Cell::default(),
-            metadata: RefCell::default(),
             crash: RefCell::default(),
             blocked: Cell::default(),
             muted: Cell::default(),
@@ -61,17 +48,12 @@ impl Page {
 
     /// Pause what the page plays, or play it again.
     pub fn toggle_playback(&self) {
-        let action = match self.playback.get() {
-            Playback::Playing => MediaSessionActionType::Pause,
-            Playback::Paused => MediaSessionActionType::Play,
-            Playback::None => return,
-        };
-        self.webview.notify_media_session_action_event(action);
-    }
-}
-
-impl Drop for Page {
-    fn drop(&mut self) {
-        crate::media::forget(self.webview.id());
+        let view = self.webview.view();
+        // SAFETY: These only pause or resume the media of the page.
+        match self.playback.get() {
+            Playback::Playing => unsafe { view.pauseAllMediaPlayback(None) },
+            Playback::Paused => unsafe { view.resumeAllMediaPlayback(None) },
+            Playback::None => {},
+        }
     }
 }

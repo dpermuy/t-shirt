@@ -13,7 +13,6 @@ use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2_app_kit::NSImage;
 use objc2_foundation::{NSData, NSSize};
-use servo::{Image, PixelFormat};
 use url::Url;
 
 /// The size on the screen. The files have twice as many pixels.
@@ -45,10 +44,12 @@ impl Icons {
             .clone()
     }
 
-    pub fn add(&self, url: &Url, image: &Image) {
-        let (Some(host), Some(pixels)) = (host_of(url), to_rgba(image)) else {
+    /// Keep the icon of a site, from an image file of any common kind.
+    pub fn add(&self, url: &Url, bytes: &[u8]) {
+        let (Some(host), Ok(image)) = (host_of(url), image::load_from_memory(bytes)) else {
             return;
         };
+        let pixels = image.to_rgba8();
         let length = (SIZE * 2.0) as u32;
         let pixels = match pixels.dimensions() {
             (width, height) if width == length && height == length => pixels,
@@ -79,33 +80,6 @@ fn host_of(url: &Url) -> Option<String> {
     (is_safe && !host.starts_with('.') && host.len() < 200).then(|| host.to_owned())
 }
 
-fn to_rgba(image: &Image) -> Option<RgbaImage> {
-    let data = image.data();
-    let pixels = match image.format {
-        PixelFormat::K8 => data.iter().flat_map(|k| [*k, *k, *k, 255]).collect(),
-        PixelFormat::KA8 => data
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]])
-            .collect(),
-        PixelFormat::RGB8 => data
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-            .collect(),
-        PixelFormat::RGBA8 => data.to_vec(),
-        PixelFormat::BGRA8 => data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
-            .collect(),
-    };
-    RgbaImage::from_raw(image.width, image.height, pixels)
-}
-
 fn to_png(pixels: &RgbaImage) -> Option<Vec<u8>> {
     let mut data = std::io::Cursor::new(Vec::new());
     pixels.write_to(&mut data, ImageFormat::Png).ok()?;
@@ -118,7 +92,46 @@ fn from_png(data: &[u8], size: f64) -> Option<Retained<NSImage>> {
     Some(image)
 }
 
-pub fn to_ns_image(image: &Image) -> Option<Retained<NSImage>> {
-    let data = to_png(&to_rgba(image)?)?;
-    NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&data))
+/// Get the icon of a page's site, if it is not known yet: the one its page names, or else
+/// `/favicon.ico`. The download happens on a thread of its own.
+pub fn fetch(app: &crate::app::App, page: &crate::page::Page) {
+    let Some(url) = page.webview.url() else {
+        return;
+    };
+    if !matches!(url.scheme(), "http" | "https") || app.icons.get(url.as_str()).is_some() {
+        return;
+    }
+    let script = "(() => { const link = [...document.querySelectorAll('link[rel~=icon], link[rel=\"shortcut icon\"], link[rel=apple-touch-icon]')]\
+        .map(link => link.href).find(Boolean); return link || new URL('/favicon.ico', location.href).href; })()";
+    page.webview.evaluate_javascript(script, move |result| {
+        let Some(icon_url) = result.ok().and_then(|text| Url::parse(&text).ok()) else {
+            return;
+        };
+        if !matches!(icon_url.scheme(), "http" | "https") {
+            return;
+        }
+        std::thread::spawn(move || {
+            let output = std::process::Command::new("/usr/bin/curl")
+                .args([
+                    "--fail",
+                    "--silent",
+                    "--location",
+                    "--max-time",
+                    "10",
+                    "--max-filesize",
+                    "1000000",
+                ])
+                .arg(icon_url.as_str())
+                .output();
+            let Some(output) = output.ok().filter(|output| output.status.success()) else {
+                return;
+            };
+            crate::run_loop::defer_from_any_thread(move |app| {
+                app.icons.add(&url, &output.stdout);
+                for window in app.windows() {
+                    window.refresh(app);
+                }
+            });
+        });
+    });
 }
