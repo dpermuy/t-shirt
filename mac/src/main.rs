@@ -36,6 +36,8 @@ mod media;
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(target_os = "macos")]
+mod notifications;
+#[cfg(target_os = "macos")]
 mod page;
 #[cfg(target_os = "macos")]
 mod page_view;
