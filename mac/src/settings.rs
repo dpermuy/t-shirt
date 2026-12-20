@@ -45,6 +45,7 @@ struct Recording {
 enum SiteList {
     Links,
     AdBlockerOff,
+    NeverSavePasswords,
 }
 
 thread_local! {
@@ -82,6 +83,7 @@ define_class!(
                 app.change_settings(|settings| match list {
                     SiteList::Links => settings.excluded_sites = sites,
                     SiteList::AdBlockerOff => settings.ad_blocker_off_sites = sites,
+                    SiteList::NeverSavePasswords => settings.never_save_passwords = sites,
                 })
             });
         }
@@ -109,6 +111,18 @@ pub fn show_extensions(app: &App) {
     }
 }
 
+/// Show the saved passwords again, if the settings are open.
+pub fn refresh_passwords(app: &App) {
+    let is_open = app
+        .panels
+        .borrow()
+        .iter()
+        .any(|(name, _)| *name == "settings");
+    if is_open {
+        rebuild(app, PASSWORDS);
+    }
+}
+
 /// Show what is new about the filter lists, if the settings are open.
 pub fn refresh_extensions(_: &App) {
     FILTER_STATUS.with_borrow(|status| {
@@ -125,7 +139,8 @@ pub fn show(app: &App) {
 /// The tabs of the window, in order.
 const GENERAL: usize = 0;
 const EXTENSIONS: usize = 2;
-const SHORTCUTS: usize = 3;
+const PASSWORDS: usize = 3;
+const SHORTCUTS: usize = 4;
 
 /// The height of what each tab shows.
 const HEIGHT: f64 = 440.0;
@@ -318,6 +333,80 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     scroll.setFrame(rect(LEFT, 192.0, INNER - 2.0 * LEFT, HEIGHT - 192.0 - 40.0));
     extensions.addSubview(&scroll);
 
+    // Passwords
+    let passwords = LayoutView::new(mtm);
+    let offer = ui::text_button("Offer to save passwords, and fill them in", mtm, |sender| {
+        let is_on = sender
+            .downcast_ref::<NSButton>()
+            .is_some_and(|button| button.state() == NSControlStateValueOn);
+        defer(move |app| app.change_settings(|settings| settings.save_passwords = is_on));
+    });
+    offer.setButtonType(NSButtonType::Switch);
+    if settings.save_passwords {
+        offer.setState(NSControlStateValueOn);
+    }
+    offer.setFrame(rect(LEFT, 20.0, INNER - 2.0 * LEFT, 20.0));
+    passwords.addSubview(&offer);
+    text(
+        &passwords,
+        "They are kept in your keychain, on secure sites only.",
+        44.0,
+    );
+    name(&passwords, "Saved passwords", 76.0);
+    let saved = LayoutView::new(mtm);
+    let logins = crate::passwords::saved(app);
+    let mut row = 4.0;
+    if logins.is_empty() {
+        let none = ui::label("None yet", 13.0, mtm);
+        none.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        none.setFrame(rect(12.0, row + 6.0, 300.0, 18.0));
+        saved.addSubview(&none);
+        row += ROW;
+    }
+    for login in logins {
+        let who = match login.username.as_str() {
+            "" => login.host.clone(),
+            username => format!("{}  ·  {username}", login.host),
+        };
+        let label = ui::label(&who, 13.0, mtm);
+        label.setFrame(rect(12.0, row + 6.0, INNER - 2.0 * LEFT - 130.0, 18.0));
+        saved.addSubview(&label);
+        let delete = ui::text_button("Delete", mtm, move |_| {
+            let login = login.clone();
+            defer(move |app| {
+                crate::passwords::forget(app, &login);
+                rebuild(app, PASSWORDS);
+            });
+        });
+        delete.setFrame(rect(INNER - 2.0 * LEFT - 110.0, row, 90.0, 28.0));
+        saved.addSubview(&delete);
+        row += ROW;
+    }
+    saved.setFrame(rect(0.0, 0.0, INNER - 2.0 * LEFT - 16.0, row + 4.0));
+    let scroll = NSScrollView::new(mtm);
+    scroll.setHasVerticalScroller(true);
+    scroll.setDocumentView(Some(&saved));
+    scroll.setFrame(rect(LEFT, 100.0, INNER - 2.0 * LEFT, 170.0));
+    passwords.addSubview(&scroll);
+    name(&passwords, "Sites whose passwords are never saved", 286.0);
+    let scroll = NSTextView::scrollableTextView(mtm);
+    let never = scroll
+        .documentView()
+        .and_then(|view| view.downcast::<NSTextView>().ok())
+        .expect("This is what the method is for");
+    never.setRichText(false);
+    never.setAutomaticTextReplacementEnabled(false);
+    never.setFont(Some(&crate::ui::font(12.0, 0.0)));
+    never.setString(&ui::string(&settings.never_save_passwords.join("\n")));
+    let password_controller =
+        SettingsController::alloc(mtm).set_ivars((never.clone(), SiteList::NeverSavePasswords));
+    // SAFETY: This is the right signature for `init`.
+    let password_controller: Retained<SettingsController> =
+        unsafe { msg_send![super(password_controller), init] };
+    never.setDelegate(Some(ProtocolObject::from_ref(&*password_controller)));
+    scroll.setFrame(rect(LEFT, 310.0, INNER - 2.0 * LEFT, HEIGHT - 310.0 - 40.0));
+    passwords.addSubview(&scroll);
+
     // Shortcuts
     let keys = LayoutView::new(mtm);
     text(
@@ -327,10 +416,10 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     );
     let reset = ui::text_button("Use Defaults", mtm, move |_| {
         // The text view does not keep its delegate, so this closure does.
-        let _ = (&controller, &blocker_controller);
+        let _ = (&controller, &blocker_controller, &password_controller);
         defer(|app| {
             app.change_settings(|settings| settings.shortcuts.clear());
-            rebuild(app);
+            rebuild(app, SHORTCUTS);
         });
     });
     reset.setFrame(rect(INNER - LEFT - 124.0, HEIGHT - 52.0, 124.0, 28.0));
@@ -369,6 +458,7 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         ("General", general),
         ("Links", links),
         ("Extensions", extensions),
+        ("Passwords", passwords),
         ("Shortcuts", keys),
     ];
     for (label, view) in tabs_and_views {
@@ -386,7 +476,7 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
 }
 
 /// Show the settings again after something changed all of them.
-fn rebuild(app: &App) {
+fn rebuild(app: &App, tab: usize) {
     let mut panels = app.panels.borrow_mut();
     let Some(index) = panels.iter().position(|(name, _)| *name == "settings") else {
         return;
@@ -395,7 +485,7 @@ fn rebuild(app: &App) {
     drop(panels);
     let frame = old.frame();
     old.close();
-    let window = create(app, SHORTCUTS);
+    let window = create(app, tab);
     window.setFrame_display(frame, true);
     app.panels.borrow_mut().push(("settings", window.clone()));
     window.makeKeyAndOrderFront(None);
@@ -516,7 +606,7 @@ fn recorded(event: &NSEvent) {
                             .shortcuts
                             .insert(command.name().to_owned(), shortcut.to_string());
                     });
-                    rebuild(app);
+                    rebuild(app, SHORTCUTS);
                 });
             }
         },

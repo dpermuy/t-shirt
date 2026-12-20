@@ -1,0 +1,198 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! Saved passwords, kept in the keychain like Safari's.
+//!
+//! A script in every page reports logins to the console (see `passwords.js`), and the app offers
+//! to save them. The library keeps which sites have which accounts, so that the keychain, which
+//! may ask the user for permission, is only asked for a password where there is one.
+
+use std::rc::Rc;
+
+use linktree::logins::{LoginReport, SavedLogin, logins_for};
+use security_framework::passwords::{
+    delete_internet_password, get_internet_password, set_internet_password,
+};
+use security_framework_sys::base::errSecItemNotFound;
+use security_framework_sys::keychain::{SecAuthenticationType, SecProtocolType};
+
+use crate::app::App;
+use crate::page::Page;
+use crate::ui;
+use crate::window::BrowserWindow;
+
+/// The script that reports logins and fills them in, which every page gets.
+pub const SCRIPT: &str = include_str!("passwords.js");
+
+const KEY: &str = "logins";
+
+/// Every saved login, without passwords.
+pub fn saved(app: &App) -> Vec<SavedLogin> {
+    app.with_store(|store| store.value::<Vec<SavedLogin>>(KEY))
+        .unwrap_or_default()
+}
+
+fn set_saved(app: &App, mut logins: Vec<SavedLogin>) {
+    logins.sort();
+    logins.dedup();
+    app.with_store(|store| store.set_value(KEY, &logins));
+}
+
+fn keychain_password(login: &SavedLogin) -> Option<String> {
+    get_internet_password(
+        &login.host,
+        None,
+        &login.username,
+        "",
+        None,
+        SecProtocolType::HTTPS,
+        SecAuthenticationType::HTMLForm,
+    )
+    .ok()
+    .and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
+/// The host of a page, when passwords may be saved and filled in on it: only on secure pages,
+/// which as in other browsers include those of this Mac.
+fn host_for_passwords(page: &Page) -> Option<String> {
+    let url = page.webview.url()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+    (url.scheme() == "https" || is_local).then_some(host)
+}
+
+/// A page reported a login: offer to save it, unless it is saved already.
+pub fn offer_to_save(app: &App, window: &Rc<BrowserWindow>, page: &Page, report: LoginReport) {
+    let Some(host) = host_for_passwords(page) else {
+        return;
+    };
+    if !app
+        .library
+        .borrow()
+        .settings()
+        .offers_to_save_passwords_on(&host)
+    {
+        return;
+    }
+    let logins = saved(app);
+    let existing = logins_for(&logins, &host)
+        .into_iter()
+        .find(|login| login.username == report.username)
+        .cloned();
+    if let Some(login) = &existing &&
+        keychain_password(login).as_deref() == Some(report.password.as_str())
+    {
+        return;
+    }
+    let who = match report.username.as_str() {
+        "" => String::new(),
+        username => format!(" for {username}"),
+    };
+    let (title, buttons): (_, &[&str]) = match existing {
+        Some(_) => (
+            format!("Update the saved password{who} on {host}?"),
+            &["Update", "Not Now"],
+        ),
+        None => (
+            format!("Save the password{who} on {host}?"),
+            &["Save", "Not Now", "Never for This Site"],
+        ),
+    };
+    ui::alert(
+        Some(&window.ns),
+        &title,
+        "T-Shirt keeps it in your keychain and fills it in the next time you log in.",
+        buttons,
+        None,
+        app.mtm,
+        move |button| {
+            crate::run_loop::defer(move |app| match button {
+                0 => save(app, &host, &report),
+                2 => {
+                    app.change_settings(|settings| settings.never_save_passwords.push(host.clone()))
+                },
+                _ => {},
+            });
+        },
+    );
+}
+
+fn save(app: &App, host: &str, report: &LoginReport) {
+    let result = set_internet_password(
+        host,
+        None,
+        &report.username,
+        "",
+        None,
+        SecProtocolType::HTTPS,
+        SecAuthenticationType::HTMLForm,
+        report.password.as_bytes(),
+    );
+    match result {
+        Ok(()) => {
+            let mut logins = saved(app);
+            logins.push(SavedLogin {
+                host: host.to_owned(),
+                username: report.username.clone(),
+            });
+            set_saved(app, logins);
+            crate::settings::refresh_passwords(app);
+        },
+        Err(error) => {
+            let window = app.front_window();
+            ui::alert(
+                window.as_ref().map(|window| &*window.ns),
+                "Could not save the password",
+                &error.to_string(),
+                &["OK"],
+                None,
+                app.mtm,
+                |_| {},
+            );
+        },
+    }
+}
+
+/// Fill in the saved login of the page's site, if there is one.
+pub fn fill(app: &App, page: &Page) {
+    if !app.library.borrow().settings().save_passwords {
+        return;
+    }
+    let Some(host) = host_for_passwords(page) else {
+        return;
+    };
+    let logins = saved(app);
+    let Some(login) = logins_for(&logins, &host).into_iter().next() else {
+        return;
+    };
+    let Some(password) = keychain_password(login) else {
+        return;
+    };
+    let details = serde_json::json!({ "username": login.username, "password": password });
+    page.webview.evaluate_javascript(
+        format!("window.__teeFillLogin && window.__teeFillLogin({details})"),
+        |_| {},
+    );
+}
+
+/// Forget a saved login, in the keychain too.
+pub fn forget(app: &App, login: &SavedLogin) {
+    let result = delete_internet_password(
+        &login.host,
+        None,
+        &login.username,
+        "",
+        None,
+        SecProtocolType::HTTPS,
+        SecAuthenticationType::HTMLForm,
+    );
+    if let Err(error) = result &&
+        error.code() != errSecItemNotFound
+    {
+        log::warn!("Could not delete a password from the keychain: {error}");
+    }
+    let mut logins = saved(app);
+    logins.retain(|other| other != login);
+    set_saved(app, logins);
+}

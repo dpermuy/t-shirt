@@ -12,6 +12,7 @@ mod address;
 pub mod blocker;
 pub mod bookmarks;
 mod library;
+pub mod logins;
 pub mod markdown;
 mod navigation;
 mod outline;
