@@ -10,22 +10,30 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_foundation::{
-    NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
-    NSObjectNSKeyValueObserverRegistration, NSString, NSURL,
+    NSArray, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
+    NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSString, NSURL,
+    NSURLAuthenticationChallenge, NSURLAuthenticationMethodHTTPBasic,
+    NSURLAuthenticationMethodHTTPDigest, NSURLCredential, NSURLCredentialPersistence,
+    NSURLSessionAuthChallengeDisposition,
 };
 use objc2_web_kit::{
-    WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKNavigationType, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision,
+    WKSecurityOrigin, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
 use url::Url;
+
+use crate::controls::{DialogAnswer, DialogKind};
 
 /// Tells pages apart, also after they are gone.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -49,6 +57,62 @@ pub enum Event {
     Closed,
     /// The process that showed the page ended.
     Crashed,
+    /// The page says or asks something with `alert()`, `confirm()` or `prompt()`.
+    Dialog {
+        kind: DialogKind,
+        message: String,
+        reply: Reply<DialogAnswer>,
+    },
+    /// A file input of the page wants files.
+    PickFiles {
+        allows_many: bool,
+        allows_folders: bool,
+        reply: Reply<Option<Vec<PathBuf>>>,
+    },
+    /// A site wants a name and password, for HTTP authentication.
+    Login {
+        who: String,
+        is_encrypted: bool,
+        reply: Reply<Option<(String, String)>>,
+    },
+    /// The page wants to do something that needs the user's permission, such as use the camera.
+    Permission {
+        wish: String,
+        reply: Reply<bool>,
+    },
+    /// Something the page loads is to be saved as a file.
+    Download(Retained<WKDownload>),
+}
+
+/// An answer the engine waits for. WebKit insists that every question it asks is answered, so
+/// one that is dropped unanswered gets its fallback.
+pub struct Reply<T: 'static> {
+    answer: Option<Box<dyn FnOnce(T)>>,
+    fallback: Option<T>,
+}
+
+impl<T: 'static> Reply<T> {
+    fn new(fallback: T, answer: impl FnOnce(T) + 'static) -> Self {
+        Self {
+            answer: Some(Box::new(answer)),
+            fallback: Some(fallback),
+        }
+    }
+
+    pub fn send(mut self, value: T) {
+        self.fallback = None;
+        if let Some(answer) = self.answer.take() {
+            answer(value);
+        }
+    }
+}
+
+impl<T: 'static> Drop for Reply<T> {
+    fn drop(&mut self) {
+        if let (Some(answer), Some(fallback)) = (self.answer.take(), self.fallback.take()) {
+            answer(fallback);
+        }
+    }
 }
 
 /// Where a navigation comes from.
@@ -155,6 +219,11 @@ define_class!(
                 decision_handler.call((WKNavigationActionPolicy::Allow,));
                 return;
             };
+            // A link with a `download` attribute.
+            if unsafe { action.shouldPerformDownload() } {
+                decision_handler.call((WKNavigationActionPolicy::Download,));
+                return;
+            }
             let is_top_level = unsafe { action.targetFrame() }
                 .is_none_or(|frame| unsafe { frame.isMainFrame() });
             let source = match unsafe { action.navigationType() } {
@@ -170,6 +239,105 @@ define_class!(
                 decide: Cell::new(Some(decision_handler.copy())),
             };
             crate::delegate::event(self.ivars().id, Event::Navigation(request));
+        }
+
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response_policy(
+            &self,
+            _: &WKWebView,
+            response: &WKNavigationResponse,
+            decision_handler: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
+        ) {
+            // SAFETY: The properties are there on every navigation response.
+            let is_attachment = unsafe { response.response() }
+                .downcast::<NSHTTPURLResponse>()
+                .ok()
+                .and_then(|response| {
+                    response.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition"))
+                })
+                .is_some_and(|value| {
+                    value.to_string().trim_start().to_ascii_lowercase().starts_with("attachment")
+                });
+            let policy = if is_attachment || !unsafe { response.canShowMIMEType() } {
+                WKNavigationResponsePolicy::Download
+            } else {
+                WKNavigationResponsePolicy::Allow
+            };
+            decision_handler.call((policy,));
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_did_become_download(
+            &self,
+            _: &WKWebView,
+            _: &WKNavigationAction,
+            download: &WKDownload,
+        ) {
+            crate::delegate::event(self.ivars().id, Event::Download(download.retain()));
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_did_become_download(
+            &self,
+            _: &WKWebView,
+            _: &WKNavigationResponse,
+            download: &WKDownload,
+        ) {
+            crate::delegate::event(self.ivars().id, Event::Download(download.retain()));
+        }
+
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn did_receive_challenge(
+            &self,
+            _: &WKWebView,
+            challenge: &NSURLAuthenticationChallenge,
+            completion_handler: &block2::DynBlock<
+                dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential),
+            >,
+        ) {
+            let space = challenge.protectionSpace();
+            let method = space.authenticationMethod();
+            // SAFETY: The constants are always there.
+            let is_password = unsafe {
+                method.isEqualToString(NSURLAuthenticationMethodHTTPBasic) ||
+                    method.isEqualToString(NSURLAuthenticationMethodHTTPDigest)
+            };
+            if !is_password {
+                // Server trust and client certificates are left to the system.
+                completion_handler.call((
+                    NSURLSessionAuthChallengeDisposition::PerformDefaultHandling,
+                    std::ptr::null_mut(),
+                ));
+                return;
+            }
+            let mut who = space.host().to_string();
+            if let Some(realm) = space.realm().filter(|realm| realm.length() > 0) {
+                who = format!("{who} ({realm})");
+            }
+            let handler = completion_handler.copy();
+            let reply = Reply::new(None, move |answer: Option<(String, String)>| match answer {
+                Some((user, password)) => {
+                    let credential = NSURLCredential::credentialWithUser_password_persistence(
+                        &NSString::from_str(&user),
+                        &NSString::from_str(&password),
+                        NSURLCredentialPersistence::ForSession,
+                    );
+                    handler.call((
+                        NSURLSessionAuthChallengeDisposition::UseCredential,
+                        Retained::as_ptr(&credential).cast_mut(),
+                    ));
+                },
+                None => handler.call((
+                    NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge,
+                    std::ptr::null_mut(),
+                )),
+            });
+            let event = Event::Login {
+                who,
+                is_encrypted: space.receivesCredentialSecurely(),
+                reply,
+            };
+            crate::delegate::event(self.ivars().id, event);
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
@@ -221,12 +389,133 @@ define_class!(
             Some(view)
         }
 
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn run_alert(
+            &self,
+            _: &WKWebView,
+            message: &NSString,
+            _: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn()>,
+        ) {
+            let handler = completion_handler.copy();
+            let reply = Reply::new((false, None), move |_| handler.call(()));
+            self.dialog(DialogKind::Alert, message, reply);
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn run_confirm(
+            &self,
+            _: &WKWebView,
+            message: &NSString,
+            _: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn(objc2::runtime::Bool)>,
+        ) {
+            let handler = completion_handler.copy();
+            let reply = Reply::new((false, None), move |(agreed, _): DialogAnswer| {
+                handler.call((agreed.into(),))
+            });
+            self.dialog(DialogKind::Confirm, message, reply);
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn run_prompt(
+            &self,
+            _: &WKWebView,
+            message: &NSString,
+            default_text: Option<&NSString>,
+            _: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            let handler = completion_handler.copy();
+            let reply = Reply::new((false, None), move |(agreed, text): DialogAnswer| {
+                match text.filter(|_| agreed) {
+                    Some(text) => {
+                        let text = NSString::from_str(&text);
+                        handler.call((Retained::as_ptr(&text).cast_mut(),));
+                    },
+                    None => handler.call((std::ptr::null_mut(),)),
+                }
+            });
+            let default_text = default_text.map(|text| text.to_string()).unwrap_or_default();
+            self.dialog(DialogKind::Prompt(default_text), message, reply);
+        }
+
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn run_open_panel(
+            &self,
+            _: &WKWebView,
+            parameters: &WKOpenPanelParameters,
+            _: &WKFrameInfo,
+            completion_handler: &block2::DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+        ) {
+            let handler = completion_handler.copy();
+            let reply = Reply::new(None, move |paths: Option<Vec<PathBuf>>| match paths {
+                Some(paths) => {
+                    let urls: Vec<_> = paths
+                        .iter()
+                        .map(|path| {
+                            NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
+                        })
+                        .collect();
+                    let urls = NSArray::from_retained_slice(&urls);
+                    handler.call((Retained::as_ptr(&urls).cast_mut(),));
+                },
+                None => handler.call((std::ptr::null_mut(),)),
+            });
+            // SAFETY: The properties are there on all parameters.
+            let event = Event::PickFiles {
+                allows_many: unsafe { parameters.allowsMultipleSelection() },
+                allows_folders: unsafe { parameters.allowsDirectories() },
+                reply,
+            };
+            crate::delegate::event(self.ivars().id, event);
+        }
+
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn request_media_capture(
+            &self,
+            _: &WKWebView,
+            _: &WKSecurityOrigin,
+            _: &WKFrameInfo,
+            kind: WKMediaCaptureType,
+            decision_handler: &block2::DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            let wish = match kind {
+                WKMediaCaptureType::Camera => "use your camera",
+                WKMediaCaptureType::Microphone => "use your microphone",
+                _ => "use your camera and microphone",
+            };
+            let handler = decision_handler.copy();
+            let reply = Reply::new(false, move |allowed: bool| {
+                handler.call((match allowed {
+                    true => WKPermissionDecision::Grant,
+                    false => WKPermissionDecision::Deny,
+                },))
+            });
+            let event = Event::Permission {
+                wish: wish.to_owned(),
+                reply,
+            };
+            crate::delegate::event(self.ivars().id, event);
+        }
+
         #[unsafe(method(webViewDidClose:))]
         fn did_close(&self, _: &WKWebView) {
             crate::delegate::event(self.ivars().id, Event::Closed);
         }
     }
 );
+
+impl Observer {
+    fn dialog(&self, kind: DialogKind, message: &NSString, reply: Reply<DialogAnswer>) {
+        let event = Event::Dialog {
+            kind,
+            message: message.to_string(),
+            reply,
+        };
+        crate::delegate::event(self.ivars().id, event);
+    }
+}
 
 fn url_of(url: &NSURL) -> Option<Url> {
     url.absoluteString()

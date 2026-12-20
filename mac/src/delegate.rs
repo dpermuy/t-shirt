@@ -128,6 +128,60 @@ pub fn event(id: WebViewId, event: Event) {
             *page.crash.borrow_mut() = Some(reason);
             window.show_content(app);
         }),
+        Event::Dialog {
+            kind,
+            message,
+            reply,
+        } => with_page(id, move |app, window, _, page| {
+            controls::page_dialog(
+                app,
+                window,
+                page.webview.url(),
+                kind,
+                &message,
+                move |answer| reply.send(answer),
+            );
+        }),
+        Event::PickFiles {
+            allows_many,
+            allows_folders,
+            reply,
+        } => with_page(id, move |app, window, _, _| {
+            controls::pick_files(app, window, allows_many, allows_folders, move |paths| {
+                reply.send(paths)
+            });
+        }),
+        Event::Login {
+            who,
+            is_encrypted,
+            reply,
+        } => with_page(id, move |app, window, _, _| {
+            controls::ask_password(app, window, &who, is_encrypted, move |login| {
+                reply.send(login)
+            });
+        }),
+        Event::Permission { wish, reply } => with_page(id, move |app, window, _, page| {
+            controls::ask_permission(app, window, page.webview.url(), &wish, move |allowed| {
+                reply.send(allowed)
+            });
+        }),
+        Event::Download(download) => {
+            defer(move |app| {
+                app.downloads.begin(download);
+                let found = app.windows().into_iter().find_map(|window| {
+                    let (node, page) = window.page_of(id)?;
+                    Some((window, node, page))
+                });
+                let Some((window, node, page)) = found else {
+                    return;
+                };
+                window.show_downloads(app);
+                if !page.has_content.get() {
+                    // The row was only made for this link, so there is nothing to see in it.
+                    window.discard(app, node);
+                }
+            });
+        },
     }
 }
 
