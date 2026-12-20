@@ -14,6 +14,7 @@ pub mod bookmarks;
 mod library;
 pub mod logins;
 pub mod markdown;
+pub mod note;
 mod navigation;
 mod outline;
 mod settings;

@@ -34,6 +34,7 @@ mod icons;
 mod import;
 #[cfg(target_os = "macos")]
 mod menu;
+mod note_text;
 #[cfg(target_os = "macos")]
 mod page;
 #[cfg(target_os = "macos")]

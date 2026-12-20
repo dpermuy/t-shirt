@@ -178,7 +178,8 @@ fn show(row: &NSView, id: NodeId) {
 
 /// The first lines of a note, for its card.
 fn note_start(text: &str) -> String {
-    text.lines()
+    linktree::note::plain(text)
+        .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .take(5)

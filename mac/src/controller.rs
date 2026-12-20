@@ -19,7 +19,9 @@ use objc2_app_kit::{
     NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView,
     NSWindowDelegate,
 };
-use objc2_foundation::{NSError, NSNotification, NSObject, NSSize, NSString, NSURL, ns_string};
+use objc2_foundation::{
+    NSError, NSNotification, NSObject, NSRange, NSSize, NSString, NSURL, ns_string,
+};
 use objc2_uniform_type_identifiers::UTType;
 
 use crate::app::App;
@@ -251,6 +253,33 @@ define_class!(
         }
     }
 
+    impl WindowController {
+        #[unsafe(method(formatBold:))]
+        fn format_bold(&self, _: Option<&AnyObject>) {
+            self.format(crate::note_text::Format::Bold);
+        }
+
+        #[unsafe(method(formatItalic:))]
+        fn format_italic(&self, _: Option<&AnyObject>) {
+            self.format(crate::note_text::Format::Italic);
+        }
+
+        #[unsafe(method(formatStrikethrough:))]
+        fn format_strike(&self, _: Option<&AnyObject>) {
+            self.format(crate::note_text::Format::Strike);
+        }
+
+        #[unsafe(method(formatBulletedList:))]
+        fn format_bullet(&self, _: Option<&AnyObject>) {
+            self.format(crate::note_text::Format::Bullet);
+        }
+
+        #[unsafe(method(formatChecklist:))]
+        fn format_todo(&self, _: Option<&AnyObject>) {
+            self.format(crate::note_text::Format::Todo);
+        }
+    }
+
     unsafe impl NSTextFieldDelegate for WindowController {}
 
     unsafe impl NSTextDelegate for WindowController {
@@ -262,7 +291,35 @@ define_class!(
         }
     }
 
-    unsafe impl NSTextViewDelegate for WindowController {}
+    // The note's text view: formatting as it is typed, lists, and to-dos' boxes.
+    unsafe impl NSTextViewDelegate for WindowController {
+        #[unsafe(method(textView:shouldChangeTextInRange:replacementString:))]
+        fn note_should_change(
+            &self,
+            text_view: &NSTextView,
+            range: NSRange,
+            replacement: Option<&NSString>,
+        ) -> bool {
+            let replacement = replacement.map(|text| text.to_string());
+            crate::note_text::should_change(text_view, range, replacement.as_deref())
+        }
+
+        #[unsafe(method(textView:doCommandBySelector:))]
+        fn note_command(&self, text_view: &NSTextView, command: Sel) -> bool {
+            crate::note_text::do_command(text_view, &command.name().to_string_lossy())
+        }
+
+        #[unsafe(method(textView:clickedOnLink:atIndex:))]
+        fn note_link(&self, text_view: &NSTextView, link: &AnyObject, index: usize) -> bool {
+            let is_todo = link
+                .downcast_ref::<NSString>()
+                .is_some_and(|link| link.to_string() == crate::note_text::TODO_LINK);
+            if is_todo {
+                crate::note_text::toggle_todo(text_view, index);
+            }
+            is_todo
+        }
+    }
 
     unsafe impl NSFilePromiseProviderDelegate for WindowController {
         #[unsafe(method_id(filePromiseProvider:fileNameForType:))]
@@ -325,6 +382,13 @@ define_class!(
 );
 
 impl WindowController {
+    /// Change the look of the note's text, when the note has the keyboard.
+    fn format(&self, format: crate::note_text::Format) {
+        self.later(move |app, window| {
+            let _ = app;
+            window.format_note(format);
+        });
+    }
     pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(RefCell::default());
         // SAFETY: This is the right signature for `init`.
