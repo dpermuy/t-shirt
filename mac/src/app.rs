@@ -125,6 +125,10 @@ impl App {
                 content.add_stylesheet(Rc::new(styles));
                 // Servo has no Web Animations yet; this keeps sites that use them working.
                 content.add_script(Rc::new(UserScript::new(ANIMATE_SCRIPT.to_owned(), None)));
+                content.add_script(Rc::new(UserScript::new(
+                    crate::passwords::SCRIPT.to_owned(),
+                    None,
+                )));
                 *self.user_content.borrow_mut() = Some(Rc::new(content));
                 servo
             })

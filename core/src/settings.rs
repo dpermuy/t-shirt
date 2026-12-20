@@ -25,6 +25,10 @@ pub struct Settings {
     pub ad_blocker: bool,
     /// Sites where the ad blocker is off, written like [`Settings::excluded_sites`].
     pub ad_blocker_off_sites: Vec<String>,
+    /// Whether to offer to save passwords, and to fill them in.
+    pub save_passwords: bool,
+    /// Sites whose passwords are never saved.
+    pub never_save_passwords: Vec<String>,
 }
 
 impl Default for Settings {
@@ -46,6 +50,8 @@ impl Default for Settings {
             shortcuts: BTreeMap::new(),
             ad_blocker: true,
             ad_blocker_off_sites: Vec::new(),
+            save_passwords: true,
+            never_save_passwords: Vec::new(),
         }
     }
 }
@@ -60,6 +66,11 @@ impl Settings {
     /// Whether the ad blocker blocks anything on pages of a host.
     pub fn blocks_ads_on(&self, host: &str) -> bool {
         self.ad_blocker && !is_listed(&self.ad_blocker_off_sites, host)
+    }
+
+    /// Whether to offer to save passwords on a host.
+    pub fn offers_to_save_passwords_on(&self, host: &str) -> bool {
+        self.save_passwords && !is_listed(&self.never_save_passwords, host)
     }
 
     /// Turn the ad blocker off or back on for a host. Turning it back on removes every entry that

@@ -51,10 +51,16 @@ fn with_page(
 impl WebViewDelegate for Delegate {
     fn show_console_message(
         &self,
-        _webview: WebView,
+        webview: WebView,
         level: servo::ConsoleLogLevel,
         message: String,
     ) {
+        if let Some(report) = linktree::logins::LoginReport::from_console_message(&message) {
+            with_page(webview, move |app, window, _, page| {
+                crate::passwords::offer_to_save(app, window, page, report);
+            });
+            return;
+        }
         // Tests of the automation build read what pages log.
         if cfg!(feature = "automation") {
             eprintln!("console {level:?}: {message}");
@@ -154,6 +160,9 @@ impl WebViewDelegate for Delegate {
                 let Some(script) = crate::ad_blocker::hiding_script(app, &page.webview)
             {
                 page.webview.evaluate_javascript(script, |_| {});
+            }
+            if status == LoadStatus::Complete {
+                crate::passwords::fill(app, page);
             }
             page.is_loading.set(matches!(
                 status,

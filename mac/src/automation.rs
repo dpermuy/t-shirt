@@ -451,6 +451,18 @@ fn run(app: &App, line: &str) {
             );
         },
         ("state", _) => print_state(app),
+        ("logins", _) => {
+            let logins: Vec<_> = crate::passwords::saved(app)
+                .iter()
+                .map(|login| format!("{} {}", login.host, login.username))
+                .collect();
+            println!("logins {}", logins.join(", "));
+        },
+        ("forgetlogins", _) => {
+            for login in crate::passwords::saved(app) {
+                crate::passwords::forget(app, &login);
+            }
+        },
         ("importbookmarks", [index]) => crate::bookmark_import::import(*index as usize),
         ("browsers", _) => {
             let names: Vec<_> = crate::bookmark_import::browsers()
