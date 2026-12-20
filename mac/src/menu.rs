@@ -111,6 +111,7 @@ pub fn install(app: &App) {
             Command::EditName,
             Command::SetIcon,
             Command::ToggleLock,
+            Command::ToggleMute,
         ],
         &[Command::Delete, Command::DeleteBranch, Command::UndoDelete],
     ] {

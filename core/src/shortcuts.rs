@@ -149,6 +149,7 @@ commands! {
     EditName, "Edit Name", "main+shift+l", true;
     SetIcon, "Set Icon", "", true;
     ToggleLock, "Lock or Unlock Tee", "main+shift+k", true;
+    ToggleMute, "Mute or Unmute Tee", "main+control+m", true;
     Delete, "Delete Tee", "main+w", true;
     DeleteBranch, "Delete Tee and Subtees", "main+shift+w", true;
     UndoDelete, "Undo Delete Tee", "main+shift+t", true;

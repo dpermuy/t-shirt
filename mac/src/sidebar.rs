@@ -474,6 +474,7 @@ impl Sidebar {
             playback: page
                 .as_ref()
                 .map_or(Playback::None, |page| page.playback.get()),
+            muted: page.as_ref().is_some_and(|page| page.muted.get()),
             icon: app.icons.get(&node.url),
         };
         let editor = self
@@ -898,6 +899,14 @@ impl Sidebar {
             true => "Unlock",
             false => "Lock",
         };
+        let is_muted = window.page(ids[0]).is_some_and(|page| page.muted.get());
+        let mute_title = match is_muted {
+            true => "Unmute",
+            false => "Mute",
+        };
+        add(mute_title, window.page(ids[0]).is_some(), |app, window, ids| {
+            window.toggle_mute(app, ids[0]);
+        });
         add(lock_title, true, |app, window, ids| {
             window.edit(app, |library| library.toggle_lock(ids[0]));
         });

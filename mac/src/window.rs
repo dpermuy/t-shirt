@@ -441,6 +441,17 @@ impl BrowserWindow {
         self.sidebar.forward.setEnabled(can_go_forward);
     }
 
+    /// Mute the page of a row, or let it be heard again.
+    pub fn toggle_mute(self: &Rc<Self>, app: &App, id: NodeId) {
+        let Some(page) = self.page(id) else {
+            return;
+        };
+        let muted = !page.muted.get();
+        page.muted.set(muted);
+        page.webview.set_audio_muted(muted);
+        self.sidebar.update_row(app, self, id);
+    }
+
     /// Rows were dragged to a place. Tees dragged into the bookmarks stay where they are, and the
     /// bookmarks get a copy; anything else moves.
     pub fn drop_rows(self: &Rc<Self>, app: &App, ids: &[NodeId], place: linktree::Place) {
