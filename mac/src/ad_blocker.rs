@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use linktree::blocker::{Blocker, FILTER_LISTS};
+use linktree::blocker::{Blocker, FILTER_LISTS, SCRIPTLETS};
 use servo::{WebResourceRequest, WebView};
 
 use crate::app::App;
@@ -53,7 +53,11 @@ fn prepare(folder: PathBuf, force: bool) {
     let spawned = std::thread::Builder::new()
         .name("AdBlocker".into())
         .spawn(move || {
-            let result = read_lists(&folder, force).map(|lists| Blocker::new(&lists));
+            let result = read_lists(&folder, force).map(|mut lists| {
+                // The last file is that of the scriptlets.
+                let scriptlets = lists.pop();
+                Blocker::new(&lists, scriptlets.as_deref())
+            });
             PREPARING.store(false, Ordering::Release);
             run_loop::defer_from_any_thread(move |app| {
                 let status = match result {
@@ -84,7 +88,7 @@ fn prepare(folder: PathBuf, force: bool) {
 fn read_lists(folder: &Path, force: bool) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
     let mut lists = Vec::new();
-    for (name, url) in FILTER_LISTS {
+    for (name, url) in FILTER_LISTS.iter().chain([&SCRIPTLETS]) {
         let file = folder.join(format!("{name}.txt"));
         let age = std::fs::metadata(&file)
             .and_then(|data| data.modified())
@@ -197,18 +201,26 @@ pub fn hiding_script(app: &App, webview: &WebView) -> Option<String> {
     if !is_on_for(app, &page_url.host_str()?.to_ascii_lowercase()) {
         return None;
     }
-    let selectors = BLOCKER.with_borrow(|blocker| {
-        blocker
-            .as_ref()
-            .map(|blocker| blocker.hidden_elements(page_url.as_str()))
+    let (selectors, page_script) = BLOCKER.with_borrow(|blocker| {
+        blocker.as_ref().map(|blocker| {
+            (
+                blocker.hidden_elements(page_url.as_str()),
+                blocker.page_script(page_url.as_str()),
+            )
+        })
     })?;
-    if selectors.is_empty() {
+    if selectors.is_empty() && page_script.is_empty() {
         return None;
     }
-    let css = format!("{} {{ display: none !important; }}", selectors.join(",\n"));
-    let css = serde_json::to_string(&css).ok()?;
-    Some(format!(
-        "(() => {{ const style = document.createElement('style'); \
-         style.textContent = {css}; (document.head || document.documentElement).appendChild(style); }})()"
-    ))
+    let mut script = page_script;
+    if !selectors.is_empty() {
+        let css = format!("{} {{ display: none !important; }}", selectors.join(",\n"));
+        let css = serde_json::to_string(&css).ok()?;
+        script.push_str(&format!(
+            "\n;(() => {{ const style = document.createElement('style'); \
+             style.textContent = {css}; \
+             (document.head || document.documentElement).appendChild(style); }})();"
+        ));
+    }
+    Some(script)
 }
