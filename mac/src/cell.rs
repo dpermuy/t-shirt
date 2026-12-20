@@ -56,7 +56,19 @@ define_class!(
             let top = (size.height - ROW_HEIGHT).max(0.0);
             let shape = rect(8.0, top + 1.0, size.width - 16.0, ROW_HEIGHT - 2.0);
             crate::theme::selection().setFill();
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, 6.0, 6.0).fill();
+            let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, 6.0, 6.0);
+            path.fill();
+            // In a collapsed sidebar, the current row is outlined too, to tell it from the row
+            // the pointer is on.
+            let is_compact = self.subviews().iter().any(|view| {
+                view.downcast_ref::<RowCell>()
+                    .is_some_and(|cell| cell.ivars().is_compact.get())
+            });
+            if is_compact {
+                crate::theme::accent().colorWithAlphaComponent(0.7).setStroke();
+                path.setLineWidth(1.0);
+                path.stroke();
+            }
         }
     }
 );
@@ -162,6 +174,21 @@ define_class!(
             self.set_hovered(is_hovered);
         }
 
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _: NSRect) {
+            // The row the pointer is on, unless it is selected and shows that instead.
+            let is_selected = unsafe { self.superview() }
+                .and_then(|view| view.downcast::<NSTableRowView>().ok())
+                .is_some_and(|row| row.isSelected());
+            if self.ivars().is_hovered.get() && !is_selected && self.ivars().node.get().is_some() {
+                let size = self.bounds().size;
+                let top = (size.height - ROW_HEIGHT).max(0.0);
+                let shape = rect(0.0, top + 1.0, size.width, ROW_HEIGHT - 2.0);
+                crate::theme::hover().setFill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, 6.0, 6.0).fill();
+            }
+        }
+
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _: &NSEvent) {
             self.set_hovered(true);
@@ -229,7 +256,12 @@ impl RowCell {
             lock: cell_button("lock.fill", "Locked", CellAction::Lock, mtm),
             add: cell_button("plus", "New Subtee", CellAction::Add, mtm),
             more: cell_button("ellipsis", "More", CellAction::More, mtm),
-            close: cell_button("xmark", "Delete", CellAction::Close, mtm),
+            close: {
+                let close = cell_button("xmark", "Delete", CellAction::Close, mtm);
+                // A collapsed sidebar shows it smaller, in the corner of the icon.
+                close.setImageScaling(NSImageScaling::ScaleProportionallyDown);
+                close
+            },
             editor: RefCell::default(),
             divider: {
                 let divider = NSBox::new(mtm);
@@ -269,6 +301,10 @@ impl RowCell {
         parts.has_arrow.set(content.has_children);
         parts.is_project.set(is_project);
         parts.is_compact.set(content.is_compact);
+        match content.is_compact {
+            true => ui::set_symbol(&parts.close, "xmark.circle.fill", "Close"),
+            false => ui::set_symbol(&parts.close, "xmark", "Delete"),
+        }
 
         let (symbol, help) = match (content.has_children, content.is_expanded) {
             (true, true) => ("chevron.down", "Collapse"),
@@ -377,9 +413,17 @@ impl RowCell {
         if parts.is_compact.get() {
             // Only the icon, in the middle, with what plays as a badge on it.
             let center = size.width / 2.0;
-            for part in [&parts.arrow, &parts.add, &parts.more, &parts.close] {
+            for part in [&parts.arrow, &parts.add, &parts.more] {
                 part.setHidden(true);
             }
+            // Closing, in the corner, while the pointer is on the row.
+            let is_editing = parts.editor.borrow().is_some();
+            parts
+                .close
+                .setHidden(!parts.is_hovered.get() || is_editing || parts.is_project.get());
+            parts
+                .close
+                .setFrame(rect(center + 7.0, middle(20.0) - 3.0, 12.0, 12.0));
             parts.label.setHidden(true);
             parts
                 .icon
@@ -454,9 +498,10 @@ impl RowCell {
         }
     }
 
-    fn set_hovered(&self, is_hovered: bool) {
+    pub fn set_hovered(&self, is_hovered: bool) {
         if self.ivars().is_hovered.replace(is_hovered) != is_hovered {
             self.place_parts();
+            self.setNeedsDisplay(true);
         }
     }
 

@@ -110,3 +110,9 @@ part!(
     |colors| ns_color(colors.accent, 0.3),
     || NSColor::labelColor().colorWithAlphaComponent(0.11)
 );
+part!(
+    /// The shape behind a row the pointer is on.
+    hover,
+    |colors| ns_color(colors.foreground, 0.08),
+    || NSColor::labelColor().colorWithAlphaComponent(0.06)
+);
