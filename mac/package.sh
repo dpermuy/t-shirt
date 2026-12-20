@@ -16,17 +16,10 @@ readonly destination="${1:-target/release}"
 readonly app="${destination}/T-Shirt.app"
 readonly bundle="ports/tee/mac/bundle"
 
-# Homebrew's cargo ignores the version of Rust that Servo asks for.
+# Homebrew's cargo ignores the version of Rust that the repository asks for.
 if [[ -x "${HOME}/.cargo/bin/cargo" ]]; then
     export PATH="${HOME}/.cargo/bin:${PATH}"
 fi
-# Audio and video need the official GStreamer 1.28 for macOS, from gstreamer.freedesktop.org.
-readonly gstreamer="/Library/Frameworks/GStreamer.framework/Versions/1.0"
-if [[ ! -x "${gstreamer}/bin/pkg-config" ]]; then
-    echo "GStreamer is not installed. See ports/tee/README.md." >&2
-    exit 1
-fi
-export PATH="${gstreamer}/bin:${PATH}"
 cargo build --release --package t-shirt
 
 rm -rf "${app}"
@@ -48,27 +41,15 @@ else
 fi
 strip -x -o "${app}/Contents/MacOS/t-shirt" target/release/t-shirt
 
-ports/tee/mac/bundle_gstreamer.py "${app}"
-# GStreamer's MSE library deadlocks on pages with separate audio and video, such as YouTube: the app
-# gets a copy with the fix.
-ports/tee/mac/build_gstmse.sh "${app}/Contents/MacOS/lib/libgstmse-1.0.0.dylib"
-
-# The app must not depend on anything that is only installed on this Mac.
-for binary in "${app}/Contents/MacOS/t-shirt" "${app}/Contents/MacOS/lib/"*.dylib; do
-    if otool -L "${binary}" | tail -n +2 |
-        grep -v -E '^\s+(/usr/lib/|/System/Library/|@rpath/)'; then
-        echo "${binary} needs the libraries above, which are not part of macOS." >&2
-        exit 1
-    fi
-done
-if otool -l "${app}/Contents/MacOS/t-shirt" "${app}/Contents/MacOS/lib/"*.dylib |
-    grep -E '^\s+path /' | grep -v -E 'path /(usr/lib|System/Library)/'; then
-    echo "The app searches the folders above for libraries." >&2
+# The app must not depend on anything that is only installed on this Mac: pages are shown by the
+# WebKit that comes with macOS.
+binary="${app}/Contents/MacOS/t-shirt"
+if otool -L "${binary}" | tail -n +2 | grep -v -E '^\s+(/usr/lib/|/System/Library/)'; then
+    echo "${binary} needs the libraries above, which are not part of macOS." >&2
     exit 1
 fi
 
 # This signature is enough for this Mac. Giving the app to others needs a developer account.
-codesign --force --sign - "${app}/Contents/MacOS/lib/"*.dylib
 codesign --force --sign - "${app}"
 codesign --verify --strict "${app}"
 echo "Created ${app} ($(du -sh "${app}" | cut -f1 | tr -d ' '))"
