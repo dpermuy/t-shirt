@@ -11,8 +11,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSButton, NSColor, NSControl, NSEvent, NSEventModifierFlags,
-    NSFont, NSImage, NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem, NSPasteboard,
+    NSAlert, NSAlertFirstButtonReturn, NSButton, NSColor, NSControl, NSFont, NSImage,
+    NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem, NSPasteboard,
     NSPasteboardTypeString, NSTextField, NSView, NSWindow,
 };
 use objc2_foundation::{
@@ -247,12 +247,6 @@ pub fn open_externally(url: &str) {
     if let Some(url) = NSURL::URLWithString(&string(url)) {
         objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url);
     }
-}
-
-pub fn has_command(event: &NSEvent) -> bool {
-    event
-        .modifierFlags()
-        .contains(NSEventModifierFlags::Command)
 }
 
 define_class!(

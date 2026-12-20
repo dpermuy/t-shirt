@@ -50,11 +50,6 @@ define_class!(
             });
         }
 
-        #[unsafe(method(windowDidExitFullScreen:))]
-        fn did_exit_full_screen(&self, _: &NSNotification) {
-            self.later(|_, window| window.did_exit_fullscreen());
-        }
-
         #[unsafe(method(windowDidEndLiveResize:))]
         fn did_end_live_resize(&self, _: &NSNotification) {
             self.later(|app, _| app.save_windows());
