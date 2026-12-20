@@ -4,6 +4,8 @@
 
 //! The ad blocker: which requests of a page to leave out, by filter lists such as EasyList.
 
+use std::collections::{HashMap, HashSet};
+
 use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
@@ -120,15 +122,25 @@ impl Blocker {
 pub fn content_rules(lists: &[String], size: usize) -> Vec<String> {
     use adblock::content_blocking::{CbRule, CbType};
 
+    // The crate turns a cosmetic exception such as `site.example#@#svg` into a rule that hides
+    // svg on every other site, so the exceptions are taken out here and applied to the hiding
+    // rules they are about instead.
+    let mut unhidden = CosmeticExceptions::default();
     let mut filters = FilterSet::new(true);
     for list in lists {
-        filters.add_filter_list(list.clone(), ParseOptions::default());
+        let list = list
+            .lines()
+            .filter(|line| !unhidden.add(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        filters.add_filter_list(list, ParseOptions::default());
     }
     let Ok((rules, _)) = filters.into_content_blocking() else {
         return Vec::new();
     };
     let (exceptions, blocks): (Vec<CbRule>, Vec<CbRule>) = rules
         .into_iter()
+        .filter_map(|rule| unhidden.apply(rule))
         .partition(|rule| matches!(rule.action.typ, CbType::IgnorePreviousRules));
     blocks
         .chunks(size.max(1))
@@ -137,6 +149,75 @@ pub fn content_rules(lists: &[String], size: usize) -> Vec<String> {
             serde_json::to_string(&list).ok()
         })
         .collect()
+}
+
+/// The cosmetic exceptions of filter lists: the elements each one lets some sites, or every
+/// site, show.
+#[derive(Default)]
+struct CosmeticExceptions {
+    everywhere: HashSet<String>,
+    on_sites: HashMap<String, Vec<String>>,
+}
+
+impl CosmeticExceptions {
+    /// Keep the line if it is a plain cosmetic exception, saying whether it was one.
+    fn add(&mut self, line: &str) -> bool {
+        let Some((sites, selector)) = line.trim().split_once("#@#") else {
+            return false;
+        };
+        if sites.contains(['#', '~', '/']) || selector.is_empty() || selector.starts_with('+') {
+            return false;
+        }
+        if sites.is_empty() {
+            self.everywhere.insert(selector.to_owned());
+        } else {
+            self.on_sites
+                .entry(selector.to_owned())
+                .or_default()
+                .extend(
+                    sites
+                        .split(',')
+                        .filter(|site| !site.is_empty())
+                        .map(|site| format!("*{site}")),
+                );
+        }
+        true
+    }
+
+    /// The rule with the sites that may show what it hides taken out of it, or none if no site
+    /// is left for it to hide anything on.
+    fn apply(
+        &self,
+        mut rule: adblock::content_blocking::CbRule,
+    ) -> Option<adblock::content_blocking::CbRule> {
+        use adblock::content_blocking::CbType;
+
+        if !matches!(rule.action.typ, CbType::CssDisplayNone) {
+            return Some(rule);
+        }
+        let selector = rule.action.selector.as_deref()?;
+        if self.everywhere.contains(selector) {
+            return None;
+        }
+        let Some(sites) = self.on_sites.get(selector) else {
+            return Some(rule);
+        };
+        let trigger = &mut rule.trigger;
+        if let Some(if_domain) = trigger.if_domain.as_mut() {
+            if_domain.retain(|site| !sites.contains(site));
+            if if_domain.is_empty() {
+                return None;
+            }
+        } else {
+            let unless_domain = trigger.unless_domain.get_or_insert_with(Vec::new);
+            for site in sites {
+                if !unless_domain.contains(site) {
+                    unless_domain.push(site.clone());
+                }
+            }
+        }
+        Some(rule)
+    }
 }
 
 #[cfg(test)]
@@ -180,6 +261,33 @@ mod tests {
                 .contains("console.log('hello')")
         );
         assert!(blocker.page_script("https://other.example/").is_empty());
+    }
+
+    #[test]
+    fn keeps_cosmetic_exceptions_as_exceptions_for_webkit() {
+        // An exception lets a site show what the lists hide elsewhere. On its own it hides
+        // nothing anywhere: "show svg on redtube" must not become "hide svg everywhere else".
+        let lists =
+            ["##.ad\nexample.com#@#.ad\nredtube.com#@#svg\n#@#.banner\n##.banner\n".to_owned()];
+        let rules: Vec<serde_json::Value> = content_rules(&lists, usize::MAX)
+            .iter()
+            .flat_map(|chunk| serde_json::from_str::<Vec<serde_json::Value>>(chunk).unwrap())
+            .filter(|rule| rule["action"]["type"] == "css-display-none")
+            .collect();
+        let hiding = |selector: &str| -> Vec<&serde_json::Value> {
+            rules
+                .iter()
+                .filter(|rule| rule["action"]["selector"] == selector)
+                .collect()
+        };
+        assert!(hiding("svg").is_empty(), "{rules:?}");
+        assert!(hiding(".banner").is_empty(), "{rules:?}");
+        let ad = hiding(".ad");
+        assert_eq!(ad.len(), 1, "{rules:?}");
+        assert_eq!(
+            ad[0]["trigger"]["unless-domain"],
+            serde_json::json!(["*example.com"])
+        );
     }
 
     #[test]
