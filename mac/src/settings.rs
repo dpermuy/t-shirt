@@ -8,16 +8,18 @@ use std::cell::RefCell;
 use std::ptr::NonNull;
 
 use block2::RcBlock;
+use linktree::theme::{CUSTOM_THEME, Colors, CustomTheme, DEFAULT_THEME, Rgb, THEMES};
 use linktree::{Command, SEARCH_ENGINES, Shortcut, Shortcuts};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSButton, NSButtonType, NSColor, NSControlStateValueOn, NSEvent,
-    NSEventMask, NSEventModifierFlags, NSPopUpButton, NSScrollView, NSTabView, NSTabViewItem,
-    NSTextDelegate, NSTextView, NSTextViewDelegate, NSWindow, NSWindowStyleMask,
+    NSBackingStoreType, NSBezierPath, NSButton, NSButtonType, NSColor, NSColorWell,
+    NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSImage, NSPopUpButton,
+    NSScrollView, NSTabView, NSTabViewItem, NSTextDelegate, NSTextView, NSTextViewDelegate,
+    NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSNotification, NSObject, ns_string};
+use objc2_foundation::{NSNotification, NSObject, NSRect, NSSize, ns_string};
 
 use crate::app::App;
 use crate::run_loop::defer;
@@ -138,9 +140,9 @@ pub fn show(app: &App) {
 
 /// The tabs of the window, in order.
 const GENERAL: usize = 0;
-const EXTENSIONS: usize = 2;
-const PASSWORDS: usize = 3;
-const SHORTCUTS: usize = 4;
+const EXTENSIONS: usize = 3;
+const PASSWORDS: usize = 4;
+const SHORTCUTS: usize = 5;
 
 /// The height of what each tab shows.
 const HEIGHT: f64 = 440.0;
@@ -251,6 +253,105 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         "T-Shirt also looks for a new version every time it starts.",
         top + 32.0,
     );
+
+    // Appearance
+    let appearance = LayoutView::new(mtm);
+    name(&appearance, "Theme", 24.0);
+    let themes = NSPopUpButton::new(mtm);
+    let names = std::iter::once(DEFAULT_THEME)
+        .chain(THEMES.iter().map(|(name, _)| *name))
+        .chain([CUSTOM_THEME]);
+    for (index, name) in names.enumerate() {
+        themes.addItemWithTitle(&ui::string(name));
+        let colors = match name {
+            DEFAULT_THEME => None,
+            CUSTOM_THEME => Some(settings.custom_theme.colors()),
+            name => Some(Colors::named(name)),
+        };
+        if let Some(item) = themes.itemAtIndex(index as isize) {
+            item.setImage(Some(&swatch(colors.flatten(), name == CUSTOM_THEME)));
+        }
+    }
+    let chosen = match settings.theme_colors() {
+        Some(_) => settings.theme.as_str(),
+        None => DEFAULT_THEME,
+    };
+    themes.selectItemWithTitle(&ui::string(chosen));
+    themes.setFrame(rect(INNER - LEFT - 220.0, 20.0, 220.0, 26.0));
+    appearance.addSubview(&themes);
+    text(
+        &appearance,
+        "Colors the sidebar and notes. Sites keep their own colors.",
+        54.0,
+    );
+    let wells = [(); 3].map(|()| NSColorWell::new(mtm));
+    let shown = settings
+        .theme_colors()
+        .or_else(|| settings.custom_theme.colors());
+    show_theme_colors(&wells, shown);
+    for (index, (title, well)) in ["Background", "Foreground", "Accent"]
+        .iter()
+        .zip(&wells)
+        .enumerate()
+    {
+        let top = 96.0 + 40.0 * index as f64;
+        name(&appearance, title, top + 4.0);
+        well.setFrame(rect(INNER - LEFT - 60.0, top, 60.0, 26.0));
+        appearance.addSubview(well);
+    }
+    text(
+        &appearance,
+        "Changing a color makes the theme your own, as Custom.",
+        96.0 + 40.0 * 3.0 + 4.0,
+    );
+    {
+        let wells = wells.clone();
+        ui::on_action(&themes, move |sender| {
+            let Some(name) = sender
+                .downcast_ref::<NSPopUpButton>()
+                .and_then(|button| button.titleOfSelectedItem())
+                .map(|name| name.to_string())
+            else {
+                return;
+            };
+            let wells = wells.clone();
+            defer(move |app| {
+                app.change_settings(|settings| {
+                    if name == CUSTOM_THEME && settings.custom_theme.colors().is_none() {
+                        let from = settings.theme_colors().or_else(|| well_colors(&wells));
+                        settings.custom_theme = from.map(CustomTheme::new).unwrap_or_default();
+                    }
+                    settings.theme = name;
+                });
+                let settings = app.settings();
+                show_theme_colors(
+                    &wells,
+                    settings
+                        .theme_colors()
+                        .or_else(|| settings.custom_theme.colors()),
+                );
+            });
+        });
+    }
+    for well in &wells {
+        let wells = wells.clone();
+        let themes = themes.clone();
+        ui::on_action(well, move |_| {
+            let Some(colors) = well_colors(&wells) else {
+                return;
+            };
+            themes.selectItemWithTitle(&ui::string(CUSTOM_THEME));
+            if let Some(item) = themes.selectedItem() {
+                item.setImage(Some(&swatch(Some(colors), true)));
+            }
+            defer(move |app| {
+                app.change_settings(|settings| {
+                    settings.theme = CUSTOM_THEME.to_owned();
+                    settings.custom_theme = CustomTheme::new(colors);
+                });
+            });
+        });
+    }
 
     // Links
     let links = LayoutView::new(mtm);
@@ -456,6 +557,7 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     let tabs = NSTabView::new(mtm);
     let tabs_and_views = [
         ("General", general),
+        ("Appearance", appearance),
         ("Links", links),
         ("Extensions", extensions),
         ("Passwords", passwords),
@@ -473,6 +575,74 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     content.addSubview(&tabs);
     window.setContentView(Some(&content));
     window
+}
+
+/// A picture of a theme's colors for the list of themes: its background, foreground and accent
+/// as dots. The default theme shows the system's, and a custom one not yet made shows rings.
+fn swatch(colors: Option<Colors>, is_custom: bool) -> Retained<NSImage> {
+    let draw = RcBlock::new(move |_: NSRect| -> Bool {
+        let fills: [Option<Retained<NSColor>>; 3] = match colors {
+            Some(colors) => [colors.background, colors.foreground, colors.accent]
+                .map(|color| Some(crate::theme::ns_color(color, 1.0))),
+            None if is_custom => [None, None, None],
+            None => [
+                Some(NSColor::windowBackgroundColor()),
+                Some(NSColor::labelColor()),
+                Some(NSColor::controlAccentColor()),
+            ],
+        };
+        for (index, fill) in fills.iter().enumerate() {
+            let dot = rect(1.0 + 13.0 * index as f64, 1.0, 10.0, 10.0);
+            let path = NSBezierPath::bezierPathWithOvalInRect(dot);
+            if let Some(fill) = fill {
+                fill.setFill();
+                path.fill();
+            }
+            NSColor::labelColor()
+                .colorWithAlphaComponent(0.3)
+                .setStroke();
+            path.setLineWidth(0.5);
+            path.stroke();
+        }
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(38.0, 12.0), false, &draw)
+}
+
+/// Show a theme's colors in the color wells, or the system's for the default theme.
+fn show_theme_colors(wells: &[Retained<NSColorWell>; 3], colors: Option<Colors>) {
+    let shown = match colors {
+        Some(colors) => [colors.background, colors.foreground, colors.accent]
+            .map(|color| crate::theme::ns_color(color, 1.0)),
+        None => [
+            NSColor::windowBackgroundColor(),
+            NSColor::labelColor(),
+            NSColor::controlAccentColor(),
+        ],
+    };
+    for (well, color) in wells.iter().zip(shown) {
+        well.setColor(&color);
+    }
+}
+
+/// The colors the color wells show.
+fn well_colors(wells: &[Retained<NSColorWell>; 3]) -> Option<Colors> {
+    let rgb = |well: &NSColorWell| {
+        let color = well
+            .color()
+            .colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())?;
+        let part = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Some(Rgb(
+            part(color.redComponent()),
+            part(color.greenComponent()),
+            part(color.blueComponent()),
+        ))
+    };
+    Some(Colors {
+        background: rgb(&wells[0])?,
+        foreground: rgb(&wells[1])?,
+        accent: rgb(&wells[2])?,
+    })
 }
 
 /// Show the settings again after something changed all of them.

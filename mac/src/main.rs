@@ -47,6 +47,7 @@ mod run_loop;
 mod settings;
 #[cfg(target_os = "macos")]
 mod sidebar;
+mod theme;
 #[cfg(target_os = "macos")]
 mod suggestions;
 #[cfg(target_os = "macos")]

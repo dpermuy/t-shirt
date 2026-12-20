@@ -82,7 +82,7 @@ impl Panel {
         };
         let title = ui::label(title, 11.0, mtm);
         title.setFont(Some(&crate::ui::bold_font(11.0)));
-        title.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        title.setTextColor(Some(&crate::theme::secondary()));
         view.addSubview(&title);
         let close = command_button("xmark", "Close", close, mtm);
         view.addSubview(&close);
@@ -95,7 +95,7 @@ impl Panel {
             });
             field.setSendsWholeSearchString(true);
             let count = ui::label("", 11.0, mtm);
-            count.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            count.setTextColor(Some(&crate::theme::secondary()));
             let previous = command_button("chevron.up", "Previous", Command::FindPrevious, mtm);
             let next = command_button("chevron.down", "Next", Command::FindNext, mtm);
             view.addSubview(&field);
@@ -215,7 +215,7 @@ fn show_items(
     let mut rows = Vec::new();
     if items.is_empty() {
         let label = ui::label(empty, 12.0, mtm);
-        label.setTextColor(Some(&NSColor::tertiaryLabelColor()));
+        label.setTextColor(Some(&crate::theme::tertiary()));
         list.addSubview(&label);
         label.setFrame(rect(14.0, 8.0, 200.0, 16.0));
     }
@@ -225,7 +225,7 @@ fn show_items(
         let detail = ui::label(&item.detail, 10.5, mtm);
         let color = match item.is_problem {
             true => NSColor::systemRedColor(),
-            false => NSColor::secondaryLabelColor(),
+            false => crate::theme::secondary(),
         };
         detail.setTextColor(Some(&color));
         let button = NSButton::new(mtm);

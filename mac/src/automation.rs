@@ -379,6 +379,22 @@ fn run(app: &App, line: &str) {
             println!("{titles:?}");
         },
         ("closewindow", _) => ns_window.performClose(None),
+        ("theme", _) => {
+            // Choose a theme by name, or make a custom one from three colors.
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let rest = rest.trim().to_owned();
+            app.change_settings(|settings| match words[..] {
+                [background, foreground, accent] if background.starts_with('#') => {
+                    settings.theme = linktree::theme::CUSTOM_THEME.to_owned();
+                    settings.custom_theme = linktree::theme::CustomTheme {
+                        background: background.to_owned(),
+                        foreground: foreground.to_owned(),
+                        accent: accent.to_owned(),
+                    };
+                },
+                _ => settings.theme = rest,
+            });
+        },
         ("settingstab", [index]) => {
             let panel = app.panels.borrow().last().map(|(_, window)| window.clone());
             let tabs = panel

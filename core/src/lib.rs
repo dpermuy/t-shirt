@@ -19,6 +19,7 @@ mod outline;
 mod settings;
 mod shortcuts;
 mod store;
+pub mod theme;
 mod tree;
 pub mod update;
 

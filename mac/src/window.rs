@@ -18,9 +18,9 @@ use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton,
-    NSColor, NSSplitView, NSSplitViewDividerStyle, NSTextField, NSTextView,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindow, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSSplitView, NSSplitViewDividerStyle, NSTextField, NSTextView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSRange, NSSize, ns_string};
 use objc2_web_kit::WKWebViewConfiguration;
@@ -87,6 +87,9 @@ pub struct BrowserWindow {
     sidebar_hidden: Cell<bool>,
     /// Where the list was scrolled to when the app quit.
     initial_scroll: Cell<Option<f64>>,
+    /// What fills the sidebar and the page pane with the theme's background, in place of the
+    /// system's materials.
+    theme_fills: [Retained<objc2_app_kit::NSBox>; 2],
 }
 
 /// The editor of a note.
@@ -133,12 +136,16 @@ impl BrowserWindow {
         effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         effect.setState(NSVisualEffectState::FollowsWindowActiveState);
         let sidebar = Sidebar::new(mtm);
+        let sidebar_fill = theme_fill(mtm);
+        fill(&effect, &sidebar_fill);
         fill(&effect, &sidebar.view);
 
         let backdrop = NSVisualEffectView::new(mtm);
         backdrop.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
         backdrop.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         let content = LayoutView::new(mtm);
+        let page_fill = theme_fill(mtm);
+        fill(&backdrop, &page_fill);
         fill(&backdrop, &content);
         let page_view = PageView::new(mtm);
         let strip = LayoutView::new(mtm);
@@ -188,14 +195,9 @@ impl BrowserWindow {
             page_pane: backdrop.clone(),
             sidebar_hidden: Cell::new(state.sidebar_hidden),
             initial_scroll: Cell::new(Some(state.scroll)),
+            theme_fills: [sidebar_fill, page_fill],
         });
         if is_private {
-            // Private windows look dark, as in other browsers.
-            // SAFETY: The name is a constant of AppKit.
-            let dark = objc2_app_kit::NSAppearance::appearanceNamed(unsafe {
-                objc2_app_kit::NSAppearanceNameDarkAqua
-            });
-            objc2_app_kit::NSAppearanceCustomization::setAppearance(&*window.ns, dark.as_deref());
             window.ns.setTitle(ns_string!("Private"));
             window.sidebar.private_label.setHidden(false);
         }
@@ -313,6 +315,30 @@ impl BrowserWindow {
         });
         self.sidebar.set_has_title_bar(show_title);
         self.sidebar.update_shortcuts(app);
+        self.apply_theme(app);
+    }
+
+    /// Draw the window in the colors of the chosen theme, or the system's.
+    fn apply_theme(&self, app: &App) {
+        let colors = app.library.borrow().settings().theme_colors();
+        crate::theme::set(colors);
+        for fill in &self.theme_fills {
+            fill.setHidden(colors.is_none());
+        }
+        // Private windows look dark, as in other browsers. Pages follow the window, so that
+        // sites keep following the system's light or dark mode whatever the theme.
+        objc2_app_kit::NSAppearanceCustomization::setAppearance(
+            &*self.ns,
+            appearance(self.is_private.then_some(true)).as_deref(),
+        );
+        // The sidebar's own controls look as they do in dark mode on dark themes.
+        objc2_app_kit::NSAppearanceCustomization::setAppearance(
+            &*self.sidebar_pane,
+            appearance(colors.map(|colors| colors.is_dark())).as_deref(),
+        );
+        if let Some(view) = self.ns.contentView() {
+            redraw(&view);
+        }
     }
 
     pub fn state(&self, _app: &App) -> WindowState {
@@ -1088,6 +1114,36 @@ impl BrowserWindow {
 }
 
 /// Make a view cover the one that it is added to.
+/// The system's dark or light look, or none to follow what a view is in.
+fn appearance(is_dark: Option<bool>) -> Option<Retained<objc2_app_kit::NSAppearance>> {
+    // SAFETY: The names are constants of AppKit.
+    objc2_app_kit::NSAppearance::appearanceNamed(unsafe {
+        match is_dark? {
+            true => objc2_app_kit::NSAppearanceNameDarkAqua,
+            false => objc2_app_kit::NSAppearanceNameAqua,
+        }
+    })
+}
+
+/// A view filled with the theme's background.
+fn theme_fill(mtm: MainThreadMarker) -> Retained<objc2_app_kit::NSBox> {
+    let fill = objc2_app_kit::NSBox::new(mtm);
+    fill.setBoxType(objc2_app_kit::NSBoxType::Custom);
+    fill.setBorderWidth(0.0);
+    fill.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
+    fill.setFillColor(&crate::theme::background());
+    fill.setHidden(true);
+    fill
+}
+
+/// Draw a view and everything in it again, for colors that changed.
+fn redraw(view: &objc2_app_kit::NSView) {
+    view.setNeedsDisplay(true);
+    for inside in view.subviews() {
+        redraw(&inside);
+    }
+}
+
 pub fn fill(outside: &objc2_app_kit::NSView, inside: &objc2_app_kit::NSView) {
     inside.setFrame(outside.bounds());
     inside.setAutoresizingMask(
@@ -1116,7 +1172,7 @@ impl NoteView {
         text.setRichText(false);
         text.setAllowsUndo(true);
         text.setFont(Some(&crate::ui::font(15.0, 0.0)));
-        text.setTextColor(Some(&NSColor::labelColor()));
+        text.setTextColor(Some(&crate::theme::foreground()));
         text.setAutomaticQuoteSubstitutionEnabled(false);
         text.setAutomaticDashSubstitutionEnabled(false);
         text.setSelectedRange(NSRange::new(0, 0));
