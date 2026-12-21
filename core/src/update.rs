@@ -4,8 +4,10 @@
 
 //! Deciding whether a newer T-Shirt has been released.
 //!
-//! Every release on GitHub is tagged `v<version>-<build>`, where the build number counts up by
-//! one with every release, and carries the app as a zip with its SHA-256 next to it.
+//! Every release on GitHub is tagged `v<major>.<minor>.<patch>`, and carries the app as a zip
+//! with its SHA-256 next to it. Small changes count up the patch, larger ones the minor and
+//! major versions. The releases before 1.0.0 were tagged `v0.1.0-<build>` and told apart by
+//! their build numbers, which count up by one with every release.
 
 use serde::Deserialize;
 
@@ -16,7 +18,10 @@ pub const RELEASES: &str = "https://api.github.com/repos/dpermuy/t-shirt/release
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Update {
     pub tag: String,
-    pub build: u32,
+    /// The version that the app of the release has, such as `1.0.1`.
+    pub version: String,
+    /// The build number of a release from before 1.0.0, which was part of its tag.
+    pub build: Option<u32>,
     /// Where to download the zipped app.
     pub archive: String,
     /// Where to download the SHA-256 of the zip.
@@ -44,27 +49,46 @@ struct Asset {
     browser_download_url: String,
 }
 
-/// The build number in a tag such as `v0.1.0-4`.
-pub fn build_of_tag(tag: &str) -> Option<u32> {
-    let (version, build) = tag.strip_prefix('v')?.rsplit_once('-')?;
-    if version.is_empty() || build.starts_with('+') {
-        return None;
-    }
-    build.parse().ok()
+/// The app that is running.
+#[derive(Clone, Copy, Debug)]
+pub struct Running<'a> {
+    /// Its version, such as `1.0.0`.
+    pub version: &'a str,
+    /// Its build number. Build 0 is a build of somebody's own, which is never replaced.
+    pub build: u32,
 }
 
-/// The update that GitHub's answer about the latest release offers to an app of build
-/// `running_build`, if any. Build 0 is a build of somebody's own, which is never replaced.
-pub fn update_from(latest_release: &str, running_build: u32) -> Option<Update> {
-    if running_build == 0 {
+/// A version such as `1.0.0`.
+fn version_of(text: &str) -> Option<[u32; 3]> {
+    let mut parts = text.split('.').map(|part| part.parse().ok());
+    let version = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(version)
+}
+
+/// The version in a tag such as `v1.0.0`, and the build number of one such as `v0.1.0-4`.
+pub fn release_of_tag(tag: &str) -> Option<([u32; 3], Option<u32>)> {
+    let tag = tag.strip_prefix('v')?;
+    match tag.split_once('-') {
+        Some((version, build)) if !build.starts_with('+') => {
+            Some((version_of(version)?, Some(build.parse().ok()?)))
+        },
+        Some(_) => None,
+        None => Some((version_of(tag)?, None)),
+    }
+}
+
+/// The update that GitHub's answer about the latest release offers to the running app, if any.
+pub fn update_from(latest_release: &str, running: Running) -> Option<Update> {
+    if running.build == 0 {
         return None;
     }
     let release: Release = serde_json::from_str(latest_release).ok()?;
     if release.draft || release.prerelease {
         return None;
     }
-    let build = build_of_tag(&release.tag_name)?;
-    if build <= running_build {
+    let (version, build) = release_of_tag(&release.tag_name)?;
+    let is_newer = (version, build.unwrap_or(0)) > (version_of(running.version)?, running.build);
+    if !is_newer {
         return None;
     }
     let url_of = |suffix: &str| {
@@ -79,6 +103,7 @@ pub fn update_from(latest_release: &str, running_build: u32) -> Option<Update> {
         checksum: url_of("-arm64.zip.sha256")?,
         tag: release.tag_name,
         notes: release.body.unwrap_or_default().trim().to_owned(),
+        version: version.map(|part| part.to_string()).join("."),
         build,
     })
 }
@@ -111,64 +136,95 @@ mod tests {
         )
     }
 
+    const OLD: Running = Running {
+        version: "0.1.0",
+        build: 18,
+    };
+    const ONE: Running = Running {
+        version: "1.0.0",
+        build: 25,
+    };
+
     #[test]
-    fn reads_the_build_number_of_a_tag() {
-        assert_eq!(build_of_tag("v0.1.0-4"), Some(4));
-        assert_eq!(build_of_tag("v1.20.3-1234"), Some(1234));
-        assert_eq!(build_of_tag("v0.1.0"), None);
-        assert_eq!(build_of_tag("0.1.0-4"), None);
-        assert_eq!(build_of_tag("v0.1.0-beta"), None);
-        assert_eq!(build_of_tag("v-4"), None);
+    fn reads_the_release_of_a_tag() {
+        assert_eq!(release_of_tag("v1.0.0"), Some(([1, 0, 0], None)));
+        assert_eq!(release_of_tag("v1.20.3"), Some(([1, 20, 3], None)));
+        assert_eq!(release_of_tag("v0.1.0-4"), Some(([0, 1, 0], Some(4))));
+        assert_eq!(release_of_tag("1.0.0"), None);
+        assert_eq!(release_of_tag("v1.0"), None);
+        assert_eq!(release_of_tag("v1.0.0.0"), None);
+        assert_eq!(release_of_tag("v0.1.0-beta"), None);
+        assert_eq!(release_of_tag("v-4"), None);
     }
 
     #[test]
-    fn offers_a_newer_build() {
+    fn offers_a_newer_version() {
         assert_eq!(
-            update_from(&release("v0.1.0-5"), 4),
+            update_from(&release("v1.0.1"), ONE),
             Some(Update {
-                tag: "v0.1.0-5".into(),
-                build: 5,
-                archive: "https://example.com/v0.1.0-5.zip".into(),
-                checksum: "https://example.com/v0.1.0-5.zip.sha256".into(),
+                tag: "v1.0.1".into(),
+                version: "1.0.1".into(),
+                build: None,
+                archive: "https://example.com/v1.0.1.zip".into(),
+                checksum: "https://example.com/v1.0.1.zip.sha256".into(),
                 notes: "- Faster scrolling".into(),
             })
         );
+        assert!(update_from(&release("v1.1.0"), ONE).is_some());
+        assert!(update_from(&release("v2.0.0"), ONE).is_some());
     }
 
     #[test]
-    fn offers_nothing_to_the_same_or_a_newer_build() {
-        assert_eq!(update_from(&release("v0.1.0-5"), 5), None);
-        assert_eq!(update_from(&release("v0.1.0-5"), 6), None);
+    fn offers_the_first_version_to_the_numbered_builds_before_it() {
+        assert!(update_from(&release("v1.0.0"), OLD).is_some());
+    }
+
+    #[test]
+    fn still_compares_numbered_builds() {
+        let update = update_from(&release("v0.1.0-19"), OLD).unwrap();
+        assert_eq!((update.version.as_str(), update.build), ("0.1.0", Some(19)));
+        assert_eq!(update_from(&release("v0.1.0-18"), OLD), None);
+    }
+
+    #[test]
+    fn offers_nothing_to_the_same_or_a_newer_version() {
+        assert_eq!(update_from(&release("v1.0.0"), ONE), None);
+        assert_eq!(update_from(&release("v0.9.9"), ONE), None);
+        assert_eq!(update_from(&release("v0.1.0-40"), ONE), None);
     }
 
     #[test]
     fn never_replaces_a_build_of_your_own() {
-        assert_eq!(update_from(&release("v0.1.0-5"), 0), None);
+        let own = Running {
+            version: "1.0.0",
+            build: 0,
+        };
+        assert_eq!(update_from(&release("v2.0.0"), own), None);
     }
 
     #[test]
     fn offers_nothing_without_both_files() {
-        let without_checksum = r#"{"tag_name": "v0.1.0-5", "assets": [
-            {"name": "T-Shirt-v0.1.0-5-arm64.zip", "browser_download_url": "https://example.com/a.zip"}
+        let without_checksum = r#"{"tag_name": "v1.0.1", "assets": [
+            {"name": "T-Shirt-v1.0.1-arm64.zip", "browser_download_url": "https://example.com/a.zip"}
         ]}"#;
-        assert_eq!(update_from(without_checksum, 4), None);
-        assert_eq!(update_from(r#"{"tag_name": "v0.1.0-5"}"#, 4), None);
+        assert_eq!(update_from(without_checksum, ONE), None);
+        assert_eq!(update_from(r#"{"tag_name": "v1.0.1"}"#, ONE), None);
     }
 
     #[test]
     fn offers_nothing_unfinished() {
-        let draft = release("v0.1.0-5").replace(r#""draft": false"#, r#""draft": true"#);
-        assert_eq!(update_from(&draft, 4), None);
+        let draft = release("v1.0.1").replace(r#""draft": false"#, r#""draft": true"#);
+        assert_eq!(update_from(&draft, ONE), None);
         let prerelease =
-            release("v0.1.0-5").replace(r#""prerelease": false"#, r#""prerelease": true"#);
-        assert_eq!(update_from(&prerelease, 4), None);
+            release("v1.0.1").replace(r#""prerelease": false"#, r#""prerelease": true"#);
+        assert_eq!(update_from(&prerelease, ONE), None);
     }
 
     #[test]
     fn ignores_answers_that_are_not_releases() {
-        assert_eq!(update_from("", 4), None);
+        assert_eq!(update_from("", ONE), None);
         assert_eq!(
-            update_from(r#"{"message": "API rate limit exceeded"}"#, 4),
+            update_from(r#"{"message": "API rate limit exceeded"}"#, ONE),
             None
         );
     }

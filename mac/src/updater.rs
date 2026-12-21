@@ -45,13 +45,14 @@ rm -rf "$3"
 kill -0 "$1" 2>/dev/null || exec /usr/bin/open "$2"
 "#;
 
-/// The running app's version, as people see it, such as "0.1.0 (4)".
+/// The running app's version, as people see it, such as "1.0.0 (24)".
 pub fn version() -> String {
-    format!(
-        "{} ({})",
-        info("CFBundleShortVersionString").unwrap_or_else(|| "?".into()),
-        build()
-    )
+    format!("{} ({})", short_version(), build())
+}
+
+/// The running app's version, such as "1.0.0".
+fn short_version() -> String {
+    info("CFBundleShortVersionString").unwrap_or_else(|| "?".into())
 }
 
 /// The running app's build number: 0 for a build of your own.
@@ -207,7 +208,7 @@ pub fn check(asked: bool) {
     let spawned = std::thread::Builder::new()
         .name("Updater".into())
         .spawn(move || {
-            let result = latest(build);
+            let result = latest(build, &short_version());
             CHECKING.store(false, Ordering::Release);
             run_loop::defer_from_any_thread(move |_| match result {
                 Ok(Some(update)) => offer(app, update),
@@ -227,10 +228,11 @@ pub fn check(asked: bool) {
 }
 
 /// The latest release, if it is newer than the running app.
-fn latest(build: u32) -> Result<Option<update::Update>, String> {
+fn latest(build: u32, version: &str) -> Result<Option<update::Update>, String> {
     // Tests offer releases of their own.
     let releases = std::env::var("T_SHIRT_RELEASES").unwrap_or_else(|_| update::RELEASES.into());
-    Ok(update::update_from(&fetch(&releases)?, build))
+    let running = update::Running { version, build };
+    Ok(update::update_from(&fetch(&releases)?, running))
 }
 
 /// Show what a new release brings and let the user choose whether to install it now.
@@ -247,10 +249,9 @@ fn offer(app: PathBuf, update: update::Update) {
          are.\n\n{notes}",
         version()
     );
-    let version = update.tag.trim_start_matches('v');
-    let version = match version.rsplit_once('-') {
-        Some((version, build)) => format!("{version} ({build})"),
-        None => version.to_owned(),
+    let version = match update.build {
+        Some(build) => format!("{} ({build})", update.version),
+        None => update.version.clone(),
     };
     let title = format!("T-Shirt {version} is available");
     ui::alert(
@@ -351,7 +352,11 @@ fn unpack(update: &update::Update, folder: &Path, identifier: &str) -> Result<Pa
     if read("CFBundleIdentifier")? != identifier {
         return Err("The download is a different app".into());
     }
-    if read("CFBundleVersion")? != update.build.to_string() {
+    let is_claimed = read("CFBundleShortVersionString")? == update.version &&
+        update
+            .build
+            .is_none_or(|build| read("CFBundleVersion").ok() == Some(build.to_string()));
+    if !is_claimed {
         return Err("The download is not the release that it claims to be".into());
     }
     Ok(new)
