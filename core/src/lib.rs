@@ -30,7 +30,7 @@ pub use address::{
 };
 pub use library::{Library, LibraryError, Refusal};
 pub use navigation::{LinkDecision, decide_link, may_navigate, same_page};
-pub use outline::{Outline, Row};
+pub use outline::{Outline, Row, successor};
 pub use settings::Settings;
 pub use shortcuts::{Command, KEY_NAMES, Shortcut, Shortcuts};
 pub use store::{Download, DownloadState, Store, Visit, WindowState};

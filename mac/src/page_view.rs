@@ -73,6 +73,25 @@ impl PageView {
         }
     }
 
+    /// Whether the keyboard acts on the page, or on nothing in the window at all.
+    pub fn has_keyboard(&self) -> bool {
+        let Some(window) = self.window() else {
+            return false;
+        };
+        let Some(responder) = window.firstResponder() else {
+            return true;
+        };
+        if std::ptr::eq(
+            &*responder as *const _ as *const u8,
+            &*window as *const _ as *const u8,
+        ) {
+            return true;
+        }
+        responder
+            .downcast::<NSView>()
+            .is_ok_and(|view| view.isDescendantOf(self))
+    }
+
     /// Whether the click that is being handled was made with ⌘, to open a link in the background.
     pub fn is_background_click(&self) -> bool {
         NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Command)
