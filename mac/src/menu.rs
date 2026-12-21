@@ -106,6 +106,7 @@ pub fn install(app: &App) {
             Command::CopyMarkdown,
             Command::Import,
         ],
+        &[Command::Print],
         &[
             Command::EditLink,
             Command::EditName,

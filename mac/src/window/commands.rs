@@ -97,6 +97,7 @@ impl BrowserWindow {
             Command::CopyLink | Command::EditLink | Command::ToggleLinks => is_page,
             Command::Reload |
             Command::ForceReload |
+            Command::Print |
             Command::Find |
             Command::FindNext |
             Command::FindPrevious |
@@ -312,6 +313,11 @@ impl BrowserWindow {
             Command::ToggleDownloads => self.toggle_panel(app, PanelKind::Downloads),
             Command::ToggleFind => self.toggle_panel(app, PanelKind::Find),
             Command::Find => self.open_panel(app, PanelKind::Find),
+            Command::Print => {
+                if let Some(page) = self.current_page() {
+                    page.webview.print(&self.ns);
+                }
+            },
             Command::FindNext => self.find(app, 1),
             Command::FindPrevious => self.find(app, -1),
             Command::ToggleFocus => {
