@@ -454,6 +454,16 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         44.0,
     );
     name(&passwords, "Saved passwords", 76.0);
+    let import = ui::text_button("Import from Passwords…", mtm, |sender| {
+        let window = sender
+            .downcast_ref::<objc2_app_kit::NSView>()
+            .and_then(|view| view.window());
+        if let Some(window) = window {
+            import_passwords(&window);
+        }
+    });
+    import.setFrame(rect(INNER - LEFT - 200.0, 68.0, 200.0, 28.0));
+    passwords.addSubview(&import);
     let saved = LayoutView::new(mtm);
     let logins = crate::passwords::saved(app);
     let mut row = 4.0;
@@ -791,4 +801,74 @@ fn save(command: Command, shortcut: Option<Shortcut>) {
             settings.shortcuts.insert(command.name().to_owned(), text);
         });
     });
+}
+
+/// Let the user choose a CSV file of passwords, exported by the Passwords app or a browser, and
+/// keep its logins. The file holds the passwords as plain text, so the user may throw it away.
+fn import_passwords(window: &NSWindow) {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let panel = objc2_app_kit::NSOpenPanel::openPanel(mtm);
+    panel.setMessage(Some(&ui::string(
+        "In Passwords, choose File > Export All Passwords to File, then choose that file here.",
+    )));
+    let chosen = panel.clone();
+    let done = block2::RcBlock::new(move |response: isize| {
+        let url = chosen.URL();
+        let Some(url) = url.filter(|_| response == objc2_app_kit::NSModalResponseOK) else {
+            return;
+        };
+        let Some(path) = url.path().map(|path| path.to_string()) else {
+            return;
+        };
+        defer(move |app| {
+            let text = std::fs::read(&path)
+                .map(|data| String::from_utf8_lossy(&data).into_owned())
+                .unwrap_or_default();
+            let logins = linktree::logins::logins_in_csv(&text);
+            if logins.is_empty() {
+                ui::alert(
+                    None,
+                    "There are no passwords in this file",
+                    "Choose a CSV file exported by Passwords, Safari, Chrome or Firefox.",
+                    &["OK"],
+                    None,
+                    app.mtm,
+                    |_| {},
+                );
+                return;
+            }
+            let (count, error) = crate::passwords::import(app, &logins);
+            let mut message = String::from(
+                "The file still holds your passwords as plain text, readable by anyone who can \
+                 open it.",
+            );
+            if let Some(error) = error {
+                message = format!(
+                    "{} could not be kept: {error}\n\n{message}",
+                    logins.len() - count
+                );
+            }
+            ui::alert(
+                None,
+                &format!("Imported {count} passwords"),
+                &message,
+                &["Move File to Trash", "Keep File"],
+                None,
+                app.mtm,
+                move |button| {
+                    if button == 0 {
+                        let url = objc2_foundation::NSURL::fileURLWithPath(&ui::string(&path));
+                        let trashed = objc2_foundation::NSFileManager::defaultManager()
+                            .trashItemAtURL_resultingItemURL_error(&url, None);
+                        if let Err(error) = trashed {
+                            log::warn!("Could not move the passwords file to the Trash: {error:?}");
+                        }
+                    }
+                },
+            );
+        });
+    });
+    panel.beginSheetModalForWindow_completionHandler(window, &done);
 }

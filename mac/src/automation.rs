@@ -496,6 +496,12 @@ fn run(app: &App, line: &str) {
                 .collect();
             println!("logins {}", logins.join(", "));
         },
+        ("importpasswords", _) => {
+            let text = std::fs::read_to_string(rest).unwrap_or_default();
+            let logins = linktree::logins::logins_in_csv(&text);
+            let (count, error) = crate::passwords::import(app, &logins);
+            println!("imported {count} {error:?}");
+        },
         ("forgetlogins", _) => {
             for login in crate::passwords::saved(app) {
                 crate::passwords::forget(app, &login);
