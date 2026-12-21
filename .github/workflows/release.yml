@@ -1,6 +1,8 @@
-# Builds T-Shirt.app for Apple silicon and publishes it as a GitHub release every time something is
-# pushed to main. Installed apps offer to update to the latest release when they start. Pages are
-# shown by the WebKit of macOS, so the app has nothing else to bundle.
+# Builds T-Shirt.app for Apple silicon and publishes it as a GitHub release whenever the version in
+# Cargo.toml changes on main. Small changes count up the patch, as in 1.0.1, larger ones the minor
+# version, as in 1.1.0, and major releases the major version. Installed apps offer to update to the
+# latest release when they start. Pages are shown by the WebKit of macOS, so the app has nothing
+# else to bundle.
 name: T-Shirt release
 
 on:
@@ -30,17 +32,36 @@ jobs:
           # The release notes list the changes since the last release.
           fetch-depth: 0
 
+      - name: Find the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # A push that leaves the version as it is releases nothing.
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          tag="v${version}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
+            echo "::notice::${tag} is released already; change the version in Cargo.toml to release."
+            echo "new=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "new=true" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Test
+        if: steps.version.outputs.new == 'true'
         run: cargo test --release --locked --package linktree
 
       - name: Number the build
+        if: steps.version.outputs.new == 'true'
         id: build
-        # Apps compare build numbers to know whether a release is newer. The numbers go on from
-        # those of the releases made in T-Shirt's first repository, a fork of Servo's, whose last
-        # was 17.
+        # Every build has a number of its own as well. The releases before 1.0.0 were told apart by
+        # these numbers, which go on from those of T-Shirt's first repository, a fork of Servo's,
+        # whose last was 17.
         run: echo "number=$((GITHUB_RUN_NUMBER + 17))" >> "${GITHUB_OUTPUT}"
 
       - name: Build T-Shirt.app
+        if: steps.version.outputs.new == 'true'
         env:
           T_SHIRT_BUILD: ${{ steps.build.outputs.number }}
           # Every release has the same signature, so that updates keep what macOS allowed.
@@ -48,12 +69,12 @@ jobs:
         run: mac/package.sh
 
       - name: Zip the app
+        if: steps.version.outputs.new == 'true'
         id: zip
         env:
-          BUILD: ${{ steps.build.outputs.number }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" mac/bundle/Info.plist)
-          tag="v${version}-${BUILD}"
+          tag="${TAG}"
           zip="T-Shirt-${tag}-arm64.zip"
           ditto -c -k --keepParent target/release/T-Shirt.app "${zip}"
           shasum -a 256 "${zip}" > "${zip}.sha256"
@@ -61,6 +82,7 @@ jobs:
           echo "zip=${zip}" >> "${GITHUB_OUTPUT}"
 
       - name: Publish the release
+        if: steps.version.outputs.new == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.zip.outputs.tag }}
