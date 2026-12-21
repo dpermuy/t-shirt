@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "linktree"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "adblock",
  "log",
@@ -1784,7 +1784,7 @@ dependencies = [
 
 [[package]]
 name = "t-shirt"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "block2",
  "dirs",

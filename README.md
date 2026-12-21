@@ -14,6 +14,8 @@ This creates `target/release/T-Shirt.app`. Pages are shown by the WebKit that co
 
 The app's own text uses ABC Areal Mono (see `font` in `mac/src/ui.rs`). Its license allows it inside the app but not in this repository, so `mac/package.sh` copies it from the fonts of the Mac that builds the app, or from the folder in `T_SHIRT_FONTS`. Without it, the app uses the system font.
 
+A release is published when the version in `Cargo.toml` changes on `main`, tagged with that version, such as `v1.0.1`. Small changes count up the last number, as in 1.0.1; larger changes and additions the middle one, as in 1.1.0; and major releases the first. Pushes that leave the version as it is release nothing.
+
 Releases are signed with a certificate made on the Mac that builds them, kept in a keychain of its own in `~/.t-shirt-signing` (or the folder in `T_SHIRT_SIGNING`), so that macOS knows every update as the same app and keeps the permissions it was given, such as Full Disk Access for importing Firefox's bookmarks. Without the certificate, `mac/package.sh` signs the app for this Mac only, and the release workflow stops. To make one:
 
 ```sh
@@ -57,6 +59,6 @@ To drive the real app, build it with `--features automation` and write commands 
 
 ## History
 
-T-Shirt began on Servo, in a fork of its repository, and moved to WebKit because WebKit plays video, scrolls and handles today's sites better. Then it moved here, with the history of its own code. The fork is kept, archived, at [dpermuy/t-shirt-servo](https://github.com/dpermuy/t-shirt-servo), with the releases made there.
+T-Shirt began on Servo, in a fork of its repository, and moved to WebKit because WebKit plays video, scrolls and handles today's sites better. Then it moved here, with the history of its own code. Its releases there were numbered 0.1.0 (1) to 0.1.0 (17); the numbers went on here up to 0.1.0 (19), before 1.0.0.
 
 The code comes from that fork and keeps its license, the Mozilla Public License 2.0, in `LICENSE`.
