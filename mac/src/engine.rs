@@ -22,8 +22,8 @@ use objc2_foundation::{
     NSArray, NSCopying, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
     NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSString, NSURL,
     NSURLAuthenticationChallenge, NSURLAuthenticationMethodHTTPBasic,
-    NSURLAuthenticationMethodHTTPDigest, NSURLCredential, NSURLCredentialPersistence,
-    NSURLSessionAuthChallengeDisposition,
+    NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodServerTrust, NSURLCredential,
+    NSURLCredentialPersistence, NSURLSessionAuthChallengeDisposition,
 };
 use objc2_web_kit::{
     WKContentWorld, WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
@@ -59,6 +59,8 @@ pub enum Event {
     Closed,
     /// The process that showed the page ended.
     Crashed,
+    /// The page called `print()`.
+    Print,
     /// The page says or asks something with `alert()`, `confirm()` or `prompt()`.
     Dialog {
         kind: DialogKind,
@@ -317,8 +319,32 @@ define_class!(
                 method.isEqualToString(NSURLAuthenticationMethodHTTPBasic) ||
                     method.isEqualToString(NSURLAuthenticationMethodHTTPDigest)
             };
+            // SAFETY: The constant is always there.
+            let is_server_trust =
+                unsafe { method.isEqualToString(NSURLAuthenticationMethodServerTrust) };
+            if is_server_trust && is_this_mac(&space.host().to_string()) {
+                // Apps on this Mac that pages talk to, such as Zebra's Browser Print for label
+                // printers on https://127.0.0.1:9101, sign their certificates themselves. Nothing
+                // on the network can come between a page and this Mac's own address, so such a
+                // certificate is as safe as plain http to it, which WebKit allows.
+                // SAFETY: A challenge about server trust has a trust, which `serverTrust` gives
+                // as a `SecTrustRef` that the credential retains.
+                unsafe {
+                    let trust: *mut c_void = msg_send![&*space, serverTrust];
+                    if !trust.is_null() {
+                        let class = <NSURLCredential as objc2::ClassType>::class();
+                        let credential: Retained<NSURLCredential> =
+                            msg_send![class, credentialForTrust: trust];
+                        completion_handler.call((
+                            NSURLSessionAuthChallengeDisposition::UseCredential,
+                            Retained::as_ptr(&credential).cast_mut(),
+                        ));
+                        return;
+                    }
+                }
+            }
             if !is_password {
-                // Server trust and client certificates are left to the system.
+                // Server trust and client certificates are otherwise left to the system.
                 completion_handler.call((
                     NSURLSessionAuthChallengeDisposition::PerformDefaultHandling,
                     std::ptr::null_mut(),
@@ -519,6 +545,17 @@ define_class!(
             crate::delegate::event(self.ivars().id, Event::Closed);
         }
     }
+
+    impl Observer {
+        /// What WebKit asks when a page calls `print()`. It has no public name, and WebKit does
+        /// nothing at all for `print()` without it. WebKit lets the page go on as soon as this
+        /// returns, as Safari does, so the frame it names is not needed: the whole page is
+        /// printed, as with ⌘P.
+        #[unsafe(method(_webView:printFrame:))]
+        fn print_frame(&self, _: &WKWebView, _: Option<&AnyObject>) {
+            crate::delegate::event(self.ivars().id, Event::Print);
+        }
+    }
 );
 
 impl Observer {
@@ -615,6 +652,15 @@ pub fn add_script(
         );
         controller.addUserScript(&script);
     }
+}
+
+/// Whether a host is this Mac itself, as an address that never leaves it.
+fn is_this_mac(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost") ||
+        host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 fn url_of(url: &NSURL) -> Option<Url> {
@@ -825,6 +871,31 @@ impl WebView {
         }
     }
 
+    /// Show the print panel for the page, attached to its window.
+    pub fn print(&self, window: &objc2_app_kit::NSWindow) {
+        if window.attachedSheet().is_some() {
+            // Something is asked already, or the page is being printed.
+            return;
+        }
+        let info = objc2_app_kit::NSPrintInfo::sharedPrintInfo().copy();
+        info.setHorizontalPagination(objc2_app_kit::NSPrintingPaginationMode::Fit);
+        info.setHorizontallyCentered(true);
+        info.setVerticallyCentered(false);
+        // SAFETY: The print info is a valid one, and the operation is run attached to a window,
+        // which `WKWebView` needs: run on its own, it prints empty pages.
+        unsafe {
+            let operation = self.0.view.printOperationWithPrintInfo(&info);
+            operation.setShowsPrintPanel(true);
+            operation.setShowsProgressPanel(true);
+            operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
+                window,
+                None,
+                None,
+                std::ptr::null_mut(),
+            );
+        }
+    }
+
     pub fn evaluate_javascript(
         &self,
         script: impl AsRef<str>,
@@ -934,5 +1005,15 @@ mod tests {
         );
         assert_eq!(application_name(None), "Version/26.0 Safari/605.1.15");
         assert_eq!(application_name(Some("")), "Version/26.0 Safari/605.1.15");
+    }
+
+    #[test]
+    fn trusts_certificates_only_from_this_mac() {
+        for host in ["localhost", "LOCALHOST", "127.0.0.1", "127.0.0.2", "::1", "[::1]"] {
+            assert!(is_this_mac(host), "{host}");
+        }
+        for host in ["example.com", "localhost.example.com", "192.168.88.21", "10.0.0.1", ""] {
+            assert!(!is_this_mac(host), "{host}");
+        }
     }
 }

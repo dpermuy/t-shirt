@@ -127,6 +127,15 @@ pub fn event(id: WebViewId, event: Event) {
             *page.crash.borrow_mut() = Some(reason);
             window.show_content(app);
         }),
+        Event::Print => with_page(id, |_, window, _, page| {
+            // Only the page that can be seen, so that pages in the background cannot ask.
+            let is_shown = window
+                .current_page()
+                .is_some_and(|shown| shown.webview.id() == page.webview.id());
+            if is_shown {
+                page.webview.print(&window.ns);
+            }
+        }),
         Event::Dialog {
             kind,
             message,
@@ -206,12 +215,16 @@ pub fn prepare_page(app: &App, webview: &WebView, url: &Url) {
     // SAFETY: Taking the scripts away is always fine.
     unsafe { controller.removeAllUserScripts() };
     crate::engine::add_script(&controller, MEDIA_SCRIPT, true, true, true);
+    crate::engine::add_script(&controller, BROWSER_PRINT_SCRIPT, true, false, true);
     crate::passwords::prepare_page(webview);
     crate::ad_blocker::prepare_page(app, webview, url);
 }
 
 /// The script that says whether a page plays something.
 const MEDIA_SCRIPT: &str = include_str!("media.js");
+
+/// The script that lets secure pages reach Zebra's Browser Print, to print labels.
+const BROWSER_PRINT_SCRIPT: &str = include_str!("browser_print.js");
 
 /// A page opened another, as with `window.open()`. The new page is shown in a new row beneath it.
 pub fn open_child(parent: WebViewId, child: WebView, _url: Option<Url>) {

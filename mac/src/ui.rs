@@ -190,7 +190,8 @@ pub fn copy_text(text: &str) {
 }
 
 /// Show a message attached to a window, or on its own if there is none. The closure is given the
-/// position of the chosen button.
+/// position of the chosen button, or `usize::MAX` when the message went away without one, so
+/// that this never reads as the first button, which is usually the one that does something.
 pub fn alert(
     window: Option<&NSWindow>,
     title: &str,
@@ -216,16 +217,21 @@ pub fn alert(
         alert.window().setInitialFirstResponder(Some(accessory));
     }
     let Some(window) = window else {
-        done((alert.runModal() - NSAlertFirstButtonReturn).max(0) as usize);
+        done(button_of(alert.runModal()));
         return;
     };
     let done = Cell::new(Some(done));
     let handler = RcBlock::new(move |response: isize| {
         if let Some(done) = done.take() {
-            done((response - NSAlertFirstButtonReturn).max(0) as usize);
+            done(button_of(response));
         }
     });
     alert.beginSheetModalForWindow_completionHandler(window, Some(&handler));
+}
+
+/// The position of the button that an alert's response names.
+fn button_of(response: isize) -> usize {
+    usize::try_from(response - NSAlertFirstButtonReturn).unwrap_or(usize::MAX)
 }
 
 /// Run something on the main thread after a number of seconds.

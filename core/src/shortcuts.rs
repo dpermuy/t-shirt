@@ -171,6 +171,7 @@ commands! {
     BlockAdsOnSite, "Block Ads on This Site", "", true;
     ToggleAdBlocker, "Ad Blocker", "", false;
     Extensions, "Extensions…", "", false;
+    Print, "Print…", "main+p", false;
     Find, "Find…", "main+f", false;
     ToggleFind, "Toggle Find", "main+shift+f", false;
     FindNext, "Find Next", "main+g", false;

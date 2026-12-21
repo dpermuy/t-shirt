@@ -28,7 +28,8 @@
     };
 
     let last = "";
-    const report = (scope) => {
+    // The login in a form, as T-Shirt reads it, or nothing when it has no password.
+    const loginIn = (scope) => {
         const passwords = [...(scope || document).querySelectorAll("input[type=password]")].filter(
             (field) => field.value,
         );
@@ -36,14 +37,33 @@
         const password =
             passwords.find((field) => autocomplete(field) === "new-password") || passwords[0];
         if (!password) {
-            return;
+            return null;
         }
         const username = usernameFor(password);
-        const details = JSON.stringify({ username: username ? username.value : "", password: password.value });
-        if (details !== last) {
+        return JSON.stringify({ username: username ? username.value : "", password: password.value });
+    };
+    const send = (details) => {
+        if (details && details !== last) {
             last = details;
             window.webkit.messageHandlers.teeLogins.postMessage(MARK + details);
         }
+    };
+    // While Return is down, see below, reports wait for it to come up.
+    let enterIsDown = false;
+    let pending = null;
+    const report = (scope) => {
+        const details = loginIn(scope);
+        if (enterIsDown) {
+            pending = details || pending;
+        } else {
+            send(details);
+        }
+    };
+    const sendPending = () => {
+        enterIsDown = false;
+        const details = pending;
+        pending = null;
+        send(details);
     };
 
     document.addEventListener("submit", (event) => report(event.target), true);
@@ -57,15 +77,35 @@
         },
         true,
     );
+    // The login is read when Return goes down, before the page can empty the form, but only
+    // reported when it comes up, also when Return submits the form with a click or a submit
+    // event. WebKit hands a key that the page did not mark as handled back to the app, and if
+    // T-Shirt asked to save the password before that, the Return would land on the question and
+    // press its Save button.
     document.addEventListener(
         "keydown",
         (event) => {
-            if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
-                report(event.target.form || document);
+            if (event.key === "Enter") {
+                enterIsDown = true;
+                if (event.target instanceof HTMLInputElement) {
+                    report(event.target.form || document);
+                }
             }
         },
         true,
     );
+    document.addEventListener(
+        "keyup",
+        (event) => {
+            if (event.key === "Enter") {
+                sendPending();
+            }
+        },
+        true,
+    );
+    // The page may go away, or lose the keyboard, before the key comes up.
+    window.addEventListener("pagehide", sendPending, true);
+    window.addEventListener("blur", sendPending);
 
     // Fill in a saved login, also when the form shows up later. T-Shirt calls this for the
     // page's own site only.
