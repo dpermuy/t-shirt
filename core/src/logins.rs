@@ -52,6 +52,79 @@ pub fn logins_for<'a>(logins: &'a [SavedLogin], host: &str) -> Vec<&'a SavedLogi
         .collect()
 }
 
+/// A login in a file exported by a password manager, with its password.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExportedLogin {
+    pub host: String,
+    pub username: String,
+    pub password: String,
+}
+
+/// The logins of websites in a CSV file exported by Passwords, Safari, Chrome or Firefox: the
+/// rows with an address and a password, found by the names of the columns.
+pub fn logins_in_csv(text: &str) -> Vec<ExportedLogin> {
+    let mut rows = csv_rows(text).into_iter();
+    let Some(header) = rows.next() else {
+        return Vec::new();
+    };
+    let column = |name: &str| {
+        header
+            .iter()
+            .position(|title| title.trim().eq_ignore_ascii_case(name))
+    };
+    let (Some(url), Some(username), Some(password)) =
+        (column("url"), column("username"), column("password"))
+    else {
+        return Vec::new();
+    };
+    rows.filter_map(|row| {
+        let field = |index: usize| row.get(index).map(String::as_str).unwrap_or_default();
+        let address = field(url).trim();
+        let parsed = url::Url::parse(address)
+            .ok()
+            .filter(|parsed| parsed.has_host())
+            .or_else(|| url::Url::parse(&format!("https://{address}")).ok())?;
+        let host = parsed.host_str()?.to_ascii_lowercase();
+        let password = field(password);
+        (!address.is_empty() && !password.is_empty()).then(|| ExportedLogin {
+            host,
+            username: field(username).trim().to_owned(),
+            password: password.to_owned(),
+        })
+    })
+    .collect()
+}
+
+/// The rows of a CSV file, with fields in quotes that may hold commas, quotes as `""` and lines.
+fn csv_rows(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(char) = chars.next() {
+        match (char, in_quotes) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                chars.next();
+                field.push('"');
+            },
+            ('"', _) => in_quotes = !in_quotes,
+            (',', false) => row.push(std::mem::take(&mut field)),
+            ('\r', false) if chars.peek() == Some(&'\n') => {},
+            ('\n' | '\r', false) => {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+            },
+            (char, _) => field.push(char),
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +157,48 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    fn reads_logins_exported_by_the_passwords_app() {
+        let csv = "Title,URL,Username,Password,Notes,OTPAuth\r\n\
+                   github.com (ada),https://github.com/login,ada,\"p,4\"\"ss\",,\r\n\
+                   Wi-Fi,,,secret,,\r\n\
+                   example,https://www.example.com/,bob,\"multi\nline\",\"a note\",\n";
+        assert_eq!(
+            logins_in_csv(csv),
+            vec![
+                ExportedLogin {
+                    host: "github.com".into(),
+                    username: "ada".into(),
+                    password: "p,4\"ss".into(),
+                },
+                ExportedLogin {
+                    host: "www.example.com".into(),
+                    username: "bob".into(),
+                    password: "multi\nline".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_logins_exported_by_other_browsers() {
+        let chrome = "name,url,username,password,note\nGitHub,https://github.com/,ada,pw,\n";
+        let firefox = "\"url\",\"username\",\"password\",\"httpRealm\"\n\
+                       \"https://github.com\",\"ada\",\"pw\",\"\"\n";
+        for csv in [chrome, firefox] {
+            assert_eq!(
+                logins_in_csv(csv),
+                vec![ExportedLogin {
+                    host: "github.com".into(),
+                    username: "ada".into(),
+                    password: "pw".into(),
+                }]
+            );
+        }
+        assert!(logins_in_csv("not,a,password,file\n1,2,3,4").is_empty());
+        assert!(logins_in_csv("").is_empty());
     }
 
     #[test]

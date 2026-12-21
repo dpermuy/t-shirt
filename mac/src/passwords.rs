@@ -10,7 +10,7 @@
 
 use std::rc::Rc;
 
-use linktree::logins::{LoginReport, SavedLogin, logins_for};
+use linktree::logins::{ExportedLogin, LoginReport, SavedLogin, logins_for};
 use security_framework::passwords::{
     delete_internet_password, get_internet_password, set_internet_password,
 };
@@ -155,6 +155,41 @@ fn save(app: &App, host: &str, report: &LoginReport) {
             );
         },
     }
+}
+
+/// Keep the logins of a file exported by Passwords or another browser. Returns how many were
+/// kept, and the first error from the keychain, if any.
+pub fn import(app: &App, logins: &[ExportedLogin]) -> (usize, Option<String>) {
+    let mut saved = saved(app);
+    let mut error = None;
+    let mut count = 0;
+    for login in logins {
+        let result = set_internet_password(
+            &login.host,
+            None,
+            &login.username,
+            "",
+            None,
+            SecProtocolType::HTTPS,
+            SecAuthenticationType::HTMLForm,
+            login.password.as_bytes(),
+        );
+        match result {
+            Ok(()) => {
+                count += 1;
+                saved.push(SavedLogin {
+                    host: login.host.clone(),
+                    username: login.username.clone(),
+                });
+            },
+            Err(failure) => {
+                error.get_or_insert_with(|| failure.to_string());
+            },
+        }
+    }
+    set_saved(app, saved);
+    crate::settings::refresh_passwords(app);
+    (count, error)
 }
 
 /// Fill in the saved login of the page's site, if there is one.
