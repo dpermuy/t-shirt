@@ -69,6 +69,47 @@ define_class!(
     }
 );
 
+define_class!(
+    /// A browser window, which does not beep at keys that a page left to it. Pages hear every
+    /// key, and many act on keys without saying so, such as a video's play and pause on K.
+    // SAFETY: The overridden method has no special requirements, and this does not implement
+    // `Drop`.
+    #[unsafe(super = NSWindow)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSBrowserWindow"]
+    pub struct Window;
+
+    impl Window {
+        #[unsafe(method(noResponderFor:))]
+        fn no_responder_for(&self, selector: objc2::runtime::Sel) {
+            let from_page = selector == objc2::sel!(keyDown:) &&
+                self.firstResponder()
+                    .and_then(|responder| responder.downcast::<objc2_app_kit::NSView>().ok())
+                    .is_some_and(|view| is_in_page(&view));
+            if !from_page {
+                // SAFETY: This passes on the same argument.
+                let _: () = unsafe { msg_send![super(self), noResponderFor: selector] };
+            }
+        }
+    }
+);
+
+/// Whether a view is a page or part of one.
+fn is_in_page(view: &objc2_app_kit::NSView) -> bool {
+    let mut view = Some(objc2::Message::retain(view));
+    while let Some(current) = view {
+        if objc2_foundation::NSObjectProtocol::isKindOfClass(
+            &*current,
+            <objc2_web_kit::WKWebView as objc2::ClassType>::class(),
+        ) {
+            return true;
+        }
+        // SAFETY: The view is in a window, on the main thread.
+        view = unsafe { current.superview() };
+    }
+    false
+}
+
 impl SplitView {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Cell::new(false));
@@ -166,13 +207,14 @@ impl BrowserWindow {
             NSWindowStyleMask::FullSizeContentView;
         // SAFETY: The window is not released when it closes, see below.
         let ns = unsafe {
-            let ns = NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                rect(0.0, 0.0, 1200.0, 800.0),
-                style,
-                NSBackingStoreType::Buffered,
-                false,
-            );
+            let ns: Retained<Window> = msg_send![
+                super(Window::alloc(mtm).set_ivars(())),
+                initWithContentRect: rect(0.0, 0.0, 1200.0, 800.0),
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: false,
+            ];
+            let ns = ns.into_super();
             ns.setReleasedWhenClosed(false);
             ns
         };
@@ -495,16 +537,7 @@ impl BrowserWindow {
 
     /// The row that takes the place of the selected one when that was deleted.
     fn closest_remaining(&self, new_rows: &[Row]) -> Option<NodeId> {
-        let old_rows = self.rows.borrow();
-        let remains = |row: &&Row| new_rows.iter().any(|new| new.id == row.id);
-        let index = old_rows
-            .iter()
-            .position(|row| Some(row.id) == self.selected.get())?;
-        old_rows[index..]
-            .iter()
-            .find(remains)
-            .or_else(|| old_rows[..index].iter().rev().find(remains))
-            .map(|row| row.id)
+        linktree::successor(&self.rows.borrow(), new_rows, self.selected.get()?)
     }
 
     fn update_title(&self, app: &App) {
@@ -776,6 +809,8 @@ impl BrowserWindow {
             None => self.bookmark_manager.hide(),
         }
         self.crash_view.setHidden(!has_crashed);
+        // Going to another page keeps the keyboard on pages, as switching tabs does elsewhere.
+        let keeps_keyboard = self.page_view.has_keyboard() && !self.sidebar.is_editing();
         match page {
             Some(page) if !has_crashed => {
                 page.last_used.set(app.tick_clock());
@@ -791,6 +826,9 @@ impl BrowserWindow {
         self.update_note(app);
         app.limit_awake_pages();
         self.update_shield(app);
+        if keeps_keyboard {
+            self.focus_content();
+        }
     }
 
     /// Let the keyboard act on the page or note rather than on the sidebar.

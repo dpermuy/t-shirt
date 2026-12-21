@@ -128,15 +128,40 @@ impl Outline {
         }
     }
 
-    /// What to select when nodes are about to be deleted: the first row after them, or else the
-    /// last one before them.
+    /// What to select when nodes are about to be deleted, as [`successor`] chooses it for the
+    /// first of their rows.
     pub fn after_removal(&self, tree: &LinkTree, ids: &[NodeId]) -> Option<NodeId> {
         let rows = self.rows(tree);
-        let is_removed = |row: &&Row| ids.iter().any(|removed| tree.is_within(row.id, *removed));
-        let first = rows.iter().position(|row| is_removed(&row))?;
-        let after = rows[first..].iter().find(|row| !is_removed(row));
-        after.or(rows[..first].last()).map(|row| row.id)
+        let is_removed = |row: &Row| ids.iter().any(|removed| tree.is_within(row.id, *removed));
+        let first = rows.iter().find(|row| is_removed(row))?.id;
+        let remaining: Vec<_> = rows
+            .iter()
+            .copied()
+            .filter(|row| !is_removed(row))
+            .collect();
+        successor(&rows, &remaining, first)
     }
+}
+
+/// The row to show after the rows in `old_rows` that are missing from `new_rows` were closed,
+/// `selected` among them. A closed sub-Tee gives way to the row above it in the same Tee, so
+/// that closing stays inside that Tee; anything else gives way to the next row down, or to the
+/// row above when it was the last.
+pub fn successor(old_rows: &[Row], new_rows: &[Row], selected: NodeId) -> Option<NodeId> {
+    let remains = |row: &&Row| new_rows.iter().any(|new| new.id == row.id);
+    let index = old_rows.iter().position(|row| row.id == selected)?;
+    if old_rows[index].depth > 0 {
+        let top = old_rows[..index].iter().rposition(|row| row.depth == 0);
+        let same_tee = top.map_or(&old_rows[..0], |top| &old_rows[top..index]);
+        if let Some(row) = same_tee.iter().rev().find(remains) {
+            return Some(row.id);
+        }
+    }
+    old_rows[index..]
+        .iter()
+        .find(remains)
+        .or_else(|| old_rows[..index].iter().rev().find(remains))
+        .map(|row| row.id)
 }
 
 #[cfg(test)]
@@ -159,6 +184,17 @@ mod tests {
     fn rows(outline: &Outline, tree: &LinkTree) -> Vec<(i64, usize)> {
         let rows = outline.rows(tree).into_iter();
         rows.map(|row| (row.id.0, row.depth)).collect()
+    }
+
+    #[test]
+    fn closing_a_subtee_selects_the_row_above_in_its_tee() {
+        let library = library();
+        let tree = library.tree();
+        let outline = Outline::default();
+        // 5 is the last child of 2, so the row below it is the next Tee.
+        assert_eq!(outline.after_removal(tree, &[NodeId(5)]), Some(NodeId(4)));
+        assert_eq!(outline.after_removal(tree, &[NodeId(3)]), Some(NodeId(2)));
+        assert_eq!(outline.after_removal(tree, &[NodeId(1)]), Some(NodeId(6)));
     }
 
     #[test]
@@ -205,8 +241,54 @@ mod tests {
         assert_eq!(outline.step(tree, Some(NodeId(1)), -1), None);
         assert_eq!(outline.step(tree, Some(NodeId(7)), 1), None);
         assert_eq!(outline.step(tree, None, 1), Some(NodeId(1)));
-        assert_eq!(outline.after_removal(tree, &[NodeId(3)]), Some(NodeId(5)));
+        assert_eq!(outline.after_removal(tree, &[NodeId(3)]), Some(NodeId(2)));
         assert_eq!(outline.after_removal(tree, &[NodeId(6)]), Some(NodeId(5)));
         assert_eq!(outline.after_removal(tree, &[NodeId(1), NodeId(6)]), None);
+    }
+}
+
+#[cfg(test)]
+mod successor_tests {
+    use super::*;
+
+    fn rows(rows: &[(i64, usize)]) -> Vec<Row> {
+        rows.iter()
+            .map(|&(id, depth)| Row {
+                id: NodeId(id),
+                depth,
+                has_children: false,
+                is_expanded: true,
+            })
+            .collect()
+    }
+
+    const ALL: [(i64, usize); 6] = [(1, 0), (2, 1), (3, 1), (4, 0), (5, 1), (6, 0)];
+
+    fn after_closing(closed: &[i64], selected: i64) -> Option<i64> {
+        let old = rows(&ALL);
+        let new: Vec<_> = old
+            .iter()
+            .copied()
+            .filter(|row| !closed.contains(&row.id.0))
+            .collect();
+        successor(&old, &new, NodeId(selected)).map(|id| id.0)
+    }
+
+    #[test]
+    fn closing_a_subtee_stays_in_its_tee_going_up() {
+        assert_eq!(after_closing(&[3], 3), Some(2));
+        assert_eq!(after_closing(&[2], 2), Some(1));
+        assert_eq!(after_closing(&[5], 5), Some(4));
+    }
+
+    #[test]
+    fn closing_a_tee_goes_down_then_up() {
+        assert_eq!(after_closing(&[1, 2, 3], 1), Some(4));
+        assert_eq!(after_closing(&[6], 6), Some(5));
+    }
+
+    #[test]
+    fn closing_a_subtee_with_its_tee_leaves_the_tee() {
+        assert_eq!(after_closing(&[4, 5], 5), Some(6));
     }
 }

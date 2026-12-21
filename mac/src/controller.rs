@@ -206,7 +206,14 @@ define_class!(
                     .filter_map(|row| Some(rows.get(*row)?.id))
                     .collect()
             };
-            let is_mouse = objc2_app_kit::NSEvent::pressedMouseButtons() != 0;
+            // Asking which buttons are down misses taps on a trackpad, which arrive after the
+            // finger has left.
+            let is_mouse = objc2_app_kit::NSApplication::sharedApplication(self.mtm())
+                .currentEvent()
+                .is_some_and(|event| {
+                    use objc2_app_kit::NSEventType;
+                    matches!(event.r#type(), NSEventType::LeftMouseDown | NSEventType::LeftMouseUp)
+                });
             self.later(move |app, window| match ids[..] {
                 [id] => {
                     window.select(app, id);
