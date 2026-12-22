@@ -102,9 +102,7 @@ impl App {
             ..WindowState::default()
         };
         let window = self.open_window_with(state, library, true);
-        if let Some(id) = window.selected_id() {
-            window.edit_address(self, id);
-        }
+        window.focus_content();
         window
     }
 

@@ -11,9 +11,9 @@ use std::rc::Rc;
 
 use linktree::start::{self, Link};
 use linktree::{Command, Shortcuts};
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSBox, NSBoxType, NSButton, NSFocusRingType, NSFont, NSFontAttributeName,
     NSForegroundColorAttributeName, NSParagraphStyleAttributeName, NSTextField, NSView,
@@ -25,6 +25,62 @@ use crate::run_loop::defer;
 use crate::ui::{self, LayoutView, rect};
 use crate::window::BrowserWindow;
 
+define_class!(
+    /// The field of the start page, whose insertion point and line are in the accent color
+    /// while it is typed into.
+    // SAFETY: The overridden methods have no special requirements, and this does not implement
+    // `Drop`.
+    #[unsafe(super = NSTextField)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSStartField"]
+    #[ivars = RefCell<Option<Retained<NSBox>>>]
+    pub struct StartField;
+
+    impl StartField {
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            // SAFETY: This calls the method being overridden.
+            let became: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+            if became {
+                if let Some(editor) = self
+                    .currentEditor()
+                    .and_then(|editor| editor.downcast::<objc2_app_kit::NSTextView>().ok())
+                {
+                    editor.setInsertionPointColor(Some(&crate::theme::accent_line()));
+                }
+                self.show_line(true);
+            }
+            became
+        }
+
+        #[unsafe(method(textDidEndEditing:))]
+        fn text_did_end_editing(&self, notification: &objc2_foundation::NSNotification) {
+            // SAFETY: This passes on the same argument.
+            let _: () = unsafe { msg_send![super(self), textDidEndEditing: notification] };
+            self.show_line(false);
+        }
+    }
+);
+
+impl StartField {
+    fn new(line: &NSBox, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(RefCell::new(Some(objc2::Message::retain(line))));
+        // SAFETY: This is the right signature for `init`.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// Draw the line below in the accent color while the field is typed into.
+    fn show_line(&self, is_editing: bool) {
+        if let Some(line) = &*self.ivars().borrow() {
+            let color = match is_editing {
+                true => crate::theme::accent_line(),
+                false => crate::theme::tertiary(),
+            };
+            line.setFillColor(&color);
+        }
+    }
+}
+
 /// How many bookmarks and recent pages are listed.
 const LINKS: usize = 6;
 /// The widest the column of the page gets.
@@ -33,7 +89,7 @@ const LINK_HEIGHT: f64 = 44.0;
 
 pub struct StartView {
     pub view: Retained<LayoutView>,
-    pub search: Retained<NSTextField>,
+    pub search: Retained<StartField>,
     lists: Rc<RefCell<Lists>>,
     shortcuts: Retained<NSTextField>,
 }
@@ -56,7 +112,11 @@ impl StartView {
         name.setTextColor(Some(&crate::theme::foreground()));
         view.addSubview(&name);
 
-        let search = NSTextField::new(mtm);
+        let line = NSBox::new(mtm);
+        line.setBoxType(NSBoxType::Custom);
+        line.setBorderWidth(0.0);
+        line.setFillColor(&crate::theme::tertiary());
+        let search = StartField::new(&line, mtm);
         search.setBordered(false);
         search.setBezeled(false);
         search.setDrawsBackground(false);
@@ -80,11 +140,6 @@ impl StartView {
             });
         });
         view.addSubview(&search);
-
-        let line = NSBox::new(mtm);
-        line.setBoxType(NSBoxType::Custom);
-        line.setBorderWidth(0.0);
-        line.setFillColor(&crate::theme::tertiary());
         view.addSubview(&line);
 
         let shortcuts = NSTextField::labelWithString(&ui::string(""), mtm);
@@ -151,7 +206,11 @@ impl StartView {
             .collect();
             (
                 settings.search_engine.clone(),
-                start::bookmarks(library.tree(), LINKS),
+                start::bookmarks(
+                    library.tree(),
+                    &crate::bookmark_manager::starred(app),
+                    LINKS,
+                ),
                 line.join("      "),
             )
         };
@@ -191,7 +250,7 @@ impl StartView {
             }
             let header = NSTextField::labelWithString(&ui::string(title), mtm);
             header.setFont(Some(&ui::display_font(13.0, 0.23)));
-            header.setTextColor(Some(&crate::theme::foreground()));
+            header.setTextColor(Some(&crate::theme::accent_text()));
             self.view.addSubview(&header);
             let buttons: Vec<_> = links
                 .into_iter()

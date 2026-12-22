@@ -274,7 +274,8 @@ impl RowCell {
                 let divider = NSBox::new(mtm);
                 divider.setBoxType(objc2_app_kit::NSBoxType::Custom);
                 divider.setBorderWidth(0.0);
-                divider.setFillColor(&crate::theme::tertiary());
+                // As strong as the icons around it.
+                divider.setFillColor(&crate::theme::secondary());
                 divider.setHidden(true);
                 divider
             },

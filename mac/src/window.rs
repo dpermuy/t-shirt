@@ -676,12 +676,6 @@ impl BrowserWindow {
         self.selected.get()
     }
 
-    /// Start typing the address of a row.
-    pub fn edit_address(self: &Rc<Self>, app: &App, id: NodeId) {
-        self.sidebar
-            .edit(app, self, id, crate::sidebar::EditKind::Address, None);
-    }
-
     /// Show a row and its content.
     pub fn select(self: &Rc<Self>, app: &App, id: NodeId) {
         crate::preview::ended();
@@ -837,10 +831,15 @@ impl BrowserWindow {
                 .is_some_and(|node| node.url.is_empty()),
             Some(_) => false,
         };
+        let starts = is_start && self.start.view.isHidden();
         if is_start {
             self.start.update(app, self);
         }
         self.start.view.setHidden(!is_start);
+        // The start page is there to be typed into.
+        if starts && !self.sidebar.is_editing() {
+            self.ns.makeFirstResponder(Some(&self.start.search));
+        }
         let managed = kind
             .map(|(id, _)| id)
             .filter(|id| linktree::bookmarks::is_managed_folder(self.library.borrow().tree(), *id));
@@ -876,7 +875,9 @@ impl BrowserWindow {
         if self.sidebar.is_editing() {
             return;
         }
-        if !self.page_view.isHidden() {
+        if !self.start.view.isHidden() {
+            self.ns.makeFirstResponder(Some(&self.start.search));
+        } else if !self.page_view.isHidden() {
             self.page_view.focus();
         } else if !self.note.view.isHidden() {
             self.ns.makeFirstResponder(Some(&self.note.text));
@@ -1325,11 +1326,14 @@ impl BrowserWindow {
             return;
         };
         self.select(app, id);
-        let kind = match kind {
-            NodeKind::Page => EditKind::Address,
-            _ => EditKind::Name,
-        };
-        self.sidebar.edit(app, self, id, kind, Some(previous));
+        match kind {
+            // A new Tee shows the start page, whose field takes the address.
+            NodeKind::Page => self.focus_content(),
+            _ => {
+                self.sidebar
+                    .edit(app, self, id, EditKind::Name, Some(previous));
+            },
+        }
     }
 
     /// Where a new row goes that does not belong to a specific one: at the top of the current

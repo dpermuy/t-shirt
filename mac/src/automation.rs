@@ -355,6 +355,24 @@ fn run(app: &App, line: &str) {
                 }
             }
         },
+        ("responder", _) => {
+            let name = app
+                .front_window()
+                .and_then(|window| window.ns.firstResponder())
+                .map(|responder| responder.class().name().to_string_lossy().into_owned());
+            println!("responder {name:?}");
+        },
+        ("star", [index]) => {
+            let id = {
+                let library = app.library.borrow();
+                let tree = library.tree();
+                tree.bookmarks()
+                    .and_then(|folder| tree.children(Some(folder)).get(*index as usize).copied())
+            };
+            if let Some(id) = id {
+                println!("starred {}", crate::bookmark_manager::toggle_star(app, id));
+            }
+        },
         ("startgo", _) => {
             if let Some(window) = app.front_window() {
                 window.go_from_start(app, rest);

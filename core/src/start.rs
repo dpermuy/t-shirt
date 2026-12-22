@@ -5,7 +5,7 @@
 //! What the start page lists: some bookmarks, and the pages visited last.
 
 use crate::store::Visit;
-use crate::{LinkTree, NodeKind};
+use crate::{LinkTree, NodeId, NodeKind};
 
 /// A page that the start page links to.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -30,28 +30,38 @@ impl Link {
     }
 }
 
-/// The first `limit` bookmarks, in the order of the folder of bookmarks, folders opened.
-pub fn bookmarks(tree: &LinkTree, limit: usize) -> Vec<Link> {
+/// Every bookmark, in the order of the folder of bookmarks, folders opened.
+fn all_bookmarks(tree: &LinkTree) -> Vec<NodeId> {
     let mut pending: Vec<_> = match tree.bookmarks() {
         Some(folder) => tree.children(Some(folder)).iter().rev().copied().collect(),
         None => Vec::new(),
     };
-    let mut links = Vec::new();
+    let mut found = Vec::new();
     while let Some(id) = pending.pop() {
-        if links.len() == limit {
-            break;
-        }
         let Some(node) = tree.get(id) else {
             continue;
         };
         match node.kind {
-            NodeKind::Bookmark if !node.url.is_empty() => {
-                links.push(Link::new(node.label(), &node.url));
-            },
+            NodeKind::Bookmark if !node.url.is_empty() => found.push(id),
             _ => pending.extend(tree.children(Some(id)).iter().rev()),
         }
     }
-    links
+    found
+}
+
+/// Up to `limit` bookmarks: the `starred` ones first, then the others, each in the order of the
+/// folder of bookmarks.
+pub fn bookmarks(tree: &LinkTree, starred: &[NodeId], limit: usize) -> Vec<Link> {
+    let (first, rest): (Vec<_>, Vec<_>) = all_bookmarks(tree)
+        .into_iter()
+        .partition(|id| starred.contains(id));
+    first
+        .into_iter()
+        .chain(rest)
+        .take(limit)
+        .filter_map(|id| tree.get(id))
+        .map(|node| Link::new(node.label(), &node.url))
+        .collect()
 }
 
 /// The last `limit` pages visited, newest first, each once. Pages without a site, such as
@@ -96,7 +106,7 @@ mod tests {
             index: 0,
         };
         library.add_all(entries, place).unwrap();
-        let links = bookmarks(library.tree(), 2);
+        let links = bookmarks(library.tree(), &[], 2);
         assert_eq!(
             links,
             vec![
@@ -112,7 +122,31 @@ mod tests {
                 },
             ]
         );
-        assert!(bookmarks(&LinkTree::default(), 6).is_empty());
+        assert!(bookmarks(&LinkTree::default(), &[], 6).is_empty());
+    }
+
+    #[test]
+    fn lists_starred_bookmarks_first_then_the_others_in_order() {
+        let mut library = Library::in_memory().unwrap();
+        let folder = library.bookmarks().unwrap();
+        let entries = markdown::parse(
+            "- [A](https://a.com/)\n- [B](https://b.com/)\n- [C](https://c.com/)\n- [D](https://d.com/)",
+        );
+        let place = Place {
+            parent: Some(folder),
+            index: 0,
+        };
+        let ids = library.add_all(entries, place).unwrap();
+        let titles = |starred: &[crate::NodeId], limit| -> Vec<String> {
+            bookmarks(library.tree(), starred, limit)
+                .into_iter()
+                .map(|link| link.title)
+                .collect()
+        };
+        assert_eq!(titles(&[ids[2]], 3), ["C", "A", "B"]);
+        assert_eq!(titles(&[ids[3], ids[1]], 2), ["B", "D"]);
+        // A star on something that is gone, or not a bookmark, counts for nothing.
+        assert_eq!(titles(&[crate::NodeId(999), folder], 2), ["A", "B"]);
     }
 
     #[test]

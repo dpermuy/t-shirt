@@ -34,6 +34,23 @@ impl Rgb {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    /// This color, or, when it is too close to `background`, this color moved just far enough
+    /// toward black or white to have a contrast of `wanted` with it, or as much as either has.
+    pub fn legible_on(self, background: Rgb, wanted: f64) -> Rgb {
+        if self.contrast(background) >= wanted {
+            return self;
+        }
+        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        let target = match black.contrast(background) > white.contrast(background) {
+            true => black,
+            false => white,
+        };
+        (1..=100)
+            .map(|step| target.over(self, f64::from(step) / 100.0))
+            .find(|color| color.contrast(background) >= wanted)
+            .unwrap_or(target)
+    }
+
     /// This color drawn at `alpha` over `below`.
     pub fn over(self, below: Rgb, alpha: f64) -> Rgb {
         let mix = |top: u8, bottom: u8| {
@@ -70,24 +87,14 @@ pub struct Colors {
 /// The least contrast that text has with what it is on: WCAG's level for ordinary text, 4.5,
 /// and a little more, so that smoothing the edges of small text never takes it below.
 pub const LEGIBLE: f64 = 4.8;
+/// The least contrast that lines and other shapes that matter have: WCAG's 3:1.
+pub const VISIBLE: f64 = 3.0;
 
 impl Colors {
     /// The color of text: the foreground, or, when that is too close to the background to read,
     /// the foreground moved just far enough toward black or white.
     pub fn text(&self) -> Rgb {
-        let background = self.background;
-        if self.foreground.contrast(background) >= LEGIBLE {
-            return self.foreground;
-        }
-        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
-        let target = match black.contrast(background) > white.contrast(background) {
-            true => black,
-            false => white,
-        };
-        (1..=100)
-            .map(|step| target.over(self.foreground, f64::from(step) / 100.0))
-            .find(|color| color.contrast(background) >= LEGIBLE)
-            .unwrap_or(target)
+        self.foreground.legible_on(self.background, LEGIBLE)
     }
 
     /// The opacity for text that says less, at least `wanted` and as much more as it takes to
@@ -98,6 +105,18 @@ impl Colors {
             .map(|step| wanted + (1.0 - wanted) * f64::from(step) / 100.0)
             .find(|alpha| text.over(self.background, *alpha).contrast(self.background) >= LEGIBLE)
             .unwrap_or(1.0)
+    }
+
+    /// The color of text that the accent marks, such as headings: the accent, moved toward
+    /// black or white as far as it takes to be legible on the background.
+    pub fn accent_text(&self) -> Rgb {
+        self.accent.legible_on(self.background, LEGIBLE)
+    }
+
+    /// The color of lines and of the insertion point that the accent marks: the accent, moved
+    /// as far as it takes to stand out as much as WCAG asks of such things.
+    pub fn accent_line(&self) -> Rgb {
+        self.accent.legible_on(self.background, VISIBLE)
     }
 
     /// Whether the theme has light text on a darker background, so that system controls
@@ -282,6 +301,26 @@ mod tests {
         let warm_clay = Colors::named("Warm Clay").unwrap();
         assert_eq!(warm_clay.text(), warm_clay.foreground);
         assert_eq!(warm_clay.text_alpha(0.65), 0.65);
+    }
+
+
+    #[test]
+    fn uses_the_accent_where_it_stands_out_enough() {
+        // Warm Clay's teal on dark brown is legible as it is.
+        let warm_clay = Colors::named("Warm Clay").unwrap();
+        assert_eq!(warm_clay.accent_text(), warm_clay.accent);
+        for (name, colors) in every_theme() {
+            let best = Rgb(0, 0, 0)
+                .contrast(colors.background)
+                .max(Rgb(255, 255, 255).contrast(colors.background));
+            let text = colors.accent_text().contrast(colors.background);
+            let line = colors.accent_line().contrast(colors.background);
+            assert!(text >= LEGIBLE.min(best), "{name} text: {text:.2}");
+            assert!(line >= VISIBLE.min(best), "{name} line: {line:.2}");
+        }
+        // A purple too dark for a dark background is made lighter, not given up.
+        let purple = Rgb(0x9a, 0x55, 0xa3).legible_on(Rgb(0x2e, 0x2e, 0x2d), LEGIBLE);
+        assert!(purple.0 > 0x9a && purple.2 > purple.1);
     }
 
 }

@@ -41,6 +41,36 @@ pub struct Ivars {
     found: RefCell<Vec<NodeId>>,
     /// The object that stands for each row in the outline view, which compares them by address.
     items: RefCell<HashMap<i64, Retained<NSNumber>>>,
+    /// The row under the pointer, which shows the star of its bookmark.
+    hovered: Cell<isize>,
+}
+
+/// Where the ids of starred bookmarks are kept.
+const STARRED: &str = "starred bookmarks";
+/// The tag of the star in a row.
+const STAR_TAG: isize = 77;
+
+/// The starred bookmarks, which the start page lists first.
+pub fn starred(app: &App) -> Vec<NodeId> {
+    app.with_store(|store| store.value::<Vec<NodeId>>(STARRED))
+        .unwrap_or_default()
+}
+
+/// Star a bookmark, or take its star away.
+pub fn toggle_star(app: &App, id: NodeId) -> bool {
+    let mut ids = starred(app);
+    let is_starred = !ids.contains(&id);
+    match is_starred {
+        true => ids.push(id),
+        false => ids.retain(|other| *other != id),
+    }
+    // Stars of bookmarks that are gone go with them.
+    {
+        let library = app.library.borrow();
+        ids.retain(|id| library.tree().get(*id).is_some());
+    }
+    app.with_store(|store| store.set_value(STARRED, &ids));
+    is_starred
 }
 
 define_class!(
@@ -67,6 +97,42 @@ define_class!(
                 );
             }
             Some(self.menu_for(row))
+        }
+
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            // SAFETY: This calls the method being overridden.
+            let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
+            if self.trackingAreas().is_empty() {
+                use objc2::AnyThread;
+                use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions};
+                let options = NSTrackingAreaOptions::MouseMoved |
+                    NSTrackingAreaOptions::MouseEnteredAndExited |
+                    NSTrackingAreaOptions::ActiveAlways |
+                    NSTrackingAreaOptions::InVisibleRect;
+                // SAFETY: The owner is this view, which outlives its tracking area.
+                let area = unsafe {
+                    NSTrackingArea::initWithRect_options_owner_userInfo(
+                        NSTrackingArea::alloc(),
+                        objc2_foundation::NSRect::ZERO,
+                        options,
+                        Some(self),
+                        None,
+                    )
+                };
+                self.addTrackingArea(&area);
+            }
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            let point = self.convertPoint_fromView(event.locationInWindow(), None);
+            self.hover(self.rowAtPoint(point));
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _: &NSEvent) {
+            self.hover(-1);
         }
 
         #[unsafe(method(keyDown:))]
@@ -204,6 +270,7 @@ impl BookmarkOutline {
             query: RefCell::default(),
             found: RefCell::default(),
             items: RefCell::default(),
+            hovered: Cell::new(-1),
         });
         // SAFETY: This is the right signature for `init`.
         unsafe { msg_send![super(this), init] }
@@ -436,6 +503,35 @@ impl BookmarkOutline {
         });
     }
 
+    /// Show the star of the bookmark in another row, as the pointer moves.
+    fn hover(&self, row: isize) {
+        let old = self.ivars().hovered.replace(row);
+        if old != row {
+            self.show_star(old);
+            self.show_star(row);
+        }
+    }
+
+    /// Show a row's star if it is starred or the pointer is on it.
+    fn show_star(&self, row: isize) {
+        if row < 0 {
+            return;
+        }
+        let Some(id) = self.id_of(self.itemAtRow(row).as_deref()) else {
+            return;
+        };
+        let Some(star) = self
+            .viewAtColumn_row_makeIfNecessary(0, row, false)
+            .and_then(|cell| cell.viewWithTag(STAR_TAG))
+            .and_then(|view| view.downcast::<objc2_app_kit::NSButton>().ok())
+        else {
+            return;
+        };
+        let is_starred = App::get().is_some_and(|app| starred(&app).contains(&id));
+        set_star(&star, is_starred);
+        star.setHidden(!is_starred && self.ivars().hovered.get() != row);
+    }
+
     /// The view of a row's name, with its icon, or of its address.
     fn cell(&self, node: &Node, is_name: bool) -> Retained<NSTableCellView> {
         let mtm = self.mtm();
@@ -450,7 +546,7 @@ impl BookmarkOutline {
         field.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
         field.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         let left = match is_name {
-            true => 24.0,
+            true => 44.0,
             false => 4.0,
         };
         field.setFrame(rect(
@@ -499,8 +595,26 @@ impl BookmarkOutline {
         // SAFETY: The field is the cell's own.
         unsafe { cell.setTextField(Some(&field)) };
         if is_name {
+            // A star, left of the icon: always there on starred bookmarks, and on the others
+            // while the pointer is on their row.
+            if node.kind == NodeKind::Bookmark {
+                let id = node.id;
+                let star = ui::icon_button("star", "Star", mtm, move |sender| {
+                    let Some(star) = sender.downcast_ref::<objc2_app_kit::NSButton>() else {
+                        return;
+                    };
+                    let star = star.retain();
+                    defer(move |app| set_star(&star, toggle_star(app, id)));
+                });
+                star.setTag(STAR_TAG);
+                star.setFrame(rect(0.0, (ROW_HEIGHT - 20.0) / 2.0, 20.0, 20.0));
+                let is_starred = App::get().is_some_and(|app| starred(&app).contains(&id));
+                set_star(&star, is_starred);
+                star.setHidden(!is_starred);
+                cell.addSubview(&star);
+            }
             let icon = NSImageView::new(mtm);
-            icon.setFrame(rect(2.0, (ROW_HEIGHT - 16.0) / 2.0, 16.0, 16.0));
+            icon.setFrame(rect(22.0, (ROW_HEIGHT - 16.0) / 2.0, 16.0, 16.0));
             icon.setContentTintColor(Some(&crate::theme::secondary()));
             let image = match node.kind {
                 NodeKind::Folder => ui::symbol("folder", 12.0),
@@ -514,6 +628,18 @@ impl BookmarkOutline {
             unsafe { cell.setImageView(Some(&icon)) };
         }
         cell
+    }
+}
+
+/// Draw a star filled, in the accent color, or as an outline.
+fn set_star(star: &objc2_app_kit::NSButton, is_starred: bool) {
+    let (symbol, help) = match is_starred {
+        true => ("star.fill", "Unstar"),
+        false => ("star", "Star"),
+    };
+    ui::set_symbol(star, symbol, help);
+    if is_starred {
+        star.setContentTintColor(Some(&crate::theme::accent_line()));
     }
 }
 
