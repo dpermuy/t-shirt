@@ -360,7 +360,7 @@ impl Sidebar {
                 // forward, then expanding and a new tee.
                 let (mut left, top) = match has_title_bar.get() {
                     true => (10.0, 4.0),
-                    false => (78.0, 6.0),
+                    false => (78.0, 4.0),
                 };
                 for (index, button) in top_bar_buttons.iter().enumerate() {
                     if index == 2 {
@@ -399,7 +399,7 @@ impl Sidebar {
             }
             let (left, top) = match has_title_bar.get() {
                 true => (10.0, 4.0),
-                false => (78.0, 6.0),
+                false => (78.0, 4.0),
             };
             // The buttons at the bottom glide between their places for either width.
             let place_footer = || {
