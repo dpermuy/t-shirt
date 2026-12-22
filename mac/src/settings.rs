@@ -682,7 +682,7 @@ pub fn swatch(colors: Option<Colors>, is_custom: bool) -> Retained<NSImage> {
 }
 
 /// Show a theme's colors in the color wells, or the system's for the default theme.
-fn show_theme_colors(wells: &[Retained<NSColorWell>; 3], colors: Option<Colors>) {
+pub fn show_theme_colors(wells: &[Retained<NSColorWell>; 3], colors: Option<Colors>) {
     let shown = match colors {
         Some(colors) => [colors.background, colors.foreground, colors.accent]
             .map(|color| crate::theme::ns_color(color, 1.0)),
@@ -698,7 +698,7 @@ fn show_theme_colors(wells: &[Retained<NSColorWell>; 3], colors: Option<Colors>)
 }
 
 /// The colors the color wells show.
-fn well_colors(wells: &[Retained<NSColorWell>; 3]) -> Option<Colors> {
+pub fn well_colors(wells: &[Retained<NSColorWell>; 3]) -> Option<Colors> {
     let rgb = |well: &NSColorWell| {
         let color = well
             .color()

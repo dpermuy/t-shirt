@@ -15,8 +15,8 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSBox, NSBoxType, NSButton, NSColor, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSImageView, NSParagraphStyleAttributeName, NSPopUpButton,
-    NSTextField, NSView, NSWorkspace,
+    NSForegroundColorAttributeName, NSImageView, NSParagraphStyleAttributeName, NSTextField,
+    NSView, NSWorkspace,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSString, NSURL};
 
@@ -51,14 +51,14 @@ const WORDS: [(&str, &str); STEPS] = [
          bookmarks you star greet you on the start page.",
     ),
     (
-        "Make it\nyours.",
-        "Pick colors for the sidebar and notes, and bring your bookmarks and passwords over \
-         from the browser you used before. All of it can be changed later in Settings.",
-    ),
-    (
         "A few things\nfor macOS\nto allow.",
         "T-Shirt asks only for what it needs, and only here. Each can be changed later in \
          System Settings.",
+    ),
+    (
+        "Make it\nyours.",
+        "Pick colors for the sidebar and notes, and bring your bookmarks and passwords over \
+         from the browser you used before. All of it can be changed later in Settings.",
     ),
 ];
 
@@ -87,7 +87,12 @@ struct Parts {
     /// permissions.
     extra: Option<Retained<LayoutView>>,
     extra_height: f64,
-    permissions: Vec<Rc<PermissionRow>>,
+    /// What stands below the words: what to bring over.
+    aside: Option<Retained<LayoutView>>,
+    aside_height: f64,
+    /// What looks again, every moment, at whether something was done: allowed in System
+    /// Settings, or imported.
+    refreshers: Vec<Box<dyn Fn()>>,
 }
 
 impl Welcome {
@@ -182,7 +187,7 @@ impl Welcome {
             ));
             welcome
                 .back
-                .setFrame(rect(margin - 6.0, size.height - 62.0, 80.0, 28.0));
+                .setFrame(rect(margin + 2.0, size.height - 62.0, 80.0, 28.0));
             welcome.next.setFrame(rect(
                 size.width - margin - 154.0,
                 size.height - 62.0,
@@ -260,21 +265,30 @@ impl Welcome {
                 self.play(demo, step);
             },
             3 => {
-                let (extra, height) = self.personal(app);
-                self.stage.addSubview(&extra);
-                fade_in(&extra);
-                parts.extra = Some(extra);
-                parts.extra_height = height;
-            },
-            _ => {
                 let (extra, rows) = self.permissions(mtm);
                 let height = rows.len() as f64 * 112.0;
                 self.stage.addSubview(&extra);
                 fade_in(&extra);
                 parts.extra = Some(extra);
                 parts.extra_height = height;
-                parts.permissions = rows;
-                self.watch_permissions();
+                parts.refreshers = rows
+                    .into_iter()
+                    .map(|row| Box::new(move || row.refresh()) as Box<dyn Fn()>)
+                    .collect();
+                self.watch();
+            },
+            _ => {
+                let personal = self.personal(app);
+                for view in [&personal.extra, &personal.aside] {
+                    self.stage.addSubview(view);
+                    fade_in(view);
+                }
+                parts.extra = Some(personal.extra);
+                parts.extra_height = personal.extra_height;
+                parts.aside = Some(personal.aside);
+                parts.aside_height = personal.aside_height;
+                parts.refreshers = personal.refreshers;
+                self.watch();
             },
         }
         *self.parts.borrow_mut() = parts;
@@ -312,6 +326,10 @@ impl Welcome {
             let height = measure(body);
             body.setFrame(rect(0.0, top, text, height));
             top += height + 36.0;
+        }
+        if let Some(aside) = &parts.aside {
+            aside.setFrame(rect(0.0, top, text, parts.aside_height));
+            top += parts.aside_height + 24.0;
         }
         let gap = (size.width * 0.07).clamp(40.0, 80.0);
         let right = match is_wide {
@@ -463,18 +481,26 @@ impl Welcome {
         run(script, demo, Rc::new(still), length);
     }
 
-    /// The step of themes and imports.
-    fn personal(self: &Rc<Self>, app: &App) -> (Retained<LayoutView>, f64) {
+    /// The step of themes and imports: themes at the right, with a picture of how the one the
+    /// pointer is on looks, and what to bring over below the words.
+    fn personal(self: &Rc<Self>, app: &App) -> Personal {
         let mtm = app.mtm;
+        let settings = app.settings();
         let view = LayoutView::new(mtm);
-        let label = |text: &str| {
+        let label = |text: &str, parent: &LayoutView| {
             let label = NSTextField::labelWithString(&ui::string(text), mtm);
             label.setFont(Some(&ui::display_font(13.0, 0.23)));
             label.setTextColor(Some(&crate::theme::accent_text()));
-            view.addSubview(&label);
+            parent.addSubview(&label);
             label
         };
-        let colors = label("Colors");
+        let current_colors = settings.theme_colors();
+        let preview = ThemePreview::new(mtm);
+        preview.show(current_colors);
+        view.addSubview(&preview);
+        let colors = label("Colors", &view);
+
+        let custom = linktree::theme::CUSTOM_THEME.to_owned();
         let mut themes: Vec<(String, Option<linktree::theme::Colors>)> =
             vec![(linktree::theme::DEFAULT_THEME.to_owned(), None)];
         themes.extend(
@@ -482,33 +508,57 @@ impl Welcome {
                 .iter()
                 .map(|(name, _)| (name.to_string(), linktree::theme::Colors::named(name))),
         );
-        let current = app.settings().theme;
+        themes.push((custom.clone(), settings.custom_theme.colors()));
+        let current = settings.theme.clone();
+        let mut chosen = None;
         let swatches: Vec<_> = themes
             .into_iter()
-            .map(|(name, colors)| {
+            .enumerate()
+            .map(|(index, (name, colors))| {
+                let is_custom = name == custom;
+                if name == current {
+                    chosen = Some(index);
+                }
                 let button = NSButton::new(mtm);
                 button.setBordered(false);
-                button.setImage(Some(&crate::settings::swatch(colors, false)));
+                button.setImage(Some(&crate::settings::swatch(colors, is_custom)));
                 button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
-                let weight = match name == current {
-                    true => 0.23,
-                    false => 0.0,
-                };
                 button.setAttributedTitle(&styled(
                     &format!("  {name}"),
-                    &ui::display_font(13.0, weight),
+                    &ui::display_font(13.0, 0.0),
                     &crate::theme::foreground(),
                     0.0,
                 ));
                 button.setAlignment(objc2_app_kit::NSTextAlignment::Left);
+                // The picture shows the theme the pointer is on, and the chosen one again when
+                // it leaves.
+                let shown = preview.clone();
+                ui::on_hover(&button, move |is_on| {
+                    shown.show(match is_on {
+                        true => colors,
+                        false => current_colors,
+                    });
+                });
                 let weak = Rc::downgrade(self);
                 ui::on_action(&button, move |_| {
                     let (weak, name) = (weak.clone(), name.clone());
                     defer(move |app| {
-                        app.change_settings(|settings| settings.theme = name.clone());
+                        app.change_settings(|settings| {
+                            // A custom theme not made yet starts from the colors shown.
+                            if is_custom && settings.custom_theme.colors().is_none() {
+                                let start =
+                                    settings.theme_colors().unwrap_or(linktree::theme::Colors {
+                                        background: linktree::theme::Rgb(0x2b, 0x2d, 0x31),
+                                        foreground: linktree::theme::Rgb(0xee, 0xee, 0xee),
+                                        accent: linktree::theme::Rgb(0x9a, 0x55, 0xa3),
+                                    });
+                                settings.custom_theme = linktree::theme::CustomTheme::new(start);
+                            }
+                            settings.theme = name.clone();
+                        });
                         // The step is drawn again, in the new colors.
                         if let Some(welcome) = weak.upgrade() {
-                            welcome.show_step(app, 3);
+                            welcome.show_step(app, 4);
                         }
                     });
                 });
@@ -516,33 +566,67 @@ impl Welcome {
                 button
             })
             .collect();
-        let bring = label("Bring over");
-        let bookmarks = NSPopUpButton::new(mtm);
-        bookmarks.setPullsDown(true);
-        bookmarks.setBordered(false);
-        bookmarks.addItemWithTitle(&ui::string("Import bookmarks"));
-        for browser in crate::bookmark_import::browsers() {
-            bookmarks.addItemWithTitle(&ui::string(&format!("From {}", browser.name)));
+        let chosen_check = check(mtm);
+        chosen_check.setHidden(chosen.is_none());
+        view.addSubview(&chosen_check);
+
+        // The colors of a custom theme, to change one by one, once it is chosen.
+        let is_custom = current == custom;
+        let wells = [(); 3].map(|()| objc2_app_kit::NSColorWell::new(mtm));
+        let well_names: Vec<_> = ["Background", "Foreground", "Accent"]
+            .into_iter()
+            .map(|name| {
+                let label = NSTextField::labelWithString(&ui::string(name), mtm);
+                label.setFont(Some(&ui::display_font(12.0, 0.0)));
+                label.setTextColor(Some(&crate::theme::secondary()));
+                label
+            })
+            .collect();
+        crate::settings::show_theme_colors(&wells, settings.custom_theme.colors());
+        for (well, name) in wells.iter().zip(&well_names) {
+            well.setHidden(!is_custom);
+            name.setHidden(!is_custom);
+            view.addSubview(well);
+            view.addSubview(name);
+            let (all, shown) = (wells.clone(), preview.clone());
+            ui::on_action(well, move |_| {
+                let Some(colors) = crate::settings::well_colors(&all) else {
+                    return;
+                };
+                shown.show(Some(colors));
+                defer(move |app| {
+                    app.change_settings(|settings| {
+                        settings.custom_theme = linktree::theme::CustomTheme::new(colors);
+                        settings.theme = linktree::theme::CUSTOM_THEME.to_owned();
+                    });
+                });
+            });
         }
-        if let Some(first) = bookmarks.itemAtIndex(0) {
-            first.setAttributedTitle(Some(&styled(
-                "Import bookmarks",
-                &ui::display_font(15.0, 0.0),
-                &crate::theme::foreground(),
-                0.0,
-            )));
-        }
+
+        // What to bring over, below the words.
+        let aside = LayoutView::new(mtm);
+        let bring = label("Bring over", &aside);
+        let bookmarks = plain_button("Import bookmarks", mtm);
         ui::on_action(&bookmarks, |sender| {
-            if let Some(button) = sender.downcast_ref::<NSPopUpButton>() {
-                let index = button.indexOfSelectedItem();
-                if index > 0 {
-                    crate::bookmark_import::import(index as usize - 1);
-                }
+            let Some(button) = sender.downcast_ref::<NSButton>() else {
+                return;
+            };
+            let menu = ui::menu(button.mtm());
+            for (index, browser) in crate::bookmark_import::browsers().into_iter().enumerate() {
+                let item = ui::menu_item(
+                    &format!("From {}", browser.name),
+                    true,
+                    button.mtm(),
+                    move |_| {
+                        crate::bookmark_import::import(index);
+                    },
+                );
+                menu.addItem(&item);
             }
+            let below = objc2_foundation::NSPoint::new(6.0, button.frame().size.height + 4.0);
+            menu.popUpMenuPositioningItem_atLocation_inView(None, below, Some(button));
         });
-        view.addSubview(&bookmarks);
-        let passwords = text_button("Import passwords", 15.0, false, mtm);
-        set_text_button(&passwords, "Import passwords", 15.0, false);
+        let passwords = plain_button("Import passwords", mtm);
         ui::on_action(&passwords, |sender| {
             if let Some(window) = sender
                 .downcast_ref::<NSView>()
@@ -551,26 +635,78 @@ impl Welcome {
                 crate::settings::import_passwords(&window);
             }
         });
-        view.addSubview(&passwords);
-        // Two columns of themes fit beside the words; three where there is more room.
+        let bookmarks_check = check(mtm);
+        let passwords_check = check(mtm);
+        for part in [
+            &*bookmarks as &NSView,
+            &passwords,
+            &bookmarks_check,
+            &passwords_check,
+        ] {
+            aside.addSubview(part);
+        }
+        let refresh_imports = {
+            let (bookmarks_check, passwords_check) =
+                (bookmarks_check.clone(), passwords_check.clone());
+            move || {
+                let Some(app) = App::get() else {
+                    return;
+                };
+                let has_bookmarks = {
+                    let library = app.library.borrow();
+                    let tree = library.tree();
+                    tree.bookmarks()
+                        .is_some_and(|folder| !tree.children(Some(folder)).is_empty())
+                };
+                bookmarks_check.setHidden(!has_bookmarks);
+                passwords_check.setHidden(crate::passwords::saved(&app).is_empty());
+            }
+        };
+        refresh_imports();
+        aside.set_layout(move |view| {
+            let width = view.frame().size.width;
+            bring.setFrame(rect(0.0, 0.0, width, 18.0));
+            // Borderless buttons draw their words a little to the left of their edge, so they
+            // start a little to the right, in line with the label; checks hang in the margin.
+            bookmarks.setFrame(rect(2.0, 26.0, 240.0, 26.0));
+            passwords.setFrame(rect(2.0, 56.0, 240.0, 26.0));
+            bookmarks_check.setFrame(rect(-24.0, 31.0, 16.0, 16.0));
+            passwords_check.setFrame(rect(-24.0, 61.0, 16.0, 16.0));
+        });
+
         let columns = 2;
         let rows = swatches.len().div_ceil(columns);
-        let height = 30.0 + rows as f64 * 26.0 + 40.0 + 30.0 + 64.0;
+        let preview_height = 150.0;
+        let grid_top = preview_height + 28.0 + 28.0;
+        let wells_top = grid_top + rows as f64 * 26.0 + 16.0;
+        let extra_height = wells_top + 56.0;
         view.set_layout(move |view| {
             let width = view.frame().size.width;
-            colors.setFrame(rect(0.0, 0.0, width, 18.0));
+            preview.setFrame(rect(0.0, 0.0, width, preview_height));
+            colors.setFrame(rect(0.0, preview_height + 28.0, width, 18.0));
             let column = (width / columns as f64).floor();
             for (index, swatch) in swatches.iter().enumerate() {
                 let x = (index % columns) as f64 * column;
-                let y = 30.0 + (index / columns) as f64 * 26.0;
+                let y = grid_top + (index / columns) as f64 * 26.0;
                 swatch.setFrame(rect(x - 2.0, y, column, 22.0));
+                if Some(index) == chosen {
+                    chosen_check.setFrame(rect(x - 22.0, y + 3.0, 16.0, 16.0));
+                }
             }
-            let below = 30.0 + rows as f64 * 26.0 + 40.0;
-            bring.setFrame(rect(0.0, below, width, 18.0));
-            bookmarks.setFrame(rect(-8.0, below + 28.0, 240.0, 26.0));
-            passwords.setFrame(rect(-4.0, below + 60.0, 240.0, 26.0));
+            let well_width = (width / 3.0).floor();
+            for (index, (well, name)) in wells.iter().zip(&well_names).enumerate() {
+                let x = index as f64 * well_width;
+                well.setFrame(rect(x, wells_top, 44.0, 24.0));
+                name.setFrame(rect(x, wells_top + 30.0, well_width, 16.0));
+            }
         });
-        (view, height)
+        Personal {
+            extra: view,
+            extra_height,
+            aside,
+            aside_height: 84.0,
+            refreshers: vec![Box::new(refresh_imports)],
+        }
     }
 
     /// The step of what macOS has to allow.
@@ -599,8 +735,9 @@ impl Welcome {
         (view, rows)
     }
 
-    /// Look again at what macOS allows while the step shows, for changes made in System Settings.
-    fn watch_permissions(self: &Rc<Self>) {
+    /// Look again at what was done while the step shows, for permissions given in System
+    /// Settings and imports that finished.
+    fn watch(self: &Rc<Self>) {
         let generation = self.generation.get();
         let weak = Rc::downgrade(self);
         ui::after(1.5, move || {
@@ -610,10 +747,10 @@ impl Welcome {
             if welcome.generation.get() != generation {
                 return;
             }
-            for row in &welcome.parts.borrow().permissions {
-                row.refresh();
+            for refresh in &welcome.parts.borrow().refreshers {
+                refresh();
             }
-            welcome.watch_permissions();
+            welcome.watch();
         });
     }
 
@@ -625,6 +762,163 @@ impl Welcome {
             window.end_welcome(app);
         }
     }
+}
+
+/// What the step of themes and imports is made of.
+struct Personal {
+    extra: Retained<LayoutView>,
+    extra_height: f64,
+    aside: Retained<LayoutView>,
+    aside_height: f64,
+    refreshers: Vec<Box<dyn Fn()>>,
+}
+
+objc2::define_class!(
+    /// A picture of how a theme looks: a sidebar with rows, one of them chosen, and a page
+    /// with the start page's name and field, in the theme's colors.
+    // SAFETY: The overridden methods have no special requirements, and this does not implement
+    // `Drop`.
+    #[unsafe(super = NSView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSThemePreview"]
+    #[ivars = Cell<Option<linktree::theme::Colors>>]
+    struct ThemePreview;
+
+    impl ThemePreview {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _: objc2_foundation::NSRect) {
+            self.draw();
+        }
+    }
+);
+
+impl ThemePreview {
+    fn new(mtm: MainThreadMarker) -> Retained<ThemePreview> {
+        let this = Self::alloc(mtm).set_ivars(Cell::new(None));
+        // SAFETY: This is the right signature for `init`.
+        unsafe { objc2::msg_send![super(this), init] }
+    }
+
+    /// Show a theme, or the system's colors for none.
+    fn show(&self, colors: Option<linktree::theme::Colors>) {
+        use objc2::DefinedClass;
+        self.ivars().set(colors);
+        self.setNeedsDisplay(true);
+    }
+
+    fn draw(&self) {
+        use objc2::DefinedClass;
+        use objc2_app_kit::NSBezierPath;
+        let size = self.bounds().size;
+        let colors = self.ivars().get();
+        let color =
+            |rgb: Option<linktree::theme::Rgb>, system: Retained<NSColor>, alpha: f64| match rgb {
+                Some(rgb) => crate::theme::ns_color(rgb, alpha),
+                None => system.colorWithAlphaComponent(alpha),
+            };
+        let background = color(
+            colors.map(|c| c.background),
+            NSColor::windowBackgroundColor(),
+            1.0,
+        );
+        let text = color(colors.map(|c| c.text()), NSColor::labelColor(), 1.0);
+        let display = color(colors.map(|c| c.foreground), NSColor::labelColor(), 1.0);
+        let accent = color(
+            colors.map(|c| c.accent_line()),
+            NSColor::controlAccentColor(),
+            1.0,
+        );
+        let selection = color(colors.map(|c| c.accent), NSColor::controlAccentColor(), 0.3);
+        let frame = rect(0.5, 0.5, size.width - 1.0, size.height - 1.0);
+        let outline = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(frame, 10.0, 10.0);
+        background.setFill();
+        outline.fill();
+        // The sidebar, a little apart from the page.
+        let sidebar = (size.width * 0.34).floor();
+        text.colorWithAlphaComponent(0.05).setFill();
+        NSBezierPath::fillRect(rect(1.0, 1.0, sidebar, size.height - 2.0));
+        text.colorWithAlphaComponent(0.18).setFill();
+        NSBezierPath::fillRect(rect(sidebar, 1.0, 1.0, size.height - 2.0));
+        for (row, width) in [0.7, 0.55, 0.62, 0.45].into_iter().enumerate() {
+            let y = 22.0 + row as f64 * 24.0;
+            if row == 1 {
+                selection.setFill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                    rect(8.0, y - 6.0, sidebar - 16.0, 20.0),
+                    5.0,
+                    5.0,
+                )
+                .fill();
+            }
+            text.colorWithAlphaComponent(0.9).setFill();
+            NSBezierPath::bezierPathWithOvalInRect(rect(16.0, y + 1.0, 6.0, 6.0)).fill();
+            text.colorWithAlphaComponent(0.55).setFill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                rect(28.0, y + 1.0, (sidebar - 44.0) * width, 6.0),
+                3.0,
+                3.0,
+            )
+            .fill();
+        }
+        // The page: the name, set large, and the field below it, underlined in the accent.
+        let left = sidebar + 22.0;
+        // SAFETY: The keys are constants, and the values have the types that they need.
+        let name = unsafe {
+            NSAttributedString::new_with_attributes(
+                &ui::string("t-shirt"),
+                &NSDictionary::<NSString, AnyObject>::from_slices::<NSString>(
+                    &[NSFontAttributeName, NSForegroundColorAttributeName],
+                    &[
+                        &*ui::display_font(26.0, 0.23) as &AnyObject,
+                        &*display as &AnyObject,
+                    ],
+                ),
+            )
+        };
+        objc2_app_kit::NSAttributedStringNSStringDrawing::drawAtPoint(
+            &*name,
+            objc2_foundation::NSPoint::new(left, 28.0),
+        );
+        text.colorWithAlphaComponent(0.45).setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+            rect(left, 80.0, (size.width - left - 24.0) * 0.6, 6.0),
+            3.0,
+            3.0,
+        )
+        .fill();
+        accent.setFill();
+        NSBezierPath::fillRect(rect(left, 96.0, size.width - left - 24.0, 1.5));
+        text.colorWithAlphaComponent(0.18).setStroke();
+        outline.setLineWidth(1.0);
+        outline.stroke();
+    }
+}
+
+/// A check mark in the accent's color, for what was done.
+fn check(mtm: MainThreadMarker) -> Retained<NSImageView> {
+    let check = NSImageView::new(mtm);
+    check.setImage(ui::symbol("checkmark", 12.0).as_deref());
+    check.setContentTintColor(Some(&crate::theme::accent_line()));
+    check
+}
+
+/// A button that is only words, in the color of text.
+fn plain_button(title: &str, mtm: MainThreadMarker) -> Retained<NSButton> {
+    let button = NSButton::new(mtm);
+    button.setBordered(false);
+    button.setAttributedTitle(&styled(
+        title,
+        &ui::display_font(15.0, 0.0),
+        &crate::theme::foreground(),
+        0.0,
+    ));
+    button.setAlignment(objc2_app_kit::NSTextAlignment::Left);
+    button
 }
 
 /// A small sidebar that acts out how Tees work.
@@ -988,6 +1282,7 @@ struct PermissionRow {
     permission: Permission,
     button: Retained<NSButton>,
     status: Retained<NSTextField>,
+    done: Retained<NSImageView>,
 }
 
 impl PermissionRow {
@@ -1012,8 +1307,8 @@ impl PermissionRow {
         let status = NSTextField::labelWithString(&ui::string("Allowed"), mtm);
         status.setFont(Some(&ui::display_font(14.0, 0.23)));
         status.setTextColor(Some(&crate::theme::accent_text()));
-        status.setAlignment(objc2_app_kit::NSTextAlignment::Right);
-        for part in [&*line as &NSView, &heading, &text, &button, &status] {
+        let done = check(mtm);
+        for part in [&*line as &NSView, &heading, &text, &button, &status, &done] {
             view.addSubview(part);
         }
         let row = Rc::new(PermissionRow {
@@ -1021,6 +1316,7 @@ impl PermissionRow {
             permission,
             button,
             status,
+            done,
         });
         let weak = Rc::downgrade(&row);
         ui::on_action(&row.button, move |_| {
@@ -1028,14 +1324,15 @@ impl PermissionRow {
                 row.permission.ask(Rc::downgrade(&row));
             }
         });
-        let (button, status) = (row.button.clone(), row.status.clone());
+        let (button, status, done) = (row.button.clone(), row.status.clone(), row.done.clone());
         row.view.set_layout(move |view| {
             let width = view.frame().size.width;
             line.setFrame(rect(0.0, 0.0, width, 1.0));
             // The action shares the heading's line, so that the reason has the whole width.
             heading.setFrame(rect(0.0, 16.0, width - 130.0, 22.0));
             button.setFrame(rect(width - 140.0, 14.0, 146.0, 26.0));
-            status.setFrame(rect(width - 140.0, 18.0, 140.0, 20.0));
+            done.setFrame(rect(width - 140.0, 20.0, 16.0, 16.0));
+            status.setFrame(rect(width - 118.0, 18.0, 118.0, 20.0));
             text.setFrame(rect(0.0, 44.0, width, 58.0));
         });
         row
@@ -1045,6 +1342,7 @@ impl PermissionRow {
         let is_allowed = self.permission.is_allowed();
         self.button.setHidden(is_allowed);
         self.status.setHidden(!is_allowed);
+        self.done.setHidden(!is_allowed);
     }
 }
 
