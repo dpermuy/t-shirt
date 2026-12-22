@@ -355,6 +355,19 @@ fn run(app: &App, line: &str) {
                 }
             }
         },
+        ("player", _) => {
+            if let Some(window) = app.front_window() {
+                println!("player {}", window.sidebar.player.describe());
+            }
+        },
+        ("playerskip", _) => {
+            if let Some(page) = app
+                .front_window()
+                .and_then(|window| window.sidebar.player.playing_page())
+            {
+                page.skip(rest == "next");
+            }
+        },
         ("responder", _) => {
             let name = app
                 .front_window()

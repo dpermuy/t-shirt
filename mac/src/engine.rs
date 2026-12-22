@@ -658,8 +658,7 @@ pub fn add_script(
 fn is_this_mac(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     host.eq_ignore_ascii_case("localhost") ||
-        host
-            .parse::<std::net::IpAddr>()
+        host.parse::<std::net::IpAddr>()
             .is_ok_and(|address| address.is_loopback())
 }
 
@@ -901,6 +900,16 @@ impl WebView {
         script: impl AsRef<str>,
         done: impl FnOnce(Result<String, String>) + 'static,
     ) {
+        self.evaluate_javascript_in(script, None, done);
+    }
+
+    /// Run a script in the page's own world, in `frame`, or in the main frame if none.
+    pub fn evaluate_javascript_in(
+        &self,
+        script: impl AsRef<str>,
+        frame: Option<&WKFrameInfo>,
+        done: impl FnOnce(Result<String, String>) + 'static,
+    ) {
         let done = RefCell::new(Some(done));
         let handler = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
             let Some(done) = done.borrow_mut().take() else {
@@ -917,12 +926,17 @@ impl WebView {
             };
             done(outcome);
         });
-        // SAFETY: The handler has the signature that WebKit expects.
+        // SAFETY: The handler has the signature that WebKit expects, and the page's world is
+        // always there.
         unsafe {
-            self.0.view.evaluateJavaScript_completionHandler(
-                &NSString::from_str(script.as_ref()),
-                Some(&handler),
-            );
+            self.0
+                .view
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(script.as_ref()),
+                    frame,
+                    &WKContentWorld::pageWorld(self.0.view.mtm()),
+                    Some(&handler),
+                );
         }
     }
 
@@ -1009,10 +1023,23 @@ mod tests {
 
     #[test]
     fn trusts_certificates_only_from_this_mac() {
-        for host in ["localhost", "LOCALHOST", "127.0.0.1", "127.0.0.2", "::1", "[::1]"] {
+        for host in [
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.1",
+            "127.0.0.2",
+            "::1",
+            "[::1]",
+        ] {
             assert!(is_this_mac(host), "{host}");
         }
-        for host in ["example.com", "localhost.example.com", "192.168.88.21", "10.0.0.1", ""] {
+        for host in [
+            "example.com",
+            "localhost.example.com",
+            "192.168.88.21",
+            "10.0.0.1",
+            "",
+        ] {
             assert!(!is_this_mac(host), "{host}");
         }
     }

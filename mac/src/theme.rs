@@ -118,6 +118,19 @@ part!(
     NSColor::labelColor
 );
 part!(
+    /// The line between the sidebar and what it shows.
+    separator,
+    |colors| ns_color(colors.text(), 0.22),
+    NSColor::separatorColor
+);
+part!(
+    /// Large text, such as the titles of notes: the theme's own foreground, as it was chosen,
+    /// even where small text needs a color nearer black or white to be read.
+    display,
+    |colors| ns_color(colors.foreground, 1.0),
+    NSColor::labelColor
+);
+part!(
     /// Text and symbols that say less, still legible.
     secondary,
     |colors| ns_color(colors.text(), colors.text_alpha(0.65)),

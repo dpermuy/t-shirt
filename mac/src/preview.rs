@@ -105,6 +105,42 @@ fn show(row: &NSView, id: NodeId) {
         _ => String::new(),
     };
 
+    present(&app, &window, row, &title, &site, picture.as_deref(), &note);
+}
+
+/// The pointer rests on a button: show its name, and what else `detail` says, after a moment,
+/// as rows show theirs.
+pub fn hovered_label(view: &NSView, title: String, detail: String) {
+    HOVERED.set(None);
+    let generation = GENERATION.get() + 1;
+    GENERATION.set(generation);
+    let view = view.retain();
+    ui::after(DELAY, move || {
+        if GENERATION.get() != generation {
+            return;
+        }
+        let (Some(app), Some(ns_window)) = (App::get(), view.window()) else {
+            return;
+        };
+        if let Some(window) = app.window_for(&ns_window) {
+            present(&app, &window, &view, &title, &detail, None, "");
+        }
+    });
+}
+
+/// Show the card next to `row` with what it is given.
+fn present(
+    app: &App,
+    window: &crate::window::BrowserWindow,
+    row: &NSView,
+    title: &str,
+    site: &str,
+    picture: Option<&objc2_app_kit::NSImage>,
+    note: &str,
+) {
+    let Some(ns_window) = row.window() else {
+        return;
+    };
     let mtm = app.mtm;
     CARD.with_borrow_mut(|card| {
         let card = card.get_or_insert_with(|| new_card(mtm));
@@ -112,15 +148,15 @@ fn show(row: &NSView, id: NodeId) {
         // bottom.
         let inner = WIDTH - 2.0 * PADDING;
         let mut parts: Vec<(&NSView, f64)> = Vec::new();
-        card.title.setStringValue(&ui::string(&title));
+        card.title.setStringValue(&ui::string(title));
         parts.push((&card.title, 17.0));
-        card.site.setStringValue(&ui::string(&site));
+        card.site.setStringValue(&ui::string(site));
         card.site.setHidden(site.is_empty());
         if !site.is_empty() {
             parts.push((&card.site, 15.0));
         }
         card.picture.setHidden(picture.is_none());
-        if let Some(picture) = &picture {
+        if let Some(picture) = picture {
             let size = picture.size();
             let height = match size.width > 0.0 {
                 true => (inner * size.height / size.width).min(inner * 0.75),
@@ -131,7 +167,7 @@ fn show(row: &NSView, id: NodeId) {
         }
         card.text.setHidden(note.is_empty());
         if !note.is_empty() {
-            card.text.setStringValue(&ui::string(&note));
+            card.text.setStringValue(&ui::string(note));
             let height = card
                 .text
                 .sizeThatFits(NSSize::new(inner, 1000.0))

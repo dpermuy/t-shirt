@@ -24,6 +24,11 @@ pub struct Page {
     pub crash: RefCell<Option<String>>,
     /// Whether the user muted the page.
     pub muted: Cell<bool>,
+    /// What the page last said it plays.
+    pub media: RefCell<linktree::media::Report>,
+    /// When the page last started playing, by the app's clock, so that the player shows what
+    /// started last.
+    pub played_at: Cell<u64>,
 }
 
 /// Whether a page plays sound or video.
@@ -46,6 +51,8 @@ impl Page {
             media_frame: RefCell::default(),
             crash: RefCell::default(),
             muted: Cell::default(),
+            media: RefCell::default(),
+            played_at: Cell::default(),
         }
     }
 
@@ -61,5 +68,18 @@ impl Page {
             ),
             Playback::None => {},
         }
+    }
+
+    /// Press the page's own previous or next button, as Media Session knows it.
+    pub fn skip(&self, is_next: bool) {
+        let action = match is_next {
+            true => "nexttrack",
+            false => "previoustrack",
+        };
+        self.webview.evaluate_javascript_in(
+            format!("window.__teeAction ? window.__teeAction('{action}') : false"),
+            self.media_frame.borrow().as_deref(),
+            |_| {},
+        );
     }
 }

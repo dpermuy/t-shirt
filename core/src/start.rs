@@ -14,6 +14,8 @@ pub struct Link {
     /// The site, as people read it, such as `github.com`.
     pub site: String,
     pub url: String,
+    /// Whether it is a starred bookmark.
+    pub is_starred: bool,
 }
 
 impl Link {
@@ -26,6 +28,7 @@ impl Link {
             },
             site,
             url: url.to_owned(),
+            is_starred: false,
         }
     }
 }
@@ -59,8 +62,11 @@ pub fn bookmarks(tree: &LinkTree, starred: &[NodeId], limit: usize) -> Vec<Link>
         .into_iter()
         .chain(rest)
         .take(limit)
-        .filter_map(|id| tree.get(id))
-        .map(|node| Link::new(node.label(), &node.url))
+        .filter_map(|id| Some((id, tree.get(id)?)))
+        .map(|(id, node)| Link {
+            is_starred: starred.contains(&id),
+            ..Link::new(node.label(), &node.url)
+        })
         .collect()
 }
 
@@ -114,11 +120,13 @@ mod tests {
                     title: "GitHub".into(),
                     site: "github.com".into(),
                     url: "https://github.com/".into(),
+                    is_starred: false,
                 },
                 Link {
                     title: "Rust".into(),
                     site: "rust-lang.org".into(),
                     url: "https://www.rust-lang.org/".into(),
+                    is_starred: false,
                 },
             ]
         );
@@ -144,6 +152,11 @@ mod tests {
                 .collect()
         };
         assert_eq!(titles(&[ids[2]], 3), ["C", "A", "B"]);
+        let marked: Vec<_> = bookmarks(library.tree(), &[ids[2]], 2)
+            .into_iter()
+            .map(|link| link.is_starred)
+            .collect();
+        assert_eq!(marked, [true, false]);
         assert_eq!(titles(&[ids[3], ids[1]], 2), ["B", "D"]);
         // A star on something that is gone, or not a bookmark, counts for nothing.
         assert_eq!(titles(&[crate::NodeId(999), folder], 2), ["A", "B"]);
@@ -166,11 +179,13 @@ mod tests {
                     title: "GitHub".into(),
                     site: "github.com".into(),
                     url: "https://github.com/".into(),
+                    is_starred: false,
                 },
                 Link {
                     title: "example.com".into(),
                     site: "example.com".into(),
                     url: "https://example.com/".into(),
+                    is_starred: false,
                 },
             ]
         );

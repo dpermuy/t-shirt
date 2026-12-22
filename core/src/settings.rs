@@ -38,6 +38,8 @@ pub struct Settings {
     pub show_bookmarks: bool,
     /// The address that new windows open, or nothing for the start page.
     pub new_window_page: String,
+    /// Whether the player in the sidebar shows how loud what plays is.
+    pub show_visualizer: bool,
 }
 
 impl Default for Settings {
@@ -65,6 +67,7 @@ impl Default for Settings {
             custom_theme: crate::theme::CustomTheme::default(),
             show_bookmarks: true,
             new_window_page: String::new(),
+            show_visualizer: true,
         }
     }
 }
@@ -151,6 +154,8 @@ mod tests {
         assert_eq!(settings.new_window_page, "");
         let old: Settings = serde_json::from_str(r#"{"awake_pages": 3}"#).unwrap();
         assert!(old.show_bookmarks);
+        assert!(settings.show_visualizer);
+        assert!(old.show_visualizer);
     }
 
     #[test]

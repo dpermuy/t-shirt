@@ -674,7 +674,7 @@ impl BookmarkManager {
         let view = LayoutView::new(mtm);
         let title = ui::label("", 26.0, mtm);
         title.setFont(Some(&crate::ui::bold_font(26.0)));
-        title.setTextColor(Some(&crate::theme::foreground()));
+        title.setTextColor(Some(&crate::theme::display()));
         let count = ui::label("", 12.0, mtm);
         count.setTextColor(Some(&crate::theme::secondary()));
 
