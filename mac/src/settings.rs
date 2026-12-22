@@ -252,6 +252,20 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     }
     bookmarks.setFrame(rect(LEFT, top, 300.0, 20.0));
     general.addSubview(&bookmarks);
+    top += 30.0;
+
+    let visualizer = ui::text_button("Show a visualizer in the player", mtm, |sender| {
+        let is_on = sender
+            .downcast_ref::<NSButton>()
+            .is_some_and(|button| button.state() == NSControlStateValueOn);
+        defer(move |app| app.change_settings(|settings| settings.show_visualizer = is_on));
+    });
+    visualizer.setButtonType(NSButtonType::Switch);
+    if settings.show_visualizer {
+        visualizer.setState(NSControlStateValueOn);
+    }
+    visualizer.setFrame(rect(LEFT, top, 320.0, 20.0));
+    general.addSubview(&visualizer);
     top += 44.0;
 
     name(&general, "New windows open", top + 4.0);

@@ -39,6 +39,7 @@ mod note_text;
 mod page;
 #[cfg(target_os = "macos")]
 mod page_view;
+mod player;
 #[cfg(target_os = "macos")]
 mod panels;
 #[cfg(target_os = "macos")]

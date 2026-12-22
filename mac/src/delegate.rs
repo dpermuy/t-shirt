@@ -174,15 +174,22 @@ pub fn event(id: WebViewId, event: Event) {
             });
         }),
         Event::MediaChanged { state, frame } => with_page(id, move |app, window, node, page| {
-            let playback = match state.as_str() {
-                "playing" => Playback::Playing,
-                "paused" => Playback::Paused,
-                _ => Playback::None,
+            let report = linktree::media::Report::parse(&state);
+            let playback = match report.state {
+                linktree::media::State::Playing => Playback::Playing,
+                linktree::media::State::Paused => Playback::Paused,
+                linktree::media::State::None => Playback::None,
             };
             *page.media_frame.borrow_mut() = Some(frame);
-            if page.playback.replace(playback) != playback {
+            *page.media.borrow_mut() = report;
+            let old = page.playback.replace(playback);
+            if old != playback {
+                if playback == Playback::Playing {
+                    page.played_at.set(app.tick_clock());
+                }
                 window.sidebar.update_row(app, window, node);
             }
+            crate::player::update(app);
         }),
         Event::LoginReported(message) => with_page(id, move |app, window, _, page| {
             if let Some(report) = linktree::logins::LoginReport::from_console_message(&message) {
@@ -215,13 +222,18 @@ pub fn prepare_page(app: &App, webview: &WebView, url: &Url) {
     // SAFETY: Taking the scripts away is always fine.
     unsafe { controller.removeAllUserScripts() };
     crate::engine::add_script(&controller, MEDIA_SCRIPT, true, true, true);
+    crate::engine::add_script(&controller, MEDIA_PAGE_SCRIPT, true, false, true);
     crate::engine::add_script(&controller, BROWSER_PRINT_SCRIPT, true, false, true);
     crate::passwords::prepare_page(webview);
     crate::ad_blocker::prepare_page(app, webview, url);
 }
 
-/// The script that says whether a page plays something.
+/// The script that says whether a page plays something, and what.
 const MEDIA_SCRIPT: &str = include_str!("media.js");
+
+/// The script in the page's own world that goes to the previous or next track and listens to
+/// how loud what plays is.
+const MEDIA_PAGE_SCRIPT: &str = include_str!("media_page.js");
 
 /// The script that lets secure pages reach Zebra's Browser Print, to print labels.
 const BROWSER_PRINT_SCRIPT: &str = include_str!("browser_print.js");

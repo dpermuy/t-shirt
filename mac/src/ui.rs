@@ -106,6 +106,67 @@ impl ActionTarget {
     }
 }
 
+type HoverAction = Box<dyn Fn(bool)>;
+
+define_class!(
+    /// Hears the pointer come onto a view and leave it, and calls a closure.
+    // SAFETY: NSObject has no subclassing requirements, and this does not implement `Drop`.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSHoverWatcher"]
+    #[ivars = HoverAction]
+    pub struct HoverWatcher;
+
+    impl HoverWatcher {
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _: &objc2_app_kit::NSEvent) {
+            (self.ivars())(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _: &objc2_app_kit::NSEvent) {
+            (self.ivars())(false);
+        }
+    }
+
+    // SAFETY: There are no requirements.
+    unsafe impl NSObjectProtocol for HoverWatcher {}
+);
+
+/// Call `action` with `true` when the pointer comes onto `view`, and `false` when it leaves.
+pub fn on_hover(view: &NSView, action: impl Fn(bool) + 'static) {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions};
+    let watcher = HoverWatcher::alloc(view.mtm()).set_ivars(Box::new(action) as HoverAction);
+    // SAFETY: This is the right signature for `init`.
+    let watcher: Retained<HoverWatcher> = unsafe { msg_send![super(watcher), init] };
+    let options = NSTrackingAreaOptions::MouseEnteredAndExited |
+        NSTrackingAreaOptions::ActiveAlways |
+        NSTrackingAreaOptions::InVisibleRect;
+    // SAFETY: The watcher is kept alive for as long as the view, below, and so outlives the area.
+    let area = unsafe {
+        NSTrackingArea::initWithRect_options_owner_userInfo(
+            NSTrackingArea::alloc(),
+            objc2_foundation::NSRect::ZERO,
+            options,
+            Some(&watcher),
+            None,
+        )
+    };
+    view.addTrackingArea(&area);
+    static KEY: u8 = 0;
+    // SAFETY: The key is unique, and the association keeps the watcher alive for as long as the
+    // view.
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            (view as *const NSView).cast_mut().cast(),
+            (&raw const KEY).cast(),
+            Retained::as_ptr(&watcher).cast_mut().cast(),
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+        );
+    }
+}
+
 /// Call a closure when a control is used. Controls do not keep their target alive, so the target
 /// is attached to the control.
 pub fn on_action(control: &NSControl, action: impl Fn(&AnyObject) + 'static) {

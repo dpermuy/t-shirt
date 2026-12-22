@@ -86,6 +86,13 @@ pub struct Sidebar {
     /// While the sidebar slides, the width its buttons are placed for, so that they stay where
     /// they are as its edge goes over them, instead of moving along.
     pub layout_width: Rc<Cell<f64>>,
+    /// What plays, above the buttons at the bottom.
+    pub player: Rc<crate::player::Player>,
+    /// In a collapsed sidebar, the player is a button to play and pause, above a line.
+    player_button: Retained<NSButton>,
+    player_line: Retained<objc2_app_kit::NSBox>,
+    /// Whether something plays or is paused, if anything does.
+    player_state: Rc<Cell<Option<bool>>>,
 }
 
 define_class!(
@@ -277,6 +284,43 @@ impl Sidebar {
         }
         view.addSubview(&shield);
         view.addSubview(&private_label);
+        name_card(&shield, "Ad Blocker");
+        let player = crate::player::Player::new(mtm);
+        player.view.setHidden(true);
+        view.addSubview(&player.view);
+        let player_button = ui::icon_button("play.fill", "Play", mtm, |sender| {
+            let ns_window = sender
+                .downcast_ref::<objc2_app_kit::NSView>()
+                .and_then(|view| view.window());
+            defer(move |app| {
+                if let Some(window) = ns_window.and_then(|ns| app.window_for(&ns)) &&
+                    let Some(page) = window.sidebar.player.playing_page()
+                {
+                    page.toggle_playback();
+                }
+            });
+        });
+        player_button.setHidden(true);
+        view.addSubview(&player_button);
+        let weak = objc2::rc::Weak::from_retained(&player_button);
+        ui::on_hover(&player_button, move |is_on| {
+            let Some(button) = weak.load() else {
+                return;
+            };
+            let window = button.window().and_then(|ns| App::get()?.window_for(&ns));
+            if let Some(window) = window {
+                crate::player::hover_button(&window, &button, is_on);
+            }
+        });
+        let player_line = objc2_app_kit::NSBox::new(mtm);
+        player_line.setBoxType(objc2_app_kit::NSBoxType::Custom);
+        player_line.setBorderWidth(0.0);
+        player_line.setFillColor(&crate::theme::secondary());
+        player_line.setHidden(true);
+        view.addSubview(&player_line);
+        for (_, title, button) in &panel_buttons {
+            name_card(button, title);
+        }
 
         Self {
             view,
@@ -299,6 +343,10 @@ impl Sidebar {
             top_bar,
             top_bar_buttons,
             layout_width: Rc::default(),
+            player,
+            player_button,
+            player_line,
+            player_state: Rc::default(),
         }
     }
 
@@ -346,6 +394,9 @@ impl Sidebar {
         let private_label = self.private_label.clone();
         let (table, panel_height) = (self.table.clone(), self.panel_height.clone());
         let has_title_bar = self.has_title_bar.clone();
+        let player = self.player.clone();
+        let (player_button, player_line) = (self.player_button.clone(), self.player_line.clone());
+        let player_state = self.player_state.clone();
         let collapsed = self.collapsed.clone();
         let layout_width = self.layout_width.clone();
         {
@@ -404,12 +455,23 @@ impl Sidebar {
             // The buttons at the bottom glide between their places for either width.
             let place_footer = || {
                 let footer = height - FOOTER_HEIGHT;
+                let state = player_state.get();
+                player.view.setHidden(is_compact || state.is_none());
+                player_button.setHidden(!is_compact || state.is_none());
+                player_line.setHidden(!is_compact || state.is_none());
                 if is_compact {
                     let center = ((width - 24.0) / 2.0).floor();
                     let mut bottom = height - 6.0;
                     for button in panel_buttons.iter().rev().chain([&shield]) {
                         bottom -= 28.0;
                         button.setFrame(rect(center, bottom, 24.0, 24.0));
+                    }
+                    // Above them, past a line, the button of the player.
+                    if state.is_some() {
+                        bottom -= 8.0;
+                        player_line.setFrame(rect(center + 3.0, bottom, 18.0, 1.0));
+                        bottom -= 32.0;
+                        player_button.setFrame(rect(center, bottom, 24.0, 24.0));
                     }
                     private_label.setFrame(NSRect::ZERO);
                     return bottom - 6.0;
@@ -424,7 +486,16 @@ impl Sidebar {
                     private_label.setFrame(rect(right, footer + 7.0, 66.0, 16.0));
                 }
                 shield.setFrame(rect(10.0, footer + 3.0, right - 20.0, 24.0));
-                footer - panel_height.get()
+                // What plays sits right above the buttons.
+                let above = match state {
+                    Some(_) => {
+                        let tall = player.height();
+                        player.view.setFrame(rect(0.0, footer - tall, width, tall));
+                        tall
+                    },
+                    None => 0.0,
+                };
+                footer - above - panel_height.get()
             };
             let bottom = match changes {
                 true => {
@@ -487,13 +558,16 @@ impl Sidebar {
             };
             button.setToolTip(Some(&ui::string(&text)));
         };
-        for (command, title, button) in self
-            .buttons
-            .iter()
-            .chain(&self.panel_buttons)
-            .chain(&self.top_bar_buttons)
-        {
+        for (command, title, button) in self.buttons.iter().chain(&self.top_bar_buttons) {
             set(*command, title, button);
+        }
+        // The buttons at the bottom show a card with their name instead, as rows do.
+        for (command, _, button) in &self.panel_buttons {
+            let shortcut = shortcuts
+                .get(*command)
+                .map(|shortcut| shortcut.symbols())
+                .unwrap_or_default();
+            set_card_detail(button, &shortcut);
         }
         set(Command::Back, "Back", &self.back);
         set(Command::Forward, "Forward", &self.forward);
@@ -1232,4 +1306,49 @@ fn completion_pages(app: &App, window: &BrowserWindow) -> Vec<(String, String)> 
             .map(|node| (node.url.clone(), node.label().to_owned())),
     );
     pages
+}
+
+impl Sidebar {
+    /// Show the player, with whether what it shows plays, or take it away.
+    pub fn show_player(&self, state: Option<bool>) {
+        if let Some(is_playing) = state {
+            let (symbol, help) = match is_playing {
+                true => ("pause.fill", "Pause"),
+                false => ("play.fill", "Play"),
+            };
+            ui::set_symbol(&self.player_button, symbol, help);
+        }
+        if self.player_state.replace(state) != state {
+            self.view.place_subviews();
+        }
+    }
+}
+
+/// Show a card with a button's name, and its detail below, while the pointer rests on it, as
+/// rows show theirs. The detail is what [`set_card_detail`] last gave it.
+fn name_card(button: &NSButton, name: &'static str) {
+    let weak = objc2::rc::Weak::from_retained(&objc2::Message::retain(button));
+    ui::on_hover(button, move |is_inside| {
+        let Some(button) = weak.load() else {
+            return;
+        };
+        match is_inside {
+            true => {
+                // SAFETY: Every view has this property.
+                let detail: Option<Retained<objc2_foundation::NSString>> =
+                    unsafe { msg_send![&*button, accessibilityHelp] };
+                let detail = detail.map(|detail| detail.to_string()).unwrap_or_default();
+                crate::preview::hovered_label(&button, name.to_owned(), detail);
+            },
+            false => crate::preview::ended(),
+        }
+    });
+}
+
+/// What the card of a button says below its name, such as its shortcut. It takes the place of a
+/// tooltip, which would show as well.
+pub fn set_card_detail(button: &NSButton, detail: &str) {
+    button.setToolTip(None);
+    // SAFETY: Every view has this property.
+    let _: () = unsafe { msg_send![button, setAccessibilityHelp: &*ui::string(detail)] };
 }

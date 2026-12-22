@@ -15,7 +15,7 @@ use linktree::{
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSSplitView, NSSplitViewDividerStyle,
     NSTextField, NSTextView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
@@ -47,24 +47,23 @@ pub const STRIP_HEIGHT: f64 = 30.0;
 pub const RAIL_WIDTH: f64 = 52.0;
 
 define_class!(
-    /// The split view between the sidebar and the page, which leaves out the line between them
-    /// while the sidebar slides. It does not draw again during the slide, so the line would stay
-    /// where it was, showing through the sidebar.
+    /// The split view between the sidebar and the page, whose line between them is drawn in the
+    /// theme's colors, so that it shows in every theme as it should.
     // SAFETY: The overridden method has no special requirements, and this does not implement
     // `Drop`.
     #[unsafe(super = NSSplitView)]
     #[thread_kind = MainThreadOnly]
     #[name = "TSSplitView"]
-    #[ivars = Cell<bool>]
+    #[ivars = ()]
     pub struct SplitView;
 
     impl SplitView {
         #[unsafe(method(drawDividerInRect:))]
         fn draw_divider(&self, rect: objc2_foundation::NSRect) {
-            if !self.ivars().get() {
-                // SAFETY: This passes on the same argument.
-                let _: () = unsafe { msg_send![super(self), drawDividerInRect: rect] };
-            }
+            crate::theme::background().setFill();
+            objc2_app_kit::NSBezierPath::fillRect(rect);
+            crate::theme::separator().setFill();
+            objc2_app_kit::NSBezierPath::fillRect(rect);
         }
     }
 );
@@ -112,15 +111,9 @@ fn is_in_page(view: &objc2_app_kit::NSView) -> bool {
 
 impl SplitView {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(Cell::new(false));
+        let this = Self::alloc(mtm).set_ivars(());
         // SAFETY: This is the right signature for `init`.
         unsafe { msg_send![super(this), init] }
-    }
-
-    /// Leave out the line between the panes, or draw it again.
-    fn hide_divider(&self, is_hidden: bool) {
-        self.ivars().set(is_hidden);
-        self.setNeedsDisplay(true);
     }
 }
 
@@ -536,8 +529,13 @@ impl BrowserWindow {
             self.show_content(app);
         }
         // Pages can only close after the view stopped showing them.
+        let closes_pages = !missing.is_empty();
         for id in missing {
             self.pages.borrow_mut().remove(&id);
+        }
+        // What played may have gone with them.
+        if closes_pages {
+            crate::player::update(app);
         }
         self.update_title(app);
         self.update_note(app);
@@ -624,7 +622,8 @@ impl BrowserWindow {
                 format!("The ad blocker is off on {host}. Click to turn it on."),
             ),
         };
-        ui::set_symbol(shield, symbol, &help);
+        ui::set_symbol(shield, symbol, "Ad Blocker");
+        crate::sidebar::set_card_detail(shield, &help);
         shield.setTitle(&ui::string(&title));
     }
 
@@ -718,6 +717,15 @@ impl BrowserWindow {
         self.pages.borrow().values().cloned().collect()
     }
 
+    /// Every page that is loaded, with its row.
+    pub fn pages_list(&self) -> Vec<(NodeId, Rc<Page>)> {
+        self.pages
+            .borrow()
+            .iter()
+            .map(|(id, page)| (*id, page.clone()))
+            .collect()
+    }
+
     pub fn page_of(&self, webview: WebViewId) -> Option<(NodeId, Rc<Page>)> {
         self.pages
             .borrow()
@@ -754,6 +762,7 @@ impl BrowserWindow {
         }
         drop(page);
         self.sidebar.update_row(app, self, id);
+        crate::player::update(app);
     }
 
     pub fn close_pages(&self) {
@@ -1185,7 +1194,6 @@ impl BrowserWindow {
         }
         self.sidebar_sliding.set(true);
         self.slide_target.set(Some(is_collapsed));
-        self.split.hide_divider(true);
         let from = self.sidebar_pane.frame().size.width;
         let started = std::time::Instant::now();
         let window = Rc::downgrade(self);
@@ -1226,7 +1234,6 @@ impl BrowserWindow {
                     window.sidebar_sliding.set(false);
                     window.slide_target.set(None);
                     window.show_sidebar(is_collapsed);
-                    window.split.hide_divider(false);
                 }
             });
         // SAFETY: The block takes the timer, as the method asks for.
@@ -1249,6 +1256,9 @@ impl BrowserWindow {
     /// are placed for `layout_width`, so that the edge goes over them.
     fn place_sidebar_edge(&self, width: f64, layout_width: f64) {
         let size = self.split.frame().size;
+        // The split view draws the line between the panes only when asked to, so it is asked at
+        // every step, or the line would stay behind where it was.
+        self.split.setNeedsDisplay(true);
         let divider = self.split.dividerThickness();
         self.sidebar.layout_width.set(layout_width);
         self.sidebar_pane
@@ -1483,7 +1493,7 @@ impl NoteView {
         title.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
         title.setFont(Some(&crate::ui::bold_font(26.0)));
         // The theme's colors, since a theme can put the note on a background of its own.
-        title.setTextColor(Some(&crate::theme::foreground()));
+        title.setTextColor(Some(&crate::theme::display()));
         // SAFETY: The constant is always there, and the value is a color, as it asks for.
         let placeholder = unsafe {
             objc2_foundation::NSAttributedString::new_with_attributes(

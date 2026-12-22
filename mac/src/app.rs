@@ -174,6 +174,7 @@ impl App {
         for window in self.windows() {
             window.apply_settings(self);
         }
+        crate::player::update(self);
     }
 
     /// Do something with the parts of the saved file that are not in the tree.

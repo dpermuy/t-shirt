@@ -10,8 +10,44 @@
     }
     window.__teeMedia = true;
     let last = null;
-    let sent = "none";
+    let sent = "";
+    let watch = null;
     const audible = (media) => !media.paused && !media.ended && !media.muted && media.volume > 0;
+    // What plays, as Media Session names it, else as the page does, and whether the page's
+    // previous and next buttons can be pressed, which its own world notes on the document.
+    const describe = (state) => {
+        const metadata = navigator.mediaSession?.metadata;
+        const actions = (document.documentElement?.getAttribute("data-tee-actions") || "").split(" ");
+        return JSON.stringify({
+            state,
+            title: metadata?.title || document.title || "",
+            artist: metadata?.artist || "",
+            previous: actions.includes("previoustrack"),
+            next: actions.includes("nexttrack"),
+        });
+    };
+    const send = (target) => {
+        const media = [...document.querySelectorAll("video, audio")];
+        let state = "none";
+        if (media.some(audible) || (target && audible(target))) {
+            state = "playing";
+        } else if (last && last.paused && !last.ended && last.currentTime > 0) {
+            state = "paused";
+        }
+        const message = describe(state);
+        // Frames without media say nothing, so that they do not speak over those that have some.
+        if (message !== sent && (state !== "none" || sent !== "")) {
+            sent = message;
+            window.webkit.messageHandlers.teeMedia.postMessage(message);
+        }
+        // Titles change while something plays, as when a video ends and the next begins.
+        if (state === "playing" && !watch) {
+            watch = setInterval(() => send(null), 2000);
+        } else if (state !== "playing" && watch) {
+            clearInterval(watch);
+            watch = null;
+        }
+    };
     const report = (event) => {
         const target = event.target;
         if (!(target instanceof HTMLMediaElement)) {
@@ -20,18 +56,7 @@
         if (event.type === "pause" && !target.ended) {
             last = target;
         }
-        const media = [...document.querySelectorAll("video, audio")];
-        let state = "none";
-        if (media.some(audible) || audible(target)) {
-            state = "playing";
-        } else if (last && last.paused && !last.ended && last.currentTime > 0) {
-            state = "paused";
-        }
-        // Frames without media say nothing, so that they do not speak over those that have some.
-        if (state !== sent) {
-            sent = state;
-            window.webkit.messageHandlers.teeMedia.postMessage(state);
-        }
+        send(target);
     };
     for (const type of ["play", "playing", "pause", "ended", "emptied", "volumechange"]) {
         document.addEventListener(type, report, true);

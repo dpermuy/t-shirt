@@ -100,6 +100,8 @@ struct Lists {
     bookmarks: Vec<Retained<NSButton>>,
     recent: Vec<Retained<NSButton>>,
     headers: Vec<Retained<NSTextField>>,
+    /// The stars of starred bookmarks, by their place among the bookmarks.
+    stars: Vec<(usize, Retained<objc2_app_kit::NSImageView>)>,
 }
 
 impl StartView {
@@ -109,7 +111,7 @@ impl StartView {
 
         let name = NSTextField::labelWithString(&ui::string("t-shirt"), mtm);
         name.setFont(Some(&ui::display_font(64.0, 0.23)));
-        name.setTextColor(Some(&crate::theme::foreground()));
+        name.setTextColor(Some(&crate::theme::display()));
         view.addSubview(&name);
 
         let line = NSBox::new(mtm);
@@ -165,6 +167,11 @@ impl StartView {
                 for (index, header) in lists.headers.iter().enumerate() {
                     let x = left + index as f64 * (column + 40.0);
                     header.setFrame(rect(x, below, column, 18.0));
+                }
+                // Stars hang in the margin, so that the titles stay in line.
+                for (row, star) in &lists.stars {
+                    let y = below + 32.0 + *row as f64 * LINK_HEIGHT;
+                    star.setFrame(rect(left - 22.0, y + 1.0, 16.0, 16.0));
                 }
                 for (index, links) in [&lists.bookmarks, &lists.recent].into_iter().enumerate() {
                     let x = left + index as f64 * (column + 40.0);
@@ -232,7 +239,11 @@ impl StartView {
             bookmarks: old_bookmarks,
             recent: old_recent,
             headers: old_headers,
+            stars: old_stars,
         } = std::mem::take(&mut *lists);
+        for (_, old) in old_stars {
+            old.removeFromSuperview();
+        }
         for old in old_bookmarks.iter().chain(&old_recent) {
             old.removeFromSuperview();
         }
@@ -252,6 +263,15 @@ impl StartView {
             header.setFont(Some(&ui::display_font(13.0, 0.23)));
             header.setTextColor(Some(&crate::theme::accent_text()));
             self.view.addSubview(&header);
+            if index == 0 {
+                for (row, _) in links.iter().enumerate().filter(|(_, link)| link.is_starred) {
+                    let star = objc2_app_kit::NSImageView::new(mtm);
+                    star.setImage(ui::symbol("star.fill", 11.0).as_deref());
+                    star.setContentTintColor(Some(&crate::theme::accent_line()));
+                    self.view.addSubview(&star);
+                    lists.stars.push((row, star));
+                }
+            }
             let buttons: Vec<_> = links
                 .into_iter()
                 .map(|link| link_button(link, mtm))
