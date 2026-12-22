@@ -10,10 +10,12 @@
         return;
     }
     const actions = new Map();
-    const session = navigator.mediaSession;
-    if (session && session.setActionHandler) {
-        const setActionHandler = session.setActionHandler.bind(session);
-        session.setActionHandler = (action, handler) => {
+    // Pages set the handlers through the prototype, which some reach past what is set on
+    // navigator.mediaSession itself, so the prototype's method is the one that is wrapped.
+    const prototype = window.MediaSession?.prototype;
+    const setActionHandler = prototype?.setActionHandler;
+    if (setActionHandler) {
+        prototype.setActionHandler = function (action, handler) {
             if (handler) {
                 actions.set(action, handler);
             } else {
@@ -21,7 +23,7 @@
             }
             // The app's script, in a world of its own, reads which there are from here.
             document.documentElement?.setAttribute("data-tee-actions", [...actions.keys()].join(" "));
-            return setActionHandler(action, handler);
+            return setActionHandler.call(this, action, handler);
         };
     }
     const hidden = (name, value) => Object.defineProperty(window, name, { value });
@@ -38,7 +40,8 @@
 
     // The analyser of the one element that is listened to. An element can only be listened to
     // once, and only media of the page's own origin, or shared with it, can be: anything else
-    // would go silent. So would media heard through a context that is not running.
+    // would go silent. So would media heard through a context that is not running, and media
+    // streamed through Media Source, as YouTube's is, which WebKit cannot listen to.
     let listened = null;
     let analyser = null;
     let data = null;
@@ -53,11 +56,9 @@
         if (!Context) {
             return;
         }
+        // It starts out suspended and runs a moment later; until it does, nothing listens.
         context = new Context();
-        if (context.state !== "running") {
-            context.close();
-            context = null;
-        }
+        context.resume().catch(() => {});
     };
     for (const type of ["pointerdown", "keydown"]) {
         addEventListener(type, prepare, { capture: true, passive: true });
@@ -65,7 +66,10 @@
     const canListen = (media) => {
         try {
             const url = new URL(media.currentSrc, location.href);
-            return url.protocol === "blob:" || url.origin === location.origin || media.crossOrigin !== null;
+            if (url.protocol === "blob:" || media.srcObject) {
+                return false;
+            }
+            return url.origin === location.origin || media.crossOrigin !== null;
         } catch (error) {
             return false;
         }
