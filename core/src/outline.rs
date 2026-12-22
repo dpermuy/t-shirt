@@ -21,6 +21,8 @@ pub struct Outline {
     collapsed: HashSet<NodeId>,
     /// If set, only the top-level row with this node in it is shown.
     pub focus: Option<NodeId>,
+    /// Whether the folder of bookmarks, and so every bookmark, is left out.
+    pub hides_bookmarks: bool,
 }
 
 impl Outline {
@@ -28,6 +30,7 @@ impl Outline {
         Self {
             collapsed: collapsed.into_iter().collect(),
             focus: None,
+            hides_bookmarks: false,
         }
     }
 
@@ -47,6 +50,7 @@ impl Outline {
                 .children(None)
                 .iter()
                 .rev()
+                .filter(|id| !self.hides_bookmarks || Some(**id) != tree.bookmarks())
                 .map(|id| (*id, 0))
                 .collect(),
         };
@@ -184,6 +188,22 @@ mod tests {
     fn rows(outline: &Outline, tree: &LinkTree) -> Vec<(i64, usize)> {
         let rows = outline.rows(tree).into_iter();
         rows.map(|row| (row.id.0, row.depth)).collect()
+    }
+
+    #[test]
+    fn leaves_out_hidden_bookmarks() {
+        let mut library = library();
+        let folder = library.bookmarks().unwrap();
+        library
+            .add_bookmark("https://example.com/", "Example")
+            .unwrap();
+        let tree = library.tree();
+        let mut outline = Outline::default();
+        assert_eq!(outline.rows(tree)[0].id, folder);
+        outline.hides_bookmarks = true;
+        let rows = outline.rows(tree);
+        assert!(rows.iter().all(|row| tree.is_in_bookmarks(Some(row.id)) == false));
+        assert_eq!(rows.len(), 7);
     }
 
     #[test]

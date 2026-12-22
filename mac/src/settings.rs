@@ -238,7 +238,55 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     }
     title_bar.setFrame(rect(LEFT, top, 200.0, 20.0));
     general.addSubview(&title_bar);
-    top += 48.0;
+    top += 30.0;
+
+    let bookmarks = ui::text_button("Show Bookmarks in the sidebar", mtm, |sender| {
+        let is_on = sender
+            .downcast_ref::<NSButton>()
+            .is_some_and(|button| button.state() == NSControlStateValueOn);
+        defer(move |app| app.change_settings(|settings| settings.show_bookmarks = is_on));
+    });
+    bookmarks.setButtonType(NSButtonType::Switch);
+    if settings.show_bookmarks {
+        bookmarks.setState(NSControlStateValueOn);
+    }
+    bookmarks.setFrame(rect(LEFT, top, 300.0, 20.0));
+    general.addSubview(&bookmarks);
+    top += 44.0;
+
+    name(&general, "New windows open", top + 4.0);
+    let page = objc2_app_kit::NSTextField::new(mtm);
+    page.setStringValue(&ui::string(&settings.new_window_page));
+    page.setPlaceholderString(Some(&ui::string("The start page")));
+    page.setFont(Some(&ui::font(13.0, 0.0)));
+    if let Some(cell) = page.cell() {
+        cell.setSendsActionOnEndEditing(true);
+    }
+    ui::on_action(&page, |sender| {
+        let text = sender
+            .downcast_ref::<objc2_app_kit::NSTextField>()
+            .map(|field| field.stringValue().to_string())
+            .unwrap_or_default();
+        defer(move |app| {
+            let search_engine = linktree::SearchEngine::named(&app.settings().search_engine);
+            // An address as people type it, such as example.com, is kept whole.
+            let address = match text.trim() {
+                "" => String::new(),
+                text => linktree::parse_address(text, &search_engine)
+                    .map(String::from)
+                    .unwrap_or_default(),
+            };
+            app.change_settings(|settings| settings.new_window_page = address);
+        });
+    });
+    page.setFrame(rect(INNER - LEFT - 260.0, top, 260.0, 24.0));
+    general.addSubview(&page);
+    text(
+        &general,
+        "An address, or nothing for the start page with your bookmarks and history.",
+        top + 32.0,
+    );
+    top += 74.0;
 
     name(
         &general,

@@ -355,6 +355,26 @@ fn run(app: &App, line: &str) {
                 }
             }
         },
+        ("startgo", _) => {
+            if let Some(window) = app.front_window() {
+                window.go_from_start(app, rest);
+            }
+        },
+        ("newwindowpage", _) => {
+            app.change_settings(|settings| settings.new_window_page = rest.into())
+        },
+        ("rowmenuitem", [row, index]) => {
+            // Choose an item of a row's menu, by its place.
+            let Some(window) = app.front_window() else {
+                return;
+            };
+            let id = window.rows.borrow()[*row as usize].id;
+            let menu = window.sidebar.row_menu(app, &window, vec![id]);
+            if let Some(item) = menu.itemArray().iter().nth(*index as usize) {
+                menu.performActionForItemAtIndex(menu.indexOfItem(&item));
+                println!("chose {}", item.title());
+            }
+        },
         ("rowmenu", [row]) => {
             let Some(window) = app.front_window() else {
                 return;

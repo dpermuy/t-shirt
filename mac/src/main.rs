@@ -48,6 +48,7 @@ mod preview;
 mod run_loop;
 #[cfg(target_os = "macos")]
 mod settings;
+mod start_view;
 #[cfg(target_os = "macos")]
 mod sidebar;
 #[cfg(target_os = "macos")]

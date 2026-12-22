@@ -34,6 +34,10 @@ pub struct Settings {
     pub theme: String,
     /// The colors of [`crate::theme::CUSTOM_THEME`].
     pub custom_theme: crate::theme::CustomTheme,
+    /// Whether the folder of bookmarks is a row of the sidebar.
+    pub show_bookmarks: bool,
+    /// The address that new windows open, or nothing for the start page.
+    pub new_window_page: String,
 }
 
 impl Default for Settings {
@@ -59,6 +63,8 @@ impl Default for Settings {
             never_save_passwords: Vec::new(),
             theme: crate::theme::DEFAULT_THEME.to_owned(),
             custom_theme: crate::theme::CustomTheme::default(),
+            show_bookmarks: true,
+            new_window_page: String::new(),
         }
     }
 }
@@ -137,6 +143,15 @@ fn site_of(entry: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shows_bookmarks_and_the_start_page_to_begin_with() {
+        let settings = Settings::default();
+        assert!(settings.show_bookmarks);
+        assert_eq!(settings.new_window_page, "");
+        let old: Settings = serde_json::from_str(r#"{"awake_pages": 3}"#).unwrap();
+        assert!(old.show_bookmarks);
+    }
 
     #[test]
     fn searches_with_duckduckgo_to_begin_with() {
