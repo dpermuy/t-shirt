@@ -280,6 +280,10 @@ impl BrowserWindow {
             _ => DEFAULT_SIDEBAR_WIDTH,
         };
         let mut outline = Outline::new(state.collapsed);
+        // Bookmarks start out collapsed in every window.
+        if let Some(bookmarks) = library.borrow().tree().bookmarks() {
+            outline.collapse(bookmarks);
+        }
         outline.focus = state.selected.filter(|_| state.focused);
         let window = Rc::new(Self {
             ns,
@@ -1423,7 +1427,7 @@ impl NoteView {
                     objc2::runtime::AnyObject,
                 >::from_slices::<objc2_foundation::NSString>(
                     &[objc2_app_kit::NSForegroundColorAttributeName],
-                    &[&*crate::theme::tertiary() as &objc2::runtime::AnyObject],
+                    &[&*crate::theme::secondary() as &objc2::runtime::AnyObject],
                 ),
             )
         };
@@ -1467,7 +1471,7 @@ impl NoteView {
         text.setSelectedRange(NSRange::new(0, 0));
         view.addSubview(&title);
         view.addSubview(&scroll);
-        // Buttons for the look of the text, at the top on the right.
+        // Buttons for the look of the text, on the title's line, at the right of the text.
         use crate::note_text::Format;
         let buttons: Vec<_> = [
             (Format::Bold, "bold", "Bold  ⌘B"),
@@ -1502,9 +1506,9 @@ impl NoteView {
                 let mut right = left + width;
                 for button in buttons.iter().rev() {
                     right -= 26.0;
-                    button.setFrame(rect(right, 18.0, 24.0, 24.0));
+                    button.setFrame(rect(right, 54.0, 24.0, 24.0));
                 }
-                title.setFrame(rect(left, 48.0, width, 36.0));
+                title.setFrame(rect(left, 48.0, right - left - 12.0, 36.0));
                 scroll.setFrame(rect(left - 3.0, 100.0, width + 6.0, size.height - 100.0));
             });
         }

@@ -215,7 +215,7 @@ fn show_items(
     let mut rows = Vec::new();
     if items.is_empty() {
         let label = ui::label(empty, 12.0, mtm);
-        label.setTextColor(Some(&crate::theme::tertiary()));
+        label.setTextColor(Some(&crate::theme::secondary()));
         list.addSubview(&label);
         label.setFrame(rect(14.0, 8.0, 200.0, 16.0));
     }

@@ -27,6 +27,25 @@ impl Rgb {
         format!("#{:02X}{:02X}{:02X}", self.0, self.1, self.2)
     }
 
+    /// How far apart two colors are to the eye, from 1 for none to 21 for black on white, as
+    /// WCAG measures it.
+    pub fn contrast(self, other: Rgb) -> f64 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// This color drawn at `alpha` over `below`.
+    pub fn over(self, below: Rgb, alpha: f64) -> Rgb {
+        let mix = |top: u8, bottom: u8| {
+            (f64::from(top) * alpha + f64::from(bottom) * (1.0 - alpha)).round() as u8
+        };
+        Rgb(
+            mix(self.0, below.0),
+            mix(self.1, below.1),
+            mix(self.2, below.2),
+        )
+    }
+
     /// How bright the color looks, from 0 for black to 1 for white.
     fn luminance(self) -> f64 {
         let linear = |part: u8| {
@@ -48,7 +67,39 @@ pub struct Colors {
     pub accent: Rgb,
 }
 
+/// The least contrast that text has with what it is on: WCAG's level for ordinary text, 4.5,
+/// and a little more, so that smoothing the edges of small text never takes it below.
+pub const LEGIBLE: f64 = 4.8;
+
 impl Colors {
+    /// The color of text: the foreground, or, when that is too close to the background to read,
+    /// the foreground moved just far enough toward black or white.
+    pub fn text(&self) -> Rgb {
+        let background = self.background;
+        if self.foreground.contrast(background) >= LEGIBLE {
+            return self.foreground;
+        }
+        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        let target = match black.contrast(background) > white.contrast(background) {
+            true => black,
+            false => white,
+        };
+        (1..=100)
+            .map(|step| target.over(self.foreground, f64::from(step) / 100.0))
+            .find(|color| color.contrast(background) >= LEGIBLE)
+            .unwrap_or(target)
+    }
+
+    /// The opacity for text that says less, at least `wanted` and as much more as it takes to
+    /// stay legible.
+    pub fn text_alpha(&self, wanted: f64) -> f64 {
+        let text = self.text();
+        (0..=100)
+            .map(|step| wanted + (1.0 - wanted) * f64::from(step) / 100.0)
+            .find(|alpha| text.over(self.background, *alpha).contrast(self.background) >= LEGIBLE)
+            .unwrap_or(1.0)
+    }
+
     /// Whether the theme has light text on a darker background, so that system controls
     /// should look as they do in dark mode.
     pub fn is_dark(&self) -> bool {
@@ -181,4 +232,56 @@ mod tests {
             assert!(![DEFAULT_THEME, CUSTOM_THEME].contains(name));
         }
     }
+
+    fn every_theme() -> Vec<(String, Colors)> {
+        let mut themes: Vec<_> = THEMES
+            .iter()
+            .map(|(name, _)| (name.to_string(), Colors::named(name).unwrap()))
+            .collect();
+        for (background, foreground) in [
+            ("#FFFFFF", "#FFFFFF"),
+            ("#000000", "#000000"),
+            ("#777777", "#808080"),
+            ("#FFFF00", "#FFFFFF"),
+        ] {
+            let colors = Colors {
+                background: Rgb::parse(background).unwrap(),
+                foreground: Rgb::parse(foreground).unwrap(),
+                accent: Rgb(0, 0, 0),
+            };
+            themes.push((format!("{background} {foreground}"), colors));
+        }
+        themes
+    }
+
+    #[test]
+    fn text_is_legible_in_every_theme() {
+        for (name, colors) in every_theme() {
+            let text = colors.text();
+            // Black or white, whichever stands out more, is the most any text can do.
+            let best = Rgb(0, 0, 0)
+                .contrast(colors.background)
+                .max(Rgb(255, 255, 255).contrast(colors.background));
+            let legible = LEGIBLE.min(best);
+            assert!(
+                text.contrast(colors.background) >= legible,
+                "{name}: {:.2}",
+                text.contrast(colors.background)
+            );
+            let dim = text.over(colors.background, colors.text_alpha(0.65));
+            assert!(
+                dim.contrast(colors.background) >= legible,
+                "{name} dim: {:.2}",
+                dim.contrast(colors.background)
+            );
+        }
+    }
+
+    #[test]
+    fn legible_text_keeps_the_colors_of_the_theme() {
+        let warm_clay = Colors::named("Warm Clay").unwrap();
+        assert_eq!(warm_clay.text(), warm_clay.foreground);
+        assert_eq!(warm_clay.text_alpha(0.65), 0.65);
+    }
+
 }

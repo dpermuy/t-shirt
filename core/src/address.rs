@@ -12,6 +12,9 @@ pub struct SearchEngine {
     prefix: &'static str,
 }
 
+/// The search engine that addresses are searched with until the user picks another.
+pub const DEFAULT_SEARCH_ENGINE: &str = "DuckDuckGo";
+
 pub const SEARCH_ENGINES: &[SearchEngine] = &[
     SearchEngine {
         name: "Google",
@@ -44,6 +47,11 @@ impl SearchEngine {
         *SEARCH_ENGINES
             .iter()
             .find(|engine| engine.name == name)
+            .or_else(|| {
+                SEARCH_ENGINES
+                    .iter()
+                    .find(|engine| engine.name == DEFAULT_SEARCH_ENGINE)
+            })
             .unwrap_or(&SEARCH_ENGINES[0])
     }
 

@@ -447,10 +447,14 @@ fn start(mtm: MainThreadMarker) {
     if let Err(error) = create_private_directory(&directory) {
         log::error!("Could not create {}: {error}", directory.display());
     }
-    let Some(library) = open_library(directory.join("Tees.sqlite"), mtm) else {
+    let Some(mut library) = open_library(directory.join("Tees.sqlite"), mtm) else {
         NSApplication::sharedApplication(mtm).terminate(None);
         return;
     };
+    // The folder of bookmarks is always there, first in the sidebar to begin with.
+    if let Err(refusal) = library.bookmarks() {
+        log::warn!("Could not make the folder of bookmarks: {refusal:?}");
+    }
     let app = Rc::new(App {
         mtm,
         library: Rc::new(RefCell::new(library)),
