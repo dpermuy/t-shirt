@@ -355,6 +355,11 @@ fn run(app: &App, line: &str) {
                 }
             }
         },
+        ("pageclick", [x, y]) => {
+            if let Some(window) = app.front_window() {
+                window.click_page_for_test(*x, *y);
+            }
+        },
         ("player", _) => {
             if let Some(window) = app.front_window() {
                 println!("player {}", window.sidebar.player.describe());

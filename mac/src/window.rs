@@ -895,6 +895,38 @@ impl BrowserWindow {
         }
     }
 
+    /// Click the page at a point of its view, as the mouse would, so that WebKit takes it for
+    /// something the user did.
+    #[cfg(feature = "automation")]
+    pub fn click_page_for_test(&self, x: f64, y: f64) {
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+        let Some(page) = self.current_page() else {
+            return;
+        };
+        let view = page.webview.view();
+        let height = view.bounds().size.height;
+        let point = view.convertPoint_toView(objc2_foundation::NSPoint::new(x, height - y), None);
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                point,
+                NSEventModifierFlags::empty(),
+                0.0,
+                self.ns.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            );
+            if let Some(event) = event {
+                match kind {
+                    NSEventType::LeftMouseDown => view.mouseDown(&event),
+                    _ => view.mouseUp(&event),
+                }
+            }
+        }
+    }
+
     /// Scroll the page as a trackpad would, in the middle of the page.
     #[cfg(feature = "automation")]
     pub fn scroll_page_for_test(&self, delta: f64) {
