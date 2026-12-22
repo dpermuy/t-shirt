@@ -964,6 +964,13 @@ impl Sidebar {
         let Some(node) = ids.first().and_then(|id| tree.get(*id)) else {
             return menu;
         };
+        if node.kind == NodeKind::Bookmarks {
+            // Settings > General shows it again.
+            add("Remove from Sidebar", true, |app, _, _| {
+                app.change_settings(|settings| settings.show_bookmarks = false);
+            });
+            separate();
+        }
         let is_page = node.kind == NodeKind::Page;
         let is_awake = window.page(node.id).is_some();
         if is_page {

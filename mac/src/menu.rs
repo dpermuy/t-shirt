@@ -321,7 +321,12 @@ pub fn perform_command(app: &App, command: Command) {
                         ..state
                     }
                 });
-            app.open_window(state);
+            let window = app.open_window(state);
+            // The page that the settings name, or else the start page.
+            let page = app.settings().new_window_page;
+            if !page.is_empty() {
+                window.open_new(app, &page);
+            }
         },
         Command::NewPrivateWindow => {
             app.open_private_window();

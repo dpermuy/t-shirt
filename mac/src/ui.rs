@@ -47,6 +47,11 @@ pub fn font(size: f64, weight: f64) -> Retained<NSFont> {
     font_from(FONT_FAMILY, size, weight)
 }
 
+/// The font of the start page: ABC Areal Semi Mono, else the system font.
+pub fn display_font(size: f64, weight: f64) -> Retained<NSFont> {
+    font_from("ABCArealSemiMono", size, weight)
+}
+
 /// The app's bold font.
 pub fn bold_font(size: f64) -> Retained<NSFont> {
     font(size, 0.4)

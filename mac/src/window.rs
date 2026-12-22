@@ -142,6 +142,7 @@ pub struct BrowserWindow {
     strip: Retained<NSVisualEffectView>,
     note: NoteView,
     crash_view: Retained<LayoutView>,
+    start: crate::start_view::StartView,
     /// How the pages of a private window are set up, with a store of cookies and the like of its
     /// own, in memory only.
     private_configuration: OnceCell<Retained<WKWebViewConfiguration>>,
@@ -252,6 +253,8 @@ impl BrowserWindow {
         strip.setHidden(true);
         let note = NoteView::new(mtm);
         let crash_view = crash_view(mtm);
+        let start = crate::start_view::StartView::new(mtm);
+        content.addSubview(&start.view);
         content.addSubview(&page_view);
         content.addSubview(&note.view);
         content.addSubview(&crash_view);
@@ -280,10 +283,11 @@ impl BrowserWindow {
             _ => DEFAULT_SIDEBAR_WIDTH,
         };
         let mut outline = Outline::new(state.collapsed);
-        // Bookmarks start out collapsed in every window.
+        // Bookmarks start out collapsed in every window, if they are shown at all.
         if let Some(bookmarks) = library.borrow().tree().bookmarks() {
             outline.collapse(bookmarks);
         }
+        outline.hides_bookmarks = !app.library.borrow().settings().show_bookmarks;
         outline.focus = state.selected.filter(|_| state.focused);
         let window = Rc::new(Self {
             ns,
@@ -298,6 +302,7 @@ impl BrowserWindow {
             strip,
             note,
             crash_view,
+            start,
             private_configuration: OnceCell::new(),
             outline: RefCell::new(outline),
             rows: RefCell::default(),
@@ -385,6 +390,7 @@ impl BrowserWindow {
             &self.note.view,
             &self.crash_view,
             &self.bookmark_manager.view,
+            &self.start.view,
         ] {
             view.setFrame(below);
         }
@@ -412,7 +418,7 @@ impl BrowserWindow {
         });
     }
 
-    pub fn apply_settings(&self, app: &App) {
+    pub fn apply_settings(self: &Rc<Self>, app: &App) {
         let show_title = app.library.borrow().settings().show_title_bar;
         let mut style = self.ns.styleMask();
         style.set(NSWindowStyleMask::FullSizeContentView, !show_title);
@@ -425,6 +431,21 @@ impl BrowserWindow {
         self.sidebar.set_has_title_bar(show_title);
         self.sidebar.update_shortcuts(app);
         self.apply_theme(app);
+        let hides_bookmarks = !app.library.borrow().settings().show_bookmarks;
+        if self.outline.borrow().hides_bookmarks != hides_bookmarks {
+            self.outline.borrow_mut().hides_bookmarks = hides_bookmarks;
+            // A row that is no longer shown gives way to the first one.
+            let hidden = hides_bookmarks &&
+                self.selected.get().is_some_and(|id| {
+                    let library = self.library.borrow();
+                    let tree = library.tree();
+                    Some(id) == tree.bookmarks() || tree.is_in_bookmarks(Some(id))
+                });
+            if hidden {
+                self.selected.set(None);
+            }
+            self.outline_changed(app);
+        }
     }
 
     /// Draw the window in the colors of the chosen theme, or the system's.
@@ -805,6 +826,21 @@ impl BrowserWindow {
 
         let is_note = matches!(kind, Some((_, NodeKind::Note)));
         self.note.view.setHidden(!is_note);
+        // Nothing chosen, or a Tee that has no address yet, shows the start page.
+        let is_start = match kind {
+            None => true,
+            Some((id, NodeKind::Page)) => self
+                .library
+                .borrow()
+                .tree()
+                .get(id)
+                .is_some_and(|node| node.url.is_empty()),
+            Some(_) => false,
+        };
+        if is_start {
+            self.start.update(app, self);
+        }
+        self.start.view.setHidden(!is_start);
         let managed = kind
             .map(|(id, _)| id)
             .filter(|id| linktree::bookmarks::is_managed_folder(self.library.borrow().tree(), *id));
@@ -1314,6 +1350,32 @@ impl BrowserWindow {
             parent: project,
             index: 0,
         }
+    }
+
+    /// Go where the start page was asked to: in the Tee that shows it, if that has no address
+    /// yet, else in a new one.
+    pub fn go_from_start(self: &Rc<Self>, app: &App, input: &str) {
+        let empty = self.selected.get().filter(|id| {
+            self.library
+                .borrow()
+                .tree()
+                .get(*id)
+                .is_some_and(|node| node.kind == NodeKind::Page && node.url.is_empty())
+        });
+        match empty {
+            Some(id) => {
+                self.go(app, id, input);
+                // The address the sidebar was waiting for has come from the start page.
+                self.sidebar.finish_editing(app, self, false);
+            },
+            None => {
+                let engine = SearchEngine::named(&app.library.borrow().settings().search_engine);
+                if let Some(url) = parse_address(input, &engine) {
+                    self.open_new(app, url.as_str());
+                }
+            },
+        }
+        self.focus_content();
     }
 
     /// Open an address in a new row.

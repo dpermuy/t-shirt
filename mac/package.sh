@@ -33,15 +33,18 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 /usr/libexec/PlistBuddy -c "Add :TShirtReleaseDate string $(date -u +%Y-%m-%d)" "${app}/Contents/Info.plist"
 cp "${bundle}/T-Shirt.icns" "${app}/Contents/Resources/T-Shirt.icns"
 cp LICENSE "${app}/Contents/Resources/LICENSE"
-# ABC Areal Mono, by Dinamo, is licensed to come with the app but must not be in this repository,
-# so it is copied from the Mac that builds it. Without it the app uses the system font.
+# ABC Areal Mono and Semi Mono, by Dinamo, are licensed to come with the app but must not be in
+# this repository, so they are copied from the Mac that builds it. Without them the app uses the
+# system font.
 readonly fonts="${T_SHIRT_FONTS:-${HOME}/Library/Fonts}"
-if compgen -G "${fonts}/ABCArealMono-*.ttf" > /dev/null; then
-    mkdir -p "${app}/Contents/Resources/Fonts"
-    cp "${fonts}"/ABCArealMono-*.ttf "${app}/Contents/Resources/Fonts/"
-else
-    echo "ABC Areal Mono is not in ${fonts}: the app will use the system font." >&2
-fi
+for family in ABCArealMono ABCArealSemiMono; do
+    if compgen -G "${fonts}/${family}-*.ttf" > /dev/null; then
+        mkdir -p "${app}/Contents/Resources/Fonts"
+        cp "${fonts}/${family}"-*.ttf "${app}/Contents/Resources/Fonts/"
+    else
+        echo "${family} is not in ${fonts}: the app will use the system font." >&2
+    fi
+done
 strip -x -o "${app}/Contents/MacOS/t-shirt" target/release/t-shirt
 
 # The app must not depend on anything that is only installed on this Mac: pages are shown by the
