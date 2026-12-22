@@ -18,12 +18,17 @@
     const describe = (state) => {
         const metadata = navigator.mediaSession?.metadata;
         const actions = (document.documentElement?.getAttribute("data-tee-actions") || "").split(" ");
+        // Without handlers, previous starts what plays again, and next presses the page's own
+        // next button, if it shows one.
+        const nextControl = [...document.querySelectorAll(".ytp-next-button, [aria-label^='Next' i], [title^='Next' i]")]
+            .some((control) => !control.disabled && control.getAttribute("aria-disabled") !== "true" &&
+                (getComputedStyle(control).display !== "none" || control.href));
         return JSON.stringify({
             state,
             title: metadata?.title || document.title || "",
             artist: metadata?.artist || "",
-            previous: actions.includes("previoustrack"),
-            next: actions.includes("nexttrack"),
+            previous: actions.includes("previoustrack") || state !== "none",
+            next: actions.includes("nexttrack") || nextControl,
         });
     };
     const send = (target) => {
