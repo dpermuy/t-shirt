@@ -81,21 +81,23 @@ part!(
     NSColor::windowBackgroundColor
 );
 part!(
-    /// Text and symbols.
+    /// Text and symbols, legible on the background whatever the theme.
     foreground,
-    |colors| ns_color(colors.foreground, 1.0),
+    |colors| ns_color(colors.text(), 1.0),
     NSColor::labelColor
 );
 part!(
-    /// Text and symbols that say less.
+    /// Text and symbols that say less, still legible.
     secondary,
-    |colors| ns_color(colors.foreground, 0.65),
-    NSColor::secondaryLabelColor
+    |colors| ns_color(colors.text(), colors.text_alpha(0.65)),
+    // The system's own is too faint on the sidebar, at about 3:1.
+    || NSColor::labelColor().colorWithAlphaComponent(0.66)
 );
 part!(
-    /// Text that says the least, such as the address beside a title.
+    /// Lines and shapes that say the least, such as dividers. Never text, which it would make
+    /// too faint to read.
     tertiary,
-    |colors| ns_color(colors.foreground, 0.42),
+    |colors| ns_color(colors.text(), 0.42),
     NSColor::tertiaryLabelColor
 );
 part!(

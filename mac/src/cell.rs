@@ -14,10 +14,10 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSBezierPath, NSBox, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName,
-    NSFontWeightMedium, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage,
-    NSImageScaling, NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
-    NSProgressIndicator, NSProgressIndicatorStyle, NSTableRowView, NSTextField, NSTrackingArea,
-    NSTrackingAreaOptions, NSUserInterfaceItemIdentification, NSView,
+    NSFontWeightMedium, NSForegroundColorAttributeName, NSImage, NSImageScaling, NSLineBreakMode,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSTableRowView, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+    NSUserInterfaceItemIdentification, NSView,
 };
 use objc2_foundation::{
     NSAttributedString, NSDictionary, NSMutableAttributedString, NSObjectProtocol, NSRect, NSSize,
@@ -264,7 +264,7 @@ impl RowCell {
             add: cell_button("plus", "New Subtee", CellAction::Add, mtm),
             more: cell_button("ellipsis", "More", CellAction::More, mtm),
             close: {
-                let close = cell_button("xmark", "Delete", CellAction::Close, mtm);
+                let close = cell_button("xmark", "Delete Tee", CellAction::Close, mtm);
                 // A collapsed sidebar shows it smaller, in the corner of the icon.
                 close.setImageScaling(NSImageScaling::ScaleProportionallyDown);
                 close
@@ -327,7 +327,6 @@ impl RowCell {
         parts.arrow.setImage(ui::symbol(symbol, size).as_deref());
         parts.arrow.setToolTip(Some(&ui::string(help)));
         parts.arrow.setEnabled(content.has_children);
-        parts.arrow.setHidden(is_project && !content.has_children);
 
         let title = match node.emoji.as_str() {
             "" => NSAttributedString::new(),
@@ -342,6 +341,7 @@ impl RowCell {
             NodeKind::Note => "doc.text",
             NodeKind::Bookmarks => "book",
             NodeKind::Bookmark => "bookmark",
+            NodeKind::Project => "square.stack",
             _ => "globe",
         };
         let image = match (&content.icon, node.emoji.is_empty()) {
@@ -358,9 +358,9 @@ impl RowCell {
             true => unsafe { parts.spinner.startAnimation(None) },
             false => unsafe { parts.spinner.stopAnimation(None) },
         }
-        parts
-            .icon
-            .setHidden(content.is_loading || (is_project && node.emoji.is_empty()));
+        parts.icon.setHidden(
+            content.is_loading || (content.is_compact && is_project && node.emoji.is_empty()),
+        );
 
         parts
             .label
@@ -417,8 +417,8 @@ impl RowCell {
         let parts = self.ivars();
         let is_compact = parts.is_compact.get();
         match is_compact {
-            true => ui::set_symbol(&parts.close, "xmark.circle.fill", "Close"),
-            false => ui::set_symbol(&parts.close, "xmark", "Delete"),
+            true => ui::set_symbol(&parts.close, "xmark.circle.fill", "Delete Tee"),
+            false => ui::set_symbol(&parts.close, "xmark", "Delete Tee"),
         }
         // Without its title, the icon tells it.
         let title = parts.title.borrow();
@@ -430,6 +430,10 @@ impl RowCell {
         parts
             .divider
             .setHidden(!is_compact || !parts.is_bare_project.get());
+        // A project without an icon of its own is a line in a collapsed sidebar.
+        if parts.is_bare_project.get() {
+            parts.icon.setHidden(is_compact);
+        }
         parts.lock.setHidden(!parts.has_lock.get() || is_compact);
     }
 
@@ -471,16 +475,14 @@ impl RowCell {
             }
             return;
         }
-        parts
-            .arrow
-            .setHidden(parts.is_project.get() && !parts.has_arrow.get());
+        parts.arrow.setHidden(false);
         if let Some(editor) = &*parts.editor.borrow() {
             editor.setHidden(false);
         }
         let mut left = parts.indent.get() + 6.0;
         parts.arrow.setFrame(rect(left, middle(18.0), 16.0, 18.0));
         left += 20.0;
-        if !parts.icon.isHidden() || !parts.is_project.get() {
+        {
             parts.icon.setFrame(rect(left, middle(20.0), 20.0, 20.0));
             parts
                 .spinner
@@ -509,13 +511,9 @@ impl RowCell {
             right -= 20.0;
             parts.lock.setFrame(rect(right, middle(20.0), 20.0, 20.0));
         }
-        let height = match parts.is_project.get() {
-            true => 15.0,
-            false => 17.0,
-        };
         parts
             .label
-            .setFrame(rect(left, middle(height), right - left - 4.0, height));
+            .setFrame(rect(left, middle(17.0), right - left - 4.0, 17.0));
         parts.label.setHidden(is_editing);
         if let Some(editor) = &*parts.editor.borrow() {
             editor.setFrame(rect(
@@ -602,24 +600,19 @@ fn styled(text: &str, font: &NSFont, color: &NSColor) -> Retained<NSAttributedSt
 
 fn row_text(node: &Node, is_awake: bool) -> Retained<NSAttributedString> {
     // SAFETY: The constants are always there.
-    let (medium, semibold) = unsafe { (NSFontWeightMedium, NSFontWeightSemibold) };
-    if node.kind == NodeKind::Project {
-        let font = crate::ui::font(11.0, semibold);
-        let text = node.label().to_uppercase();
-        return styled(&text, &font, &crate::theme::secondary());
-    }
+    let medium = unsafe { NSFontWeightMedium };
     let font = crate::ui::font(13.0, medium);
     // Bookmarks are not pages that sleep.
     let color = match is_awake || node.kind != NodeKind::Page {
-        true => crate::theme::foreground().colorWithAlphaComponent(0.85),
-        false => crate::theme::foreground().colorWithAlphaComponent(0.6),
+        true => crate::theme::foreground(),
+        false => crate::theme::secondary(),
     };
     let result = NSMutableAttributedString::new();
     result.appendAttributedString(&styled(node.label(), &font, &color));
     if !node.detail().is_empty() {
         let detail = format!("  {}", node.detail());
         let font = crate::ui::font(13.0, 0.0);
-        result.appendAttributedString(&styled(&detail, &font, &crate::theme::tertiary()));
+        result.appendAttributedString(&styled(&detail, &font, &crate::theme::secondary()));
     }
     Retained::into_super(result)
 }

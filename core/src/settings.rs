@@ -48,7 +48,7 @@ impl Default for Settings {
             "x.com",
         ];
         Self {
-            search_engine: crate::SEARCH_ENGINES[0].name.to_owned(),
+            search_engine: crate::address::DEFAULT_SEARCH_ENGINE.to_owned(),
             excluded_sites: excluded_sites.map(str::to_owned).to_vec(),
             awake_pages: 8,
             show_title_bar: false,
@@ -137,6 +137,12 @@ fn site_of(entry: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn searches_with_duckduckgo_to_begin_with() {
+        assert_eq!(Settings::default().search_engine, "DuckDuckGo");
+        assert_eq!(crate::SearchEngine::named("Nonsense").name, "DuckDuckGo");
+    }
 
     #[test]
     fn picks_the_colors_of_the_theme() {

@@ -155,7 +155,14 @@ impl BrowserWindow {
                 },
             ),
             Command::NewFolder => self.add_row(app, NodeKind::Folder, self.top_of_project(app)),
-            Command::NewNote => self.add_row(app, NodeKind::Note, self.top_of_project(app)),
+            // Notes start at the top of the sidebar, right below the bookmarks.
+            Command::NewNote => {
+                let top = Place {
+                    parent: None,
+                    index: 0,
+                };
+                self.add_row(app, NodeKind::Note, top)
+            },
             Command::NewTee => self.add_row(app, NodeKind::Page, self.top_of_project(app)),
             Command::NewSubtee => {
                 if let Some(id) = selected {

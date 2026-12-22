@@ -139,6 +139,11 @@ impl Library {
         for entry in entries.iter().filter(|entry| entry.depth == 0) {
             self.tree.check_place(entry.node.kind, place)?;
         }
+        // Rows added at the top go below the bookmarks together, in their order.
+        let place = match entries.first() {
+            Some(first) => self.tree.below_bookmarks(first.node.kind, place),
+            None => place,
+        };
         let mut added = Vec::new();
         let mut outermost = Vec::new();
         // The last node at every depth above the current one.
@@ -635,6 +640,15 @@ mod tests {
     }
 
     /// The whole tree, written like `A(B(C) D)`.
+    #[test]
+    fn rows_added_at_the_top_keep_their_order_below_the_bookmarks() {
+        let mut library = Library::in_memory().unwrap();
+        library.bookmarks().unwrap();
+        let entries = markdown::parse("# P\n# Q");
+        library.add_all(entries, TOP).unwrap();
+        assert_eq!(shape(&library), "Bookmarks P Q");
+    }
+
     fn shape(library: &Library) -> String {
         fn write(tree: &LinkTree, parent: Option<NodeId>) -> String {
             let children: Vec<_> = tree

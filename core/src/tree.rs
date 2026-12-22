@@ -133,7 +133,11 @@ impl Node {
 
     /// The dimmer text that follows the label: the page's own title if the user renamed it.
     pub fn detail(&self) -> &str {
-        match self.name.is_empty() || self.name == self.title {
+        let repeats_name = self
+            .title
+            .to_lowercase()
+            .starts_with(&self.name.to_lowercase());
+        match self.name.is_empty() || repeats_name {
             true => "",
             false => &self.title,
         }
@@ -312,7 +316,7 @@ impl LinkTree {
     }
 
     /// Keep the folder of bookmarks first: nothing else goes above it.
-    fn below_bookmarks(&self, kind: NodeKind, place: Place) -> Place {
+    pub(crate) fn below_bookmarks(&self, kind: NodeKind, place: Place) -> Place {
         match place.parent.is_none() && kind != NodeKind::Bookmarks && self.bookmarks().is_some() {
             true => Place {
                 index: place.index.max(1),
@@ -372,5 +376,30 @@ impl LinkTree {
                 self.children.remove(&parent);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    fn page(name: &str, title: &str) -> Node {
+        Node {
+            name: name.into(),
+            title: title.into(),
+            ..Node::new(NodeKind::Page)
+        }
+    }
+
+    #[test]
+    fn shows_the_title_beside_a_name_that_says_something_else() {
+        assert_eq!(page("Work mail", "Inbox (3)").detail(), "Inbox (3)");
+    }
+
+    #[test]
+    fn leaves_out_a_title_that_repeats_the_name() {
+        assert_eq!(page("GitHub", "GitHub · Change is constant").detail(), "");
+        assert_eq!(page("github", "GitHub").detail(), "");
+        assert_eq!(page("", "GitHub").detail(), "");
     }
 }
