@@ -965,11 +965,19 @@ impl Sidebar {
             return menu;
         };
         if node.kind == NodeKind::Bookmarks {
-            // Settings > General shows it again.
+            // The folder of bookmarks is not a page: it can only hold bookmarks and folders, and
+            // leave the sidebar, which Settings > General undoes.
+            add("New Folder Inside", true, |app, window, ids| {
+                add_inside(app, window, ids, NodeKind::Folder)
+            });
+            add("Copy as Markdown", true, |_, window, ids| {
+                copy_markdown(window, ids)
+            });
+            separate();
             add("Remove from Sidebar", true, |app, _, _| {
                 app.change_settings(|settings| settings.show_bookmarks = false);
             });
-            separate();
+            return menu;
         }
         let is_page = node.kind == NodeKind::Page;
         let is_awake = window.page(node.id).is_some();
