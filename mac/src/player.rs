@@ -439,37 +439,88 @@ fn listen(is_on: bool) {
                 if let Some(old) = timer.take() {
                     old.invalidate();
                 }
+                // Nothing to listen to: let the tap go.
+                TAP.set(None);
             },
             _ => {},
         }
     });
 }
 
+thread_local! {
+    /// The tap on T-Shirt's sound while the visualizer shows something playing, if the user
+    /// allowed it.
+    static TAP: RefCell<Option<crate::audio_tap::Tap>> = const { RefCell::new(None) };
+    /// When the tap last failed to start, so that it is not tried at every tick.
+    static TAP_TRIED: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+}
+
+/// How loud what plays is, at each tick of the visualizer: as the tap hears it if the user
+/// allowed T-Shirt to listen, or else bars that move as if to music.
 fn ask_levels(app: &App) {
-    for window in app.windows() {
-        let Some((playing, page)) = playing_in(&window) else {
-            continue;
-        };
-        if !playing.is_playing || window.sidebar.player.node.get().is_none() {
-            continue;
-        }
-        let window = Rc::downgrade(&window);
-        page.webview.evaluate_javascript_in(
-            "window.__teeLevels ? window.__teeLevels() : ''",
-            page.media_frame.borrow().as_deref(),
-            move |result| {
-                let levels = linktree::media::levels(&result.unwrap_or_default());
-                if let Some(window) = window.upgrade() {
-                    window.sidebar.player.levels.set(levels.clone());
-                }
-                CARD.with_borrow(|card| {
-                    if let Some(card) = card {
-                        card.player.levels.set(levels);
-                    }
-                });
-            },
-        );
+    let shows_playing = app.windows().iter().any(|window| {
+        window.sidebar.player.node.get().is_some() &&
+            playing_in(window).is_some_and(|(playing, _)| playing.is_playing)
+    });
+    if !shows_playing {
+        return;
     }
+    let levels = match heard_levels() {
+        Some(levels) => levels,
+        None => moving_levels(),
+    };
+    for window in app.windows() {
+        window.sidebar.player.levels.set(levels.clone());
+    }
+    CARD.with_borrow(|card| {
+        if let Some(card) = card {
+            card.player.levels.set(levels.clone());
+        }
+    });
+}
+
+/// The levels the tap hears, starting it if needed, or none if it cannot listen.
+fn heard_levels() -> Option<Vec<f64>> {
+    if crate::audio_tap::permission() != crate::audio_tap::Permission::Allowed {
+        return None;
+    }
+    TAP.with_borrow_mut(|tap| {
+        if tap.is_none() {
+            let recently = TAP_TRIED
+                .get()
+                .is_some_and(|tried| tried.elapsed().as_secs_f64() < 2.0);
+            if recently {
+                return None;
+            }
+            match crate::audio_tap::Tap::start() {
+                Ok(started) => *tap = Some(started),
+                Err(failure) => {
+                    log::info!("The visualizer cannot listen yet: {failure:?}");
+                    TAP_TRIED.set(Some(std::time::Instant::now()));
+                    return None;
+                },
+            }
+        }
+        tap.as_ref().map(|tap| tap.levels(BANDS))
+    })
+}
+
+/// Bars that rise and fall as if to music, for when the sound itself cannot be heard.
+fn moving_levels() -> Vec<f64> {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |time| time.as_secs_f64());
+    (0..BANDS)
+        .map(|band| {
+            let band = band as f64;
+            let slow = (time * (1.3 + band * 0.17) + band * 1.7).sin();
+            let fast = (time * (3.1 + band * 0.29) + band * 0.6).sin();
+            let wave = 0.5 + 0.3 * slow + 0.2 * fast;
+            // Lower bands are louder, as in most music.
+            let tilt = 1.0 - band / BANDS as f64 * 0.55;
+            (wave * tilt).clamp(0.05, 1.0)
+        })
+        .collect()
 }
 
 /// The pointer came onto the play button of a collapsed sidebar, or left it.

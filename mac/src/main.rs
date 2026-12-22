@@ -11,6 +11,7 @@
 mod ad_blocker;
 #[cfg(target_os = "macos")]
 mod app;
+mod audio_tap;
 #[cfg(all(target_os = "macos", feature = "automation"))]
 mod automation;
 #[cfg(target_os = "macos")]
@@ -60,6 +61,7 @@ mod ui;
 #[cfg(target_os = "macos")]
 mod updater;
 #[cfg(target_os = "macos")]
+mod welcome;
 mod window;
 #[cfg(target_os = "macos")]
 mod zoom;

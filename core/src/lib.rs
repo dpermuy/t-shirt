@@ -20,6 +20,7 @@ mod navigation;
 mod outline;
 mod settings;
 mod shortcuts;
+pub mod spectrum;
 pub mod start;
 mod store;
 pub mod theme;

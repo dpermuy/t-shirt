@@ -136,6 +136,8 @@ pub struct BrowserWindow {
     note: NoteView,
     crash_view: Retained<LayoutView>,
     start: crate::start_view::StartView,
+    /// The walkthrough of the first start, while it shows.
+    welcome: RefCell<Option<Rc<crate::welcome::Welcome>>>,
     /// How the pages of a private window are set up, with a store of cookies and the like of its
     /// own, in memory only.
     private_configuration: OnceCell<Retained<WKWebViewConfiguration>>,
@@ -296,6 +298,7 @@ impl BrowserWindow {
             note,
             crash_view,
             start,
+            welcome: RefCell::default(),
             private_configuration: OnceCell::new(),
             outline: RefCell::new(outline),
             rows: RefCell::default(),
@@ -387,12 +390,16 @@ impl BrowserWindow {
         ] {
             view.setFrame(below);
         }
+        if let Some(welcome) = &*self.welcome.borrow() {
+            welcome.view.setFrame(below);
+        }
     }
 
     /// Fill the window, once it is on the screen.
     pub fn start(self: &Rc<Self>, app: &App) {
         self.show_sidebar(self.sidebar_collapsed.get());
         self.refresh(app);
+        self.show_welcome(app);
         if let Some(scroll) = self.initial_scroll.take() {
             self.sidebar.set_scroll(scroll);
         }
@@ -403,7 +410,7 @@ impl BrowserWindow {
             Some(id) if window.library.borrow().tree().get(id).is_some() => window.select(app, id),
             _ => {
                 window.show_content(app);
-                if window.library.borrow().tree().is_empty() {
+                if window.library.borrow().tree().is_empty() && window.welcome.borrow().is_none() {
                     // There is nothing to see yet, so offer to go somewhere.
                     window.perform(app, Command::NewTee);
                 }
@@ -1396,6 +1403,46 @@ impl BrowserWindow {
             parent: project,
             index: 0,
         }
+    }
+
+    /// Show the walkthrough of the first start over the page, unless it was done.
+    pub fn show_welcome(self: &Rc<Self>, app: &App) {
+        if self.is_private || app.settings().welcomed || self.welcome.borrow().is_some() {
+            return;
+        }
+        let welcome = crate::welcome::Welcome::new(self, app.mtm);
+        if let Some(content) = unsafe { self.start.view.superview() } {
+            content.addSubview(&welcome.view);
+        }
+        *self.welcome.borrow_mut() = Some(welcome.clone());
+        self.place_content(self.page_pane.frame().size);
+        welcome.show_step(app, 0);
+    }
+
+    /// Show a step of the walkthrough, or end it when there is none such.
+    #[cfg(feature = "automation")]
+    pub fn welcome_step_for_test(self: &Rc<Self>, app: &App, step: usize) {
+        let welcome = self.welcome.borrow().clone();
+        match welcome {
+            Some(welcome) if step < 5 => welcome.show_step(app, step),
+            Some(_) => {
+                app.change_settings(|settings| settings.welcomed = true);
+                self.end_welcome(app);
+            },
+            None => println!("no walkthrough"),
+        }
+    }
+
+    /// The walkthrough is over: show the start page in a window without Tees chosen.
+    pub fn end_welcome(self: &Rc<Self>, app: &App) {
+        if let Some(welcome) = self.welcome.take() {
+            welcome.view.removeFromSuperview();
+        }
+        self.selected.set(None);
+        self.refresh(app);
+        self.sidebar.show_selection(app, self);
+        self.show_content(app);
+        self.focus_content();
     }
 
     /// Go where the start page was asked to: in the Tee that shows it, if that has no address

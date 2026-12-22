@@ -58,17 +58,6 @@ impl Report {
     }
 }
 
-/// The loudness of each band, from 0 to 1, in what a page's analyser reported: numbers
-/// separated by commas.
-pub fn levels(text: &str) -> Vec<f64> {
-    if text.trim().is_empty() {
-        return Vec::new();
-    }
-    text.split(',')
-        .map(|part| part.trim().parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,11 +90,5 @@ mod tests {
     fn keeps_titles_short() {
         let long = format!(r#"{{"state": "playing", "title": "{}"}}"#, "a".repeat(5000));
         assert_eq!(Report::parse(&long).title.chars().count(), 300);
-    }
-
-    #[test]
-    fn reads_levels() {
-        assert_eq!(levels("0,0.5,1,2,-1,x"), vec![0.0, 0.5, 1.0, 1.0, 0.0, 0.0]);
-        assert!(levels("").is_empty());
     }
 }

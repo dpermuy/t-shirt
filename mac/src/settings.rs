@@ -651,7 +651,7 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
 
 /// A picture of a theme's colors for the list of themes: its background, foreground and accent
 /// as dots. The default theme shows the system's, and a custom one not yet made shows rings.
-fn swatch(colors: Option<Colors>, is_custom: bool) -> Retained<NSImage> {
+pub fn swatch(colors: Option<Colors>, is_custom: bool) -> Retained<NSImage> {
     let draw = RcBlock::new(move |_: NSRect| -> Bool {
         let fills: [Option<Retained<NSColor>>; 3] = match colors {
             Some(colors) => [colors.background, colors.foreground, colors.accent]
@@ -867,7 +867,7 @@ fn save(command: Command, shortcut: Option<Shortcut>) {
 
 /// Let the user choose a CSV file of passwords, exported by the Passwords app or a browser, and
 /// keep its logins. The file holds the passwords as plain text, so the user may throw it away.
-fn import_passwords(window: &NSWindow) {
+pub fn import_passwords(window: &NSWindow) {
     let Some(mtm) = objc2::MainThreadMarker::new() else {
         return;
     };

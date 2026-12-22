@@ -40,6 +40,8 @@ pub struct Settings {
     pub new_window_page: String,
     /// Whether the player in the sidebar shows how loud what plays is.
     pub show_visualizer: bool,
+    /// Whether the walkthrough of the first start was done or skipped.
+    pub welcomed: bool,
 }
 
 impl Default for Settings {
@@ -68,6 +70,7 @@ impl Default for Settings {
             show_bookmarks: true,
             new_window_page: String::new(),
             show_visualizer: true,
+            welcomed: false,
         }
     }
 }
@@ -156,6 +159,7 @@ mod tests {
         assert!(old.show_bookmarks);
         assert!(settings.show_visualizer);
         assert!(old.show_visualizer);
+        assert!(!settings.welcomed);
     }
 
     #[test]
