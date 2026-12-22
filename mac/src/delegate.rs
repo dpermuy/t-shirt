@@ -231,8 +231,7 @@ pub fn prepare_page(app: &App, webview: &WebView, url: &Url) {
 /// The script that says whether a page plays something, and what.
 const MEDIA_SCRIPT: &str = include_str!("media.js");
 
-/// The script in the page's own world that goes to the previous or next track and listens to
-/// how loud what plays is.
+/// The script in the page's own world that goes to the previous or next track.
 const MEDIA_PAGE_SCRIPT: &str = include_str!("media_page.js");
 
 /// The script that lets secure pages reach Zebra's Browser Print, to print labels.

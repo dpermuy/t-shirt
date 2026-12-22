@@ -360,6 +360,11 @@ fn run(app: &App, line: &str) {
                 window.click_page_for_test(*x, *y);
             }
         },
+        ("welcomestep", [step]) => {
+            if let Some(window) = app.front_window() {
+                window.welcome_step_for_test(app, *step as usize);
+            }
+        },
         ("player", _) => {
             if let Some(window) = app.front_window() {
                 println!("player {}", window.sidebar.player.describe());

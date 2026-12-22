@@ -1,0 +1,1144 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+//! The walkthrough of the first start, in the space where pages are shown: how Tees and
+//! sub-Tees work, played out in a small sidebar, a theme and things to bring over from other
+//! browsers, and what macOS has to allow, with why. Done or skipped, the window shows the start
+//! page.
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSBox, NSBoxType, NSButton, NSColor, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSImageView, NSParagraphStyleAttributeName, NSPopUpButton,
+    NSTextField, NSView, NSWorkspace,
+};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSString, NSURL};
+
+use crate::app::App;
+use crate::run_loop::defer;
+use crate::ui::{self, LayoutView, rect};
+use crate::window::BrowserWindow;
+
+/// How many steps there are.
+const STEPS: usize = 5;
+/// The widest the text of a step gets.
+const TEXT_WIDTH: f64 = 420.0;
+const ROW: f64 = 28.0;
+const DEMO_WIDTH: f64 = 280.0;
+const DEMO_HEIGHT: f64 = 330.0;
+
+/// The words of each step: what it shows, and a little more about it.
+const WORDS: [(&str, &str); STEPS] = [
+    (
+        "Pages grow\ninto Tees.",
+        "Every page you open is a Tee: a row in the sidebar, where it stays until you close it. \
+         Group them into projects, or leave them be.",
+    ),
+    (
+        "Links become\nsub-Tees.",
+        "Open a link and it takes its place beneath the page it came from, so you always know \
+         how you got somewhere, and can go back the way you came.",
+    ),
+    (
+        "Fold, focus,\ntake notes.",
+        "Projects fold away when you are done with them. Notes sit among your pages, and \
+         bookmarks you star greet you on the start page.",
+    ),
+    (
+        "Make it\nyours.",
+        "Pick colors for the sidebar and notes, and bring your bookmarks and passwords over \
+         from the browser you used before. All of it can be changed later in Settings.",
+    ),
+    (
+        "A few things\nfor macOS\nto allow.",
+        "T-Shirt asks only for what it needs, and only here. Each can be changed later in \
+         System Settings.",
+    ),
+];
+
+pub struct Welcome {
+    pub view: Retained<LayoutView>,
+    stage: Retained<LayoutView>,
+    step: Cell<usize>,
+    /// Goes up when the step changes, so that what was planned for the old one is dropped.
+    generation: Cell<u64>,
+    progress: Vec<Retained<NSBox>>,
+    counter: Retained<NSTextField>,
+    back: Retained<NSButton>,
+    next: Retained<NSButton>,
+    window: RefCell<Weak<BrowserWindow>>,
+    /// The parts of the step that is shown, laid out by [`Self::place`].
+    parts: RefCell<Parts>,
+}
+
+#[derive(Default)]
+struct Parts {
+    number: Option<Retained<NSTextField>>,
+    title: Option<Retained<NSTextField>>,
+    body: Option<Retained<NSTextField>>,
+    demo: Option<Rc<Demo>>,
+    /// What stands at the right instead of a demo, or below the words: themes, imports or the
+    /// permissions.
+    extra: Option<Retained<LayoutView>>,
+    extra_height: f64,
+    permissions: Vec<Rc<PermissionRow>>,
+}
+
+impl Welcome {
+    pub fn new(window: &Rc<BrowserWindow>, mtm: MainThreadMarker) -> Rc<Welcome> {
+        let view = LayoutView::new(mtm);
+        let fill = NSBox::new(mtm);
+        fill.setBoxType(NSBoxType::Custom);
+        fill.setBorderWidth(0.0);
+        fill.setFillColor(&crate::theme::background());
+        view.addSubview(&fill);
+        let name = NSTextField::labelWithString(&ui::string("t-shirt"), mtm);
+        name.setFont(Some(&ui::display_font(15.0, 0.23)));
+        name.setTextColor(Some(&crate::theme::display()));
+        view.addSubview(&name);
+        let counter = NSTextField::labelWithString(&ui::string(""), mtm);
+        counter.setFont(Some(&ui::display_font(12.0, 0.0)));
+        counter.setTextColor(Some(&crate::theme::secondary()));
+        counter.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+        view.addSubview(&counter);
+        let skip = text_button("Skip", 13.0, false, mtm);
+        view.addSubview(&skip);
+        let progress: Vec<_> = (0..STEPS)
+            .map(|_| {
+                let bar = NSBox::new(mtm);
+                bar.setBoxType(NSBoxType::Custom);
+                bar.setBorderWidth(0.0);
+                view.addSubview(&bar);
+                bar
+            })
+            .collect();
+        let stage = LayoutView::new(mtm);
+        view.addSubview(&stage);
+        let back = text_button("Back", 15.0, false, mtm);
+        let next = text_button("Continue", 15.0, true, mtm);
+        view.addSubview(&back);
+        view.addSubview(&next);
+
+        let welcome = Rc::new(Welcome {
+            view,
+            stage,
+            step: Cell::new(0),
+            generation: Cell::new(0),
+            progress,
+            counter,
+            back,
+            next,
+            window: RefCell::new(Rc::downgrade(window)),
+            parts: RefCell::default(),
+        });
+        for (button, change) in [(&welcome.back, -1), (&welcome.next, 1), (&skip, 0)] {
+            let weak = Rc::downgrade(&welcome);
+            ui::on_action(button, move |_| {
+                let weak = weak.clone();
+                defer(move |app| {
+                    let Some(welcome) = weak.upgrade() else {
+                        return;
+                    };
+                    let step = welcome.step.get() as isize + change;
+                    match change == 0 || step >= STEPS as isize {
+                        true => welcome.finish(app),
+                        false => welcome.show_step(app, step.max(0) as usize),
+                    }
+                });
+            });
+        }
+        let weak = Rc::downgrade(&welcome);
+        let parts = (name, skip, fill);
+        welcome.view.set_layout(move |view| {
+            let Some(welcome) = weak.upgrade() else {
+                return;
+            };
+            let size = view.frame().size;
+            let (name, skip, fill) = &parts;
+            fill.setFrame(rect(0.0, 0.0, size.width, size.height));
+            let margin = (size.width * 0.07).clamp(32.0, 88.0).round();
+            name.setFrame(rect(margin, 30.0, 200.0, 20.0));
+            skip.setFrame(rect(size.width - margin - 44.0, 29.0, 48.0, 22.0));
+            welcome
+                .counter
+                .setFrame(rect(size.width - margin - 140.0, 32.0, 84.0, 16.0));
+            let bar_width =
+                ((size.width - 2.0 * margin - (STEPS - 1) as f64 * 6.0) / STEPS as f64).max(1.0);
+            for (index, bar) in welcome.progress.iter().enumerate() {
+                let x = margin + index as f64 * (bar_width + 6.0);
+                bar.setFrame(rect(x, 62.0, bar_width, 2.0));
+            }
+            welcome.stage.setFrame(rect(
+                margin,
+                64.0,
+                size.width - 2.0 * margin,
+                size.height - 64.0 - 84.0,
+            ));
+            welcome
+                .back
+                .setFrame(rect(margin - 6.0, size.height - 62.0, 80.0, 28.0));
+            welcome.next.setFrame(rect(
+                size.width - margin - 154.0,
+                size.height - 62.0,
+                160.0,
+                28.0,
+            ));
+            welcome.place();
+        });
+        welcome
+    }
+
+    /// Show a step, as it comes in.
+    pub fn show_step(self: &Rc<Self>, app: &App, step: usize) {
+        let mtm = app.mtm;
+        self.step.set(step);
+        self.generation.set(self.generation.get() + 1);
+        for view in self.stage.subviews().iter() {
+            view.removeFromSuperview();
+        }
+        for (index, bar) in self.progress.iter().enumerate() {
+            let color = match index <= step {
+                true => crate::theme::accent_line(),
+                false => crate::theme::separator(),
+            };
+            bar.setFillColor(&color);
+        }
+        self.counter
+            .setStringValue(&ui::string(&format!("{:02} / {:02}", step + 1, STEPS)));
+        self.back.setHidden(step == 0);
+        let last = step + 1 == STEPS;
+        set_text_button(
+            &self.next,
+            match last {
+                true => "Start browsing",
+                false => "Continue",
+            },
+            15.0,
+            true,
+        );
+
+        let (title, body) = WORDS[step];
+        let number = NSTextField::labelWithString(&ui::string(&format!("{:02}", step + 1)), mtm);
+        number.setFont(Some(&ui::display_font(13.0, 0.23)));
+        number.setTextColor(Some(&crate::theme::accent_text()));
+        let title = wrapping(
+            title,
+            &ui::display_font(46.0, 0.23),
+            &crate::theme::display(),
+            2.0,
+            mtm,
+        );
+        let body = wrapping(
+            body,
+            &ui::display_font(15.0, 0.0),
+            &crate::theme::secondary(),
+            5.0,
+            mtm,
+        );
+        for view in [&number, &title, &body] {
+            self.stage.addSubview(view);
+            fade_in(view);
+        }
+        let mut parts = Parts {
+            number: Some(number),
+            title: Some(title),
+            body: Some(body),
+            ..Parts::default()
+        };
+        match step {
+            0..=2 => {
+                let demo = Demo::new(mtm);
+                self.stage.addSubview(&demo.view);
+                fade_in(&demo.view);
+                parts.demo = Some(demo.clone());
+                self.play(demo, step);
+            },
+            3 => {
+                let (extra, height) = self.personal(app);
+                self.stage.addSubview(&extra);
+                fade_in(&extra);
+                parts.extra = Some(extra);
+                parts.extra_height = height;
+            },
+            _ => {
+                let (extra, rows) = self.permissions(mtm);
+                let height = rows.len() as f64 * 112.0;
+                self.stage.addSubview(&extra);
+                fade_in(&extra);
+                parts.extra = Some(extra);
+                parts.extra_height = height;
+                parts.permissions = rows;
+                self.watch_permissions();
+            },
+        }
+        *self.parts.borrow_mut() = parts;
+        self.place();
+    }
+
+    /// Lay out the step that is shown: its words at the left, and its demo or choices at the
+    /// right, or below the words where the window is narrow.
+    fn place(&self) {
+        let parts = self.parts.borrow();
+        let size = self.stage.frame().size;
+        let is_wide = size.width >= 680.0;
+        let text = match is_wide {
+            true => TEXT_WIDTH.min(size.width * 0.44),
+            false => size.width.min(560.0),
+        };
+        let measure = |field: &NSTextField| {
+            field
+                .sizeThatFits(objc2_foundation::NSSize::new(text, 2000.0))
+                .height
+                .ceil()
+        };
+        let mut top = (size.height * 0.14).clamp(24.0, 110.0);
+        let words_top = top;
+        if let Some(number) = &parts.number {
+            number.setFrame(rect(0.0, top, text, 18.0));
+            top += 34.0;
+        }
+        if let Some(title) = &parts.title {
+            let height = measure(title);
+            title.setFrame(rect(-2.0, top, text, height));
+            top += height + 22.0;
+        }
+        if let Some(body) = &parts.body {
+            let height = measure(body);
+            body.setFrame(rect(0.0, top, text, height));
+            top += height + 36.0;
+        }
+        let gap = (size.width * 0.07).clamp(40.0, 80.0);
+        let right = match is_wide {
+            true => (text + gap, words_top, size.width - text - gap),
+            false => (0.0, top, size.width),
+        };
+        if let Some(demo) = &parts.demo {
+            // Where there is no room beside the words or below them, the words are enough.
+            demo.view
+                .setHidden(!is_wide && right.1 + DEMO_HEIGHT > size.height);
+            let x = match is_wide {
+                true => right.0 + ((right.2 - DEMO_WIDTH) / 2.0).max(0.0),
+                false => 0.0,
+            };
+            demo.view
+                .setFrame(rect(x, right.1 - 6.0, DEMO_WIDTH, DEMO_HEIGHT));
+        }
+        if let Some(extra) = &parts.extra {
+            let width = right.2.min(460.0);
+            extra.setFrame(rect(right.0, right.1, width, parts.extra_height));
+        }
+    }
+
+    /// Play a demo of a step over and over, while the step shows.
+    fn play(self: &Rc<Self>, demo: Rc<Demo>, step: usize) {
+        let generation = self.generation.get();
+        let weak = Rc::downgrade(self);
+        let still = move || {
+            weak.upgrade()
+                .is_some_and(|welcome| welcome.generation.get() == generation)
+        };
+        let script: Vec<(f64, Box<dyn Fn(&Demo)>)> = match step {
+            0 => vec![
+                (
+                    0.3,
+                    Box::new(|demo: &Demo| demo.add(0, "square.stack", "Reading", true)),
+                ),
+                (
+                    0.9,
+                    Box::new(|demo: &Demo| demo.add(1, "book", "The Rust Book", false)),
+                ),
+                (
+                    1.5,
+                    Box::new(|demo: &Demo| demo.add(1, "globe", "Typography", false)),
+                ),
+                (
+                    2.1,
+                    Box::new(|demo: &Demo| demo.add(0, "square.stack", "Studio", true)),
+                ),
+                (
+                    2.7,
+                    Box::new(|demo: &Demo| demo.add(1, "globe", "Are.na", false)),
+                ),
+                (
+                    3.3,
+                    Box::new(|demo: &Demo| demo.add(1, "doc.text", "Moodboard", false)),
+                ),
+                (4.0, Box::new(|demo: &Demo| demo.select(2))),
+                (5.0, Box::new(|demo: &Demo| demo.select(4))),
+                (6.4, Box::new(|demo: &Demo| demo.clear())),
+            ],
+            1 => vec![
+                (
+                    0.2,
+                    Box::new(|demo: &Demo| demo.add(0, "globe", "Typography", false)),
+                ),
+                (0.4, Box::new(|demo: &Demo| demo.select(0))),
+                (1.0, Box::new(|demo: &Demo| demo.point(0))),
+                (
+                    1.6,
+                    Box::new(|demo: &Demo| demo.add_under(0, 1, "globe", "Serif")),
+                ),
+                (2.4, Box::new(|demo: &Demo| demo.point(0))),
+                (
+                    3.0,
+                    Box::new(|demo: &Demo| demo.add_under(0, 1, "globe", "Kerning")),
+                ),
+                (3.6, Box::new(|demo: &Demo| demo.select(2))),
+                (4.2, Box::new(|demo: &Demo| demo.point(2))),
+                (
+                    4.8,
+                    Box::new(|demo: &Demo| demo.add_under(2, 2, "globe", "Optical sizes")),
+                ),
+                (5.4, Box::new(|demo: &Demo| demo.select(3))),
+                (6.6, Box::new(|demo: &Demo| demo.select(0))),
+                (7.6, Box::new(|demo: &Demo| demo.clear())),
+            ],
+            _ => vec![
+                (
+                    0.2,
+                    Box::new(|demo: &Demo| demo.add(0, "square.stack", "Research", true)),
+                ),
+                (
+                    0.4,
+                    Box::new(|demo: &Demo| demo.add(1, "globe", "Field notes", false)),
+                ),
+                (
+                    0.6,
+                    Box::new(|demo: &Demo| demo.add(1, "globe", "Archive", false)),
+                ),
+                (
+                    0.8,
+                    Box::new(|demo: &Demo| demo.add(1, "globe", "Interviews", false)),
+                ),
+                (
+                    1.0,
+                    Box::new(|demo: &Demo| demo.add(0, "square.stack", "Travel", true)),
+                ),
+                (
+                    1.2,
+                    Box::new(|demo: &Demo| demo.add(1, "globe", "Trains", false)),
+                ),
+                (2.2, Box::new(|demo: &Demo| demo.point(0))),
+                (2.8, Box::new(|demo: &Demo| demo.fold(0, true))),
+                (
+                    3.8,
+                    Box::new(|demo: &Demo| demo.insert(0, 0, "doc.text", "Ideas")),
+                ),
+                (4.4, Box::new(|demo: &Demo| demo.select(0))),
+                (5.4, Box::new(|demo: &Demo| demo.point(1))),
+                (6.0, Box::new(|demo: &Demo| demo.fold(1, false))),
+                (7.6, Box::new(|demo: &Demo| demo.clear())),
+            ],
+        };
+        let length = script.last().map_or(1.0, |(time, _)| *time) + 0.8;
+        let script = Rc::new(script);
+        fn run(
+            script: Rc<Vec<(f64, Box<dyn Fn(&Demo)>)>>,
+            demo: Rc<Demo>,
+            still: Rc<dyn Fn() -> bool>,
+            length: f64,
+        ) {
+            for index in 0..script.len() {
+                let (time, _) = script[index];
+                let (script, demo, still) = (script.clone(), demo.clone(), still.clone());
+                ui::after(time, move || {
+                    if still() {
+                        (script[index].1)(&demo);
+                    }
+                });
+            }
+            let (again, demo_again, still_again) = (script.clone(), demo.clone(), still.clone());
+            ui::after(length, move || {
+                if still_again() {
+                    run(again, demo_again, still_again, length);
+                }
+            });
+        }
+        run(script, demo, Rc::new(still), length);
+    }
+
+    /// The step of themes and imports.
+    fn personal(self: &Rc<Self>, app: &App) -> (Retained<LayoutView>, f64) {
+        let mtm = app.mtm;
+        let view = LayoutView::new(mtm);
+        let label = |text: &str| {
+            let label = NSTextField::labelWithString(&ui::string(text), mtm);
+            label.setFont(Some(&ui::display_font(13.0, 0.23)));
+            label.setTextColor(Some(&crate::theme::accent_text()));
+            view.addSubview(&label);
+            label
+        };
+        let colors = label("Colors");
+        let mut themes: Vec<(String, Option<linktree::theme::Colors>)> =
+            vec![(linktree::theme::DEFAULT_THEME.to_owned(), None)];
+        themes.extend(
+            linktree::theme::THEMES
+                .iter()
+                .map(|(name, _)| (name.to_string(), linktree::theme::Colors::named(name))),
+        );
+        let current = app.settings().theme;
+        let swatches: Vec<_> = themes
+            .into_iter()
+            .map(|(name, colors)| {
+                let button = NSButton::new(mtm);
+                button.setBordered(false);
+                button.setImage(Some(&crate::settings::swatch(colors, false)));
+                button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
+                let weight = match name == current {
+                    true => 0.23,
+                    false => 0.0,
+                };
+                button.setAttributedTitle(&styled(
+                    &format!("  {name}"),
+                    &ui::display_font(13.0, weight),
+                    &crate::theme::foreground(),
+                    0.0,
+                ));
+                button.setAlignment(objc2_app_kit::NSTextAlignment::Left);
+                let weak = Rc::downgrade(self);
+                ui::on_action(&button, move |_| {
+                    let (weak, name) = (weak.clone(), name.clone());
+                    defer(move |app| {
+                        app.change_settings(|settings| settings.theme = name.clone());
+                        // The step is drawn again, in the new colors.
+                        if let Some(welcome) = weak.upgrade() {
+                            welcome.show_step(app, 3);
+                        }
+                    });
+                });
+                view.addSubview(&button);
+                button
+            })
+            .collect();
+        let bring = label("Bring over");
+        let bookmarks = NSPopUpButton::new(mtm);
+        bookmarks.setPullsDown(true);
+        bookmarks.setBordered(false);
+        bookmarks.addItemWithTitle(&ui::string("Import bookmarks"));
+        for browser in crate::bookmark_import::browsers() {
+            bookmarks.addItemWithTitle(&ui::string(&format!("From {}", browser.name)));
+        }
+        if let Some(first) = bookmarks.itemAtIndex(0) {
+            first.setAttributedTitle(Some(&styled(
+                "Import bookmarks",
+                &ui::display_font(15.0, 0.0),
+                &crate::theme::foreground(),
+                0.0,
+            )));
+        }
+        ui::on_action(&bookmarks, |sender| {
+            if let Some(button) = sender.downcast_ref::<NSPopUpButton>() {
+                let index = button.indexOfSelectedItem();
+                if index > 0 {
+                    crate::bookmark_import::import(index as usize - 1);
+                }
+            }
+        });
+        view.addSubview(&bookmarks);
+        let passwords = text_button("Import passwords", 15.0, false, mtm);
+        set_text_button(&passwords, "Import passwords", 15.0, false);
+        ui::on_action(&passwords, |sender| {
+            if let Some(window) = sender
+                .downcast_ref::<NSView>()
+                .and_then(|view| view.window())
+            {
+                crate::settings::import_passwords(&window);
+            }
+        });
+        view.addSubview(&passwords);
+        // Two columns of themes fit beside the words; three where there is more room.
+        let columns = 2;
+        let rows = swatches.len().div_ceil(columns);
+        let height = 30.0 + rows as f64 * 26.0 + 40.0 + 30.0 + 64.0;
+        view.set_layout(move |view| {
+            let width = view.frame().size.width;
+            colors.setFrame(rect(0.0, 0.0, width, 18.0));
+            let column = (width / columns as f64).floor();
+            for (index, swatch) in swatches.iter().enumerate() {
+                let x = (index % columns) as f64 * column;
+                let y = 30.0 + (index / columns) as f64 * 26.0;
+                swatch.setFrame(rect(x - 2.0, y, column, 22.0));
+            }
+            let below = 30.0 + rows as f64 * 26.0 + 40.0;
+            bring.setFrame(rect(0.0, below, width, 18.0));
+            bookmarks.setFrame(rect(-8.0, below + 28.0, 240.0, 26.0));
+            passwords.setFrame(rect(-4.0, below + 60.0, 240.0, 26.0));
+        });
+        (view, height)
+    }
+
+    /// The step of what macOS has to allow.
+    fn permissions(
+        self: &Rc<Self>,
+        mtm: MainThreadMarker,
+    ) -> (Retained<LayoutView>, Vec<Rc<PermissionRow>>) {
+        let view = LayoutView::new(mtm);
+        let rows: Vec<_> = Permission::ALL
+            .into_iter()
+            .map(|permission| {
+                let row = PermissionRow::new(permission, mtm);
+                view.addSubview(&row.view);
+                row.refresh();
+                row
+            })
+            .collect();
+        let placed = rows.clone();
+        view.set_layout(move |view| {
+            let width = view.frame().size.width;
+            for (index, row) in placed.iter().enumerate() {
+                row.view
+                    .setFrame(rect(0.0, index as f64 * 112.0, width, 104.0));
+            }
+        });
+        (view, rows)
+    }
+
+    /// Look again at what macOS allows while the step shows, for changes made in System Settings.
+    fn watch_permissions(self: &Rc<Self>) {
+        let generation = self.generation.get();
+        let weak = Rc::downgrade(self);
+        ui::after(1.5, move || {
+            let Some(welcome) = weak.upgrade() else {
+                return;
+            };
+            if welcome.generation.get() != generation {
+                return;
+            }
+            for row in &welcome.parts.borrow().permissions {
+                row.refresh();
+            }
+            welcome.watch_permissions();
+        });
+    }
+
+    /// Done, or skipped: the window shows the start page, and the walkthrough never again.
+    fn finish(&self, app: &App) {
+        self.generation.set(self.generation.get() + 1);
+        app.change_settings(|settings| settings.welcomed = true);
+        if let Some(window) = self.window.borrow().upgrade() {
+            window.end_welcome(app);
+        }
+    }
+}
+
+/// A small sidebar that acts out how Tees work.
+struct Demo {
+    view: Retained<LayoutView>,
+    highlight: Retained<NSBox>,
+    pointer: Retained<NSBox>,
+    rows: RefCell<Vec<DemoRow>>,
+    selected: Cell<Option<usize>>,
+}
+
+struct DemoRow {
+    view: Retained<LayoutView>,
+    arrow: Retained<NSImageView>,
+    depth: usize,
+    has_children: Cell<bool>,
+    is_folded: Cell<bool>,
+}
+
+impl Demo {
+    fn new(mtm: MainThreadMarker) -> Rc<Demo> {
+        let view = LayoutView::new(mtm);
+        view.setWantsLayer(true);
+        if let Some(layer) = view.layer() {
+            layer.setCornerRadius(12.0);
+            layer.setMasksToBounds(true);
+        }
+        let fill = NSBox::new(mtm);
+        fill.setBoxType(NSBoxType::Custom);
+        fill.setBorderWidth(0.0);
+        fill.setFillColor(&crate::theme::hover());
+        view.addSubview(&fill);
+        let highlight = NSBox::new(mtm);
+        highlight.setBoxType(NSBoxType::Custom);
+        highlight.setBorderWidth(0.0);
+        highlight.setCornerRadius(6.0);
+        highlight.setFillColor(&crate::theme::selection());
+        highlight.setAlphaValue(0.0);
+        view.addSubview(&highlight);
+        let pointer = NSBox::new(mtm);
+        pointer.setBoxType(NSBoxType::Custom);
+        pointer.setBorderWidth(0.0);
+        pointer.setCornerRadius(6.0);
+        pointer.setFillColor(&crate::theme::accent_line());
+        pointer.setAlphaValue(0.0);
+        view.addSubview(&pointer);
+        let demo = Rc::new(Demo {
+            view,
+            highlight,
+            pointer,
+            rows: RefCell::default(),
+            selected: Cell::new(None),
+        });
+        let weak = Rc::downgrade(&demo);
+        demo.view.set_layout(move |view| {
+            let size = view.frame().size;
+            fill.setFrame(rect(0.0, 0.0, size.width, size.height));
+            if let Some(demo) = weak.upgrade() {
+                demo.place(false);
+            }
+        });
+        demo
+    }
+
+    fn row(&self, depth: usize, symbol: &str, title: &str) -> DemoRow {
+        let mtm = self.view.mtm();
+        let view = LayoutView::new(mtm);
+        view.setWantsLayer(true);
+        let arrow = NSImageView::new(mtm);
+        arrow.setImage(ui::symbol("circle.fill", 3.0).as_deref());
+        arrow.setContentTintColor(Some(&crate::theme::secondary()));
+        let icon = NSImageView::new(mtm);
+        icon.setImage(ui::symbol(symbol, 12.0).as_deref());
+        icon.setContentTintColor(Some(&crate::theme::foreground()));
+        let label = NSTextField::labelWithString(&ui::string(title), mtm);
+        // SAFETY: The constant is always there.
+        label.setFont(Some(&ui::font(13.0, unsafe {
+            objc2_app_kit::NSFontWeightMedium
+        })));
+        label.setTextColor(Some(&crate::theme::foreground()));
+        label.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+        for part in [&*arrow as &NSView, &icon, &label] {
+            view.addSubview(part);
+        }
+        let placed = arrow.clone();
+        view.set_layout(move |view| {
+            let width = view.frame().size.width;
+            placed.setFrame(rect(0.0, 5.0, 16.0, 18.0));
+            icon.setFrame(rect(20.0, 4.0, 20.0, 20.0));
+            label.setFrame(rect(46.0, 5.0, width - 50.0, 18.0));
+        });
+        view.setAlphaValue(0.0);
+        self.view.addSubview(&view);
+        DemoRow {
+            view,
+            arrow,
+            depth,
+            has_children: Cell::new(false),
+            is_folded: Cell::new(false),
+        }
+    }
+
+    /// A row at the end.
+    fn add(&self, depth: usize, symbol: &str, title: &str, has_children: bool) {
+        let row = self.row(depth, symbol, title);
+        row.has_children.set(has_children);
+        self.rows.borrow_mut().push(row);
+        self.place(true);
+    }
+
+    /// A row at a place among the others.
+    fn insert(&self, index: usize, depth: usize, symbol: &str, title: &str) {
+        let row = self.row(depth, symbol, title);
+        {
+            let mut rows = self.rows.borrow_mut();
+            let index = index.min(rows.len());
+            rows.insert(index, row);
+        }
+        if let Some(selected) = self.selected.get().filter(|selected| *selected >= index) {
+            self.selected.set(Some(selected + 1));
+        }
+        self.place(true);
+    }
+
+    /// A row beneath another, after the rows already beneath it, as a link opens.
+    fn add_under(&self, parent: usize, depth: usize, symbol: &str, title: &str) {
+        let index = {
+            let rows = self.rows.borrow();
+            let Some(parent_row) = rows.get(parent) else {
+                return;
+            };
+            parent_row.has_children.set(true);
+            let parent_depth = parent_row.depth;
+            rows.iter()
+                .enumerate()
+                .skip(parent + 1)
+                .find(|(_, row)| row.depth <= parent_depth)
+                .map_or(rows.len(), |(index, _)| index)
+        };
+        self.insert(index, depth, symbol, title);
+    }
+
+    fn select(&self, index: usize) {
+        self.selected.set(Some(index));
+        self.place(true);
+    }
+
+    /// Fold the rows beneath a row away, or bring them back.
+    fn fold(&self, index: usize, is_folded: bool) {
+        if let Some(row) = self.rows.borrow().get(index) {
+            row.is_folded.set(is_folded);
+        }
+        self.place(true);
+    }
+
+    /// Show the pointer at a row's arrow or title, as if clicking.
+    fn point(&self, index: usize) {
+        let frame = {
+            let rows = self.rows.borrow();
+            let Some(row) = rows.get(index) else {
+                return;
+            };
+            row.view.frame()
+        };
+        let x = frame.origin.x + frame.size.width * 0.55;
+        let y = frame.origin.y + frame.size.height / 2.0 - 6.0;
+        self.pointer.setFrame(rect(x, y + 14.0, 12.0, 12.0));
+        animate(0.35, || {
+            self.pointer.setAlphaValue(0.9);
+            self.pointer.setFrame(rect(x, y, 12.0, 12.0));
+        });
+        let pointer = self.pointer.clone();
+        ui::after(0.55, move || {
+            animate(0.3, || pointer.setAlphaValue(0.0));
+        });
+    }
+
+    /// Fade every row away, to start again.
+    fn clear(&self) {
+        let rows: Vec<_> = self.rows.borrow_mut().drain(..).collect();
+        self.selected.set(None);
+        animate(0.35, || {
+            for row in &rows {
+                row.view.setAlphaValue(0.0);
+            }
+            self.highlight.setAlphaValue(0.0);
+        });
+        ui::after(0.4, move || {
+            for row in rows {
+                row.view.removeFromSuperview();
+            }
+        });
+    }
+
+    /// Put every row in its place, gliding there if `animated`.
+    fn place(&self, animated: bool) {
+        let width = self.view.frame().size.width;
+        let rows = self.rows.borrow();
+        let mut top = 16.0;
+        let mut hidden_below: Option<usize> = None;
+        let mut frames = Vec::new();
+        for row in rows.iter() {
+            let is_hidden = hidden_below.is_some_and(|depth| row.depth > depth);
+            if !is_hidden {
+                hidden_below = None;
+            }
+            if !is_hidden && row.is_folded.get() {
+                hidden_below = Some(row.depth);
+            }
+            let x = 12.0 + row.depth as f64 * 16.0;
+            let frame = rect(x, top, width - x - 12.0, ROW);
+            frames.push((is_hidden, frame));
+            if !is_hidden {
+                top += ROW;
+            }
+        }
+        let selected = self.selected.get();
+        let change = || {
+            for (row, (is_hidden, frame)) in rows.iter().zip(&frames) {
+                let symbol = match (row.has_children.get(), row.is_folded.get()) {
+                    (true, true) => "chevron.right",
+                    (true, false) => "chevron.down",
+                    (false, _) => "circle.fill",
+                };
+                let size = match row.has_children.get() {
+                    true => 9.0,
+                    false => 3.0,
+                };
+                row.arrow.setImage(ui::symbol(symbol, size).as_deref());
+                row.view.setAlphaValue(match is_hidden {
+                    true => 0.0,
+                    false => 1.0,
+                });
+                // Folded rows slide up under the row they are beneath.
+                let mut frame = *frame;
+                if *is_hidden {
+                    frame.origin.y -= ROW;
+                }
+                row.view.setFrame(frame);
+            }
+            match selected.and_then(|index| frames.get(index)) {
+                Some((false, frame)) => {
+                    self.highlight.setFrame(rect(
+                        8.0,
+                        frame.origin.y + 1.0,
+                        width - 16.0,
+                        ROW - 2.0,
+                    ));
+                    self.highlight.setAlphaValue(1.0);
+                },
+                _ => self.highlight.setAlphaValue(0.0),
+            }
+        };
+        match animated {
+            true => animate(0.35, change),
+            false => change(),
+        }
+    }
+}
+
+/// What macOS has to allow, and why.
+#[derive(Clone, Copy)]
+enum Permission {
+    Audio,
+    Files,
+    DefaultBrowser,
+}
+
+impl Permission {
+    const ALL: [Permission; 3] = [
+        Permission::Audio,
+        Permission::Files,
+        Permission::DefaultBrowser,
+    ];
+
+    fn words(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Permission::Audio => (
+                "Listen to T-Shirt's sound",
+                "So that the visualizer in the player moves with what plays. T-Shirt hears only \
+                 its own pages, never other apps.",
+                "Allow",
+            ),
+            Permission::Files => (
+                "Full Disk Access",
+                "So that T-Shirt can read the bookmarks of Safari and Firefox when you import \
+                 them. macOS keeps those private otherwise.",
+                "Open Settings",
+            ),
+            Permission::DefaultBrowser => (
+                "Default browser",
+                "So that links you click in other apps open in T-Shirt, as new Tees.",
+                "Make Default",
+            ),
+        }
+    }
+
+    fn is_allowed(self) -> bool {
+        match self {
+            Permission::Audio => {
+                crate::audio_tap::permission() == crate::audio_tap::Permission::Allowed
+            },
+            Permission::Files => {
+                // Safari's folder is one that only Full Disk Access opens.
+                let safari = dirs_home().join("Library/Safari");
+                !safari.exists() || std::fs::read_dir(&safari).is_ok()
+            },
+            Permission::DefaultBrowser => {
+                let Some(url) = NSURL::URLWithString(&ui::string("https://example.com")) else {
+                    return false;
+                };
+                let workspace = NSWorkspace::sharedWorkspace();
+                let default = workspace.URLForApplicationToOpenURL(&url);
+                let own = objc2_foundation::NSBundle::mainBundle().bundleURL();
+                default
+                    .and_then(|url| url.path())
+                    .zip(own.path())
+                    .is_some_and(|(default, own)| default.to_string() == own.to_string())
+            },
+        }
+    }
+
+    fn ask(self, row: Weak<PermissionRow>) {
+        match self {
+            Permission::Audio => crate::audio_tap::ask(move |_| {
+                if let Some(row) = row.upgrade() {
+                    row.refresh();
+                }
+            }),
+            Permission::Files => {
+                let address =
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+                if let Some(url) = NSURL::URLWithString(&ui::string(address)) {
+                    NSWorkspace::sharedWorkspace().openURL(&url);
+                }
+            },
+            Permission::DefaultBrowser => {
+                let own = objc2_foundation::NSBundle::mainBundle().bundleURL();
+                let workspace = NSWorkspace::sharedWorkspace();
+                // macOS asks the user to confirm; the step looks again every moment for the answer.
+                drop(row);
+                workspace.setDefaultApplicationAtURL_toOpenURLsWithScheme_completionHandler(
+                    &own,
+                    &ui::string("http"),
+                    None,
+                );
+            },
+        }
+    }
+}
+
+fn dirs_home() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default()
+}
+
+/// A permission, why it is needed, and a button to give it, or a note that it is given.
+struct PermissionRow {
+    view: Retained<LayoutView>,
+    permission: Permission,
+    button: Retained<NSButton>,
+    status: Retained<NSTextField>,
+}
+
+impl PermissionRow {
+    fn new(permission: Permission, mtm: MainThreadMarker) -> Rc<PermissionRow> {
+        let (title, why, action) = permission.words();
+        let view = LayoutView::new(mtm);
+        let line = NSBox::new(mtm);
+        line.setBoxType(NSBoxType::Custom);
+        line.setBorderWidth(0.0);
+        line.setFillColor(&crate::theme::separator());
+        let heading = NSTextField::labelWithString(&ui::string(title), mtm);
+        heading.setFont(Some(&ui::display_font(17.0, 0.23)));
+        heading.setTextColor(Some(&crate::theme::foreground()));
+        let text = wrapping(
+            why,
+            &ui::display_font(13.0, 0.0),
+            &crate::theme::secondary(),
+            3.0,
+            mtm,
+        );
+        let button = text_button(action, 14.0, true, mtm);
+        let status = NSTextField::labelWithString(&ui::string("Allowed"), mtm);
+        status.setFont(Some(&ui::display_font(14.0, 0.23)));
+        status.setTextColor(Some(&crate::theme::accent_text()));
+        status.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+        for part in [&*line as &NSView, &heading, &text, &button, &status] {
+            view.addSubview(part);
+        }
+        let row = Rc::new(PermissionRow {
+            view,
+            permission,
+            button,
+            status,
+        });
+        let weak = Rc::downgrade(&row);
+        ui::on_action(&row.button, move |_| {
+            if let Some(row) = weak.upgrade() {
+                row.permission.ask(Rc::downgrade(&row));
+            }
+        });
+        let (button, status) = (row.button.clone(), row.status.clone());
+        row.view.set_layout(move |view| {
+            let width = view.frame().size.width;
+            line.setFrame(rect(0.0, 0.0, width, 1.0));
+            // The action shares the heading's line, so that the reason has the whole width.
+            heading.setFrame(rect(0.0, 16.0, width - 130.0, 22.0));
+            button.setFrame(rect(width - 140.0, 14.0, 146.0, 26.0));
+            status.setFrame(rect(width - 140.0, 18.0, 140.0, 20.0));
+            text.setFrame(rect(0.0, 44.0, width, 58.0));
+        });
+        row
+    }
+
+    fn refresh(&self) {
+        let is_allowed = self.permission.is_allowed();
+        self.button.setHidden(is_allowed);
+        self.status.setHidden(!is_allowed);
+    }
+}
+
+/// Run changes as an animation, as long as `duration` seconds.
+fn animate(duration: f64, change: impl FnOnce()) {
+    let change = Cell::new(Some(change));
+    let block = block2::RcBlock::new(
+        move |context: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
+            // SAFETY: AppKit passes the context of the group.
+            let context = unsafe { context.as_ref() };
+            context.setDuration(duration);
+            context.setAllowsImplicitAnimation(true);
+            if let Some(change) = change.take() {
+                change();
+            }
+        },
+    );
+    objc2_app_kit::NSAnimationContext::runAnimationGroup_completionHandler(&block, None);
+}
+
+/// Let a view come in: fade it in and up a little.
+fn fade_in(view: &NSView) {
+    view.setWantsLayer(true);
+    view.setAlphaValue(0.0);
+    let view = objc2::Message::retain(view);
+    ui::after(0.02, move || {
+        let frame = view.frame();
+        view.setFrame(rect(
+            frame.origin.x,
+            frame.origin.y + 10.0,
+            frame.size.width,
+            frame.size.height,
+        ));
+        animate(0.45, || {
+            view.setAlphaValue(1.0);
+            view.setFrame(frame);
+        });
+    });
+}
+
+/// Text that wraps, with room between its lines.
+fn wrapping(
+    text: &str,
+    font: &NSFont,
+    color: &NSColor,
+    spacing: f64,
+    mtm: MainThreadMarker,
+) -> Retained<NSTextField> {
+    let field = NSTextField::wrappingLabelWithString(&ui::string(""), mtm);
+    field.setAttributedStringValue(&styled(text, font, color, spacing));
+    field.setSelectable(false);
+    field
+}
+
+/// A button that is only words: the accent's, when it is the one to press.
+fn text_button(title: &str, size: f64, is_main: bool, mtm: MainThreadMarker) -> Retained<NSButton> {
+    let button = NSButton::new(mtm);
+    button.setBordered(false);
+    set_text_button(&button, title, size, is_main);
+    button
+}
+
+fn set_text_button(button: &NSButton, title: &str, size: f64, is_main: bool) {
+    let (weight, color) = match is_main {
+        true => (0.23, crate::theme::accent_text()),
+        false => (0.0, crate::theme::secondary()),
+    };
+    button.setAttributedTitle(&styled(title, &ui::display_font(size, weight), &color, 0.0));
+    button.setAlignment(match is_main {
+        true => objc2_app_kit::NSTextAlignment::Right,
+        false => objc2_app_kit::NSTextAlignment::Left,
+    });
+}
+
+fn styled(
+    text: &str,
+    font: &NSFont,
+    color: &NSColor,
+    spacing: f64,
+) -> Retained<NSAttributedString> {
+    let paragraph = objc2_app_kit::NSMutableParagraphStyle::new();
+    paragraph.setLineSpacing(spacing);
+    // SAFETY: The keys are constants, and the values have the types that they need.
+    unsafe {
+        NSAttributedString::new_with_attributes(
+            &ui::string(text),
+            &NSDictionary::<NSString, AnyObject>::from_slices::<NSString>(
+                &[
+                    NSFontAttributeName,
+                    NSForegroundColorAttributeName,
+                    NSParagraphStyleAttributeName,
+                ],
+                &[font as &AnyObject, color as &AnyObject, &paragraph],
+            ),
+        )
+    }
+}
