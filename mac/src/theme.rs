@@ -33,6 +33,37 @@ pub fn ns_color(color: Rgb, alpha: f64) -> Retained<NSColor> {
     )
 }
 
+/// A color as it is drawn now, in the appearance being drawn.
+fn rgb_of(color: &NSColor) -> Option<Rgb> {
+    let color = color.colorUsingColorSpace(&objc2_app_kit::NSColorSpace::sRGBColorSpace())?;
+    let part = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some(Rgb(
+        part(color.redComponent()),
+        part(color.greenComponent()),
+        part(color.blueComponent()),
+    ))
+}
+
+/// The system's accent color, made lighter or darker as far as it takes to have a contrast of
+/// `wanted` with the window's background. The sidebar's material lets some of what is behind
+/// it through, so the background is taken to be a little nearer the text than the window's.
+fn system_accent(wanted: f64) -> Retained<NSColor> {
+    let accent = NSColor::controlAccentColor();
+    let colors = (
+        rgb_of(&accent),
+        rgb_of(&NSColor::windowBackgroundColor()),
+        rgb_of(&NSColor::labelColor()),
+    );
+    match colors {
+        (Some(color), Some(window), Some(text)) => {
+            let behind = text.over(window, 0.12);
+            let color = color.legible_on(window, wanted).legible_on(behind, wanted);
+            ns_color(color, 1.0)
+        },
+        _ => accent,
+    }
+}
+
 /// The color of one part, by name, made once.
 fn dynamic(
     cache: &'static std::thread::LocalKey<OnceCell<Retained<NSColor>>>,
@@ -107,10 +138,24 @@ part!(
     NSColor::controlAccentColor
 );
 part!(
+    /// Text that the accent marks, such as the headings of the start page, where the accent is
+    /// legible.
+    accent_text,
+    |colors| ns_color(colors.accent_text(), 1.0),
+    || system_accent(linktree::theme::LEGIBLE)
+);
+part!(
+    /// Lines and the insertion point that the accent marks, where it stands out enough.
+    accent_line,
+    |colors| ns_color(colors.accent_line(), 1.0),
+    || system_accent(linktree::theme::VISIBLE)
+);
+part!(
     /// The shape behind the selected row.
     selection,
     |colors| ns_color(colors.accent, 0.3),
-    || NSColor::labelColor().colorWithAlphaComponent(0.11)
+    // The system's accent, as the themes use theirs.
+    || NSColor::controlAccentColor().colorWithAlphaComponent(0.3)
 );
 part!(
     /// The shape behind a row the pointer is on.
