@@ -26,14 +26,40 @@
         };
     }
     const hidden = (name, value) => Object.defineProperty(window, name, { value });
+    // Pages without handlers still have a player: previous starts what plays again, and next
+    // presses the page's own next button, as on YouTube.
+    // Players hide their controls while the pointer is away, so a control counts unless it is
+    // turned off or not there at all.
+    // A hidden link still says where next is.
+    const usable = (control) =>
+        !control.disabled && control.getAttribute("aria-disabled") !== "true" &&
+        (getComputedStyle(control).display !== "none" || control.href);
+    const nextControl = () =>
+        [...document.querySelectorAll(".ytp-next-button, [aria-label^='Next' i], [title^='Next' i]")]
+            .find(usable);
+    const playing = () =>
+        [...document.querySelectorAll("video, audio")].find((media) => !media.ended && media.currentTime > 0);
     hidden("__teeAction", (action) => {
         const handler = actions.get(action);
-        if (!handler) {
-            return false;
+        if (handler) {
+            try {
+                handler({ action });
+            } catch (error) {}
+            return true;
         }
-        try {
-            handler({ action });
-        } catch (error) {}
-        return true;
+        if (action === "previoustrack" && playing()) {
+            playing().currentTime = 0;
+            return true;
+        }
+        const next = action === "nexttrack" && nextControl();
+        if (next) {
+            if (getComputedStyle(next).display === "none" && next.href) {
+                location.href = next.href;
+            } else {
+                next.click();
+            }
+            return true;
+        }
+        return false;
     });
 })();
