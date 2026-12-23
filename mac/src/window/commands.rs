@@ -163,7 +163,7 @@ impl BrowserWindow {
                 };
                 self.add_row(app, NodeKind::Note, top)
             },
-            Command::NewTee => self.add_row(app, NodeKind::Page, self.top_of_project(app)),
+            Command::NewTee => self.add_row(app, NodeKind::Page, self.end_of_project(app)),
             Command::NewSubtee => {
                 if let Some(id) = selected {
                     self.add_row(app, NodeKind::Page, place_in(id));

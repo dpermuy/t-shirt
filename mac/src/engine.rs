@@ -175,6 +175,9 @@ impl Drop for NavigationRequest {
 /// The values of a page that the app is told about when they change.
 const OBSERVED: &[&str] = &["URL", "title", "canGoBack", "canGoForward"];
 
+/// The margin around printed pages, in points.
+const MARGIN: f64 = 18.0;
+
 pub struct ObserverState {
     id: WebViewId,
 }
@@ -880,11 +883,28 @@ impl WebView {
         info.setHorizontalPagination(objc2_app_kit::NSPrintingPaginationMode::Fit);
         info.setHorizontallyCentered(true);
         info.setVerticallyCentered(false);
+        // A quarter of an inch, as most printers can reach, instead of AppKit's inch or more.
+        info.setTopMargin(MARGIN);
+        info.setBottomMargin(MARGIN);
+        info.setLeftMargin(MARGIN);
+        info.setRightMargin(MARGIN);
         // SAFETY: The print info is a valid one, and the operation is run attached to a window,
         // which `WKWebView` needs: run on its own, it prints empty pages.
         unsafe {
             let operation = self.0.view.printOperationWithPrintInfo(&info);
             operation.setShowsPrintPanel(true);
+            // Scale and paper, as in other browsers, besides the copies and pages shown by default.
+            let panel = operation.printPanel();
+            use objc2_app_kit::NSPrintPanelOptions as Shows;
+            panel.setOptions(
+                panel.options() |
+                    Shows::ShowsCopies |
+                    Shows::ShowsPageRange |
+                    Shows::ShowsPaperSize |
+                    Shows::ShowsOrientation |
+                    Shows::ShowsScaling |
+                    Shows::ShowsPreview,
+            );
             operation.setShowsProgressPanel(true);
             operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
                 window,
