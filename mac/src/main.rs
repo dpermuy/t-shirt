@@ -33,6 +33,7 @@ mod engine;
 mod icons;
 #[cfg(target_os = "macos")]
 mod import;
+mod insecure_view;
 #[cfg(target_os = "macos")]
 mod menu;
 mod note_text;
@@ -40,19 +41,19 @@ mod note_text;
 mod page;
 #[cfg(target_os = "macos")]
 mod page_view;
-mod player;
 #[cfg(target_os = "macos")]
 mod panels;
 #[cfg(target_os = "macos")]
 mod passwords;
+mod player;
 mod preview;
 #[cfg(target_os = "macos")]
 mod run_loop;
 #[cfg(target_os = "macos")]
 mod settings;
-mod start_view;
 #[cfg(target_os = "macos")]
 mod sidebar;
+mod start_view;
 #[cfg(target_os = "macos")]
 mod suggestions;
 mod theme;

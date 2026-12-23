@@ -9,8 +9,10 @@
 //! platforms use their own engines later, such as WebView2 on Windows and WebKitGTK on Linux.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::PathBuf;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,7 +25,7 @@ use objc2_foundation::{
     NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSString, NSURL,
     NSURLAuthenticationChallenge, NSURLAuthenticationMethodHTTPBasic,
     NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodServerTrust, NSURLCredential,
-    NSURLCredentialPersistence, NSURLSessionAuthChallengeDisposition,
+    NSURLCredentialPersistence, NSURLSessionAuthChallengeDisposition, ns_string,
 };
 use objc2_web_kit::{
     WKContentWorld, WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
@@ -31,7 +33,8 @@ use objc2_web_kit::{
     WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision,
     WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
     WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
-    WKWebViewConfiguration, WKWindowFeatures,
+    WKWebViewConfiguration, WKWebpagePreferences, WKWebpagePreferencesUpgradeToHTTPSPolicy,
+    WKWindowFeatures,
 };
 use url::Url;
 
@@ -52,6 +55,8 @@ pub enum Event {
     /// The new page replaced the old one, and its document is being read.
     LoadCommitted,
     LoadFinished,
+    /// A site could not be loaded securely: this is its plain address.
+    InsecureSite(Url),
     HistoryChanged,
     /// The page wants to go somewhere: answer the request.
     Navigation(NavigationRequest),
@@ -147,29 +152,51 @@ pub struct NavigationRequest {
     pub source: NavigationSource,
     /// Whether the link was clicked with ⌘, to open it in the background.
     pub in_background: bool,
-    decide: Cell<Option<RcBlock<dyn Fn(WKNavigationActionPolicy)>>>,
+    decide: Cell<Option<Decide>>,
+    preferences: Retained<WKWebpagePreferences>,
 }
 
+type Decide = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
+
 impl NavigationRequest {
-    pub fn allow(self) {
+    fn decide(&self, policy: WKNavigationActionPolicy) {
         if let Some(decide) = self.decide.take() {
-            decide.call((WKNavigationActionPolicy::Allow,));
+            decide.call((policy, NonNull::from(&*self.preferences)));
         }
     }
 
+    pub fn allow(self) {
+        self.decide(WKNavigationActionPolicy::Allow);
+    }
+
     pub fn deny(self) {
-        if let Some(decide) = self.decide.take() {
-            decide.call((WKNavigationActionPolicy::Cancel,));
-        }
+        self.decide(WKNavigationActionPolicy::Cancel);
     }
 }
 
 impl Drop for NavigationRequest {
     fn drop(&mut self) {
-        if let Some(decide) = self.decide.take() {
-            decide.call((WKNavigationActionPolicy::Cancel,));
-        }
+        self.decide(WKNavigationActionPolicy::Cancel);
     }
+}
+
+thread_local! {
+    /// Sites that the user chose to visit without a secure connection, until T-Shirt quits.
+    static INSECURE_SITES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+/// Let pages of `host` load over plain `http`, until T-Shirt quits.
+pub fn allow_insecure(host: &str) {
+    INSECURE_SITES.with(|sites| sites.borrow_mut().insert(host.to_owned()));
+}
+
+/// Whether a page of `url` is tried over `https` first.
+fn tries_https(url: &Url) -> bool {
+    linktree::upgrades_to_https(url) &&
+        !INSECURE_SITES.with(|sites| {
+            url.host_str()
+                .is_some_and(|host| sites.borrow().contains(host))
+        })
 }
 
 /// The values of a page that the app is told about when they change.
@@ -226,26 +253,40 @@ define_class!(
 
     // SAFETY: The methods have the right signatures.
     unsafe impl WKNavigationDelegate for Observer {
-        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        #[unsafe(method(webView:decidePolicyForNavigationAction:preferences:decisionHandler:))]
         fn decide_policy(
             &self,
             _: &WKWebView,
             action: &WKNavigationAction,
-            decision_handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+            preferences: &WKWebpagePreferences,
+            decision_handler: &block2::DynBlock<
+                dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>),
+            >,
         ) {
+            let keep = NonNull::from(preferences);
             // SAFETY: The properties are there on every navigation action.
             let url = unsafe { action.request().URL() }.and_then(|url| url_of(&url));
             let Some(url) = url else {
-                decision_handler.call((WKNavigationActionPolicy::Allow,));
+                decision_handler.call((WKNavigationActionPolicy::Allow, keep));
                 return;
             };
             // A link with a `download` attribute.
             if unsafe { action.shouldPerformDownload() } {
-                decision_handler.call((WKNavigationActionPolicy::Download,));
+                decision_handler.call((WKNavigationActionPolicy::Download, keep));
                 return;
             }
             let is_top_level = unsafe { action.targetFrame() }
                 .is_none_or(|frame| unsafe { frame.isMainFrame() });
+            // Sites on the internet are loaded securely when they can be. When they cannot, the
+            // load fails, and the page asks whether to go on (see `is_insecure_site`).
+            if is_top_level && tries_https(&url) {
+                // SAFETY: The preferences are those of this navigation, which WebKit hands back.
+                unsafe {
+                    preferences.setPreferredHTTPSNavigationPolicy(
+                        WKWebpagePreferencesUpgradeToHTTPSPolicy::UserMediatedFallbackToHTTP,
+                    );
+                }
+            }
             let source = match unsafe { action.navigationType() } {
                 WKNavigationType::LinkActivated => NavigationSource::Link,
                 _ => NavigationSource::Other,
@@ -257,6 +298,7 @@ define_class!(
                 source,
                 in_background: flags.contains(objc2_app_kit::NSEventModifierFlags::Command),
                 decide: Cell::new(Some(decision_handler.copy())),
+                preferences: preferences.retain(),
             };
             crate::delegate::event(self.ivars().id, Event::Navigation(request));
         }
@@ -405,7 +447,22 @@ define_class!(
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
-        fn did_fail_provisional(&self, _: &WKWebView, _: Option<&WKNavigation>, _: &NSError) {
+        fn did_fail_provisional(&self, _: &WKWebView, _: Option<&WKNavigation>, error: &NSError) {
+            // WebKit tried the secure address of a site and could not load it.
+            const HTTPS_UPGRADE_FAILED: isize = 304;
+            if error.domain().to_string() == "WebKitErrorDomain" &&
+                error.code() == HTTPS_UPGRADE_FAILED
+            {
+                let failed = error
+                    .userInfo()
+                    .objectForKey(ns_string!("NSErrorFailingURLKey"))
+                    .and_then(|url| url.downcast::<NSURL>().ok())
+                    .and_then(|url| url_of(&url));
+                if let Some(mut url) = failed {
+                    let _ = url.set_scheme("http");
+                    crate::delegate::event(self.ivars().id, Event::InsecureSite(url));
+                }
+            }
             crate::delegate::event(self.ivars().id, Event::LoadFinished);
         }
 

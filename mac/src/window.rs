@@ -135,6 +135,8 @@ pub struct BrowserWindow {
     strip: Retained<NSVisualEffectView>,
     note: NoteView,
     crash_view: Retained<LayoutView>,
+    /// What is shown instead of a site that offers no secure connection.
+    insecure_view: Retained<LayoutView>,
     start: crate::start_view::StartView,
     /// The walkthrough of the first start, while it shows.
     welcome: RefCell<Option<Rc<crate::welcome::Welcome>>>,
@@ -248,11 +250,13 @@ impl BrowserWindow {
         strip.setHidden(true);
         let note = NoteView::new(mtm);
         let crash_view = crash_view(mtm);
+        let insecure_view = crate::insecure_view::new(mtm);
         let start = crate::start_view::StartView::new(mtm);
         content.addSubview(&start.view);
         content.addSubview(&page_view);
         content.addSubview(&note.view);
         content.addSubview(&crash_view);
+        content.addSubview(&insecure_view);
         let bookmark_manager = crate::bookmark_manager::BookmarkManager::new(mtm);
         content.addSubview(&bookmark_manager.view);
 
@@ -297,6 +301,7 @@ impl BrowserWindow {
             strip,
             note,
             crash_view,
+            insecure_view,
             start,
             welcome: RefCell::default(),
             private_configuration: OnceCell::new(),
@@ -385,6 +390,7 @@ impl BrowserWindow {
             &*self.page_view as &objc2_app_kit::NSView,
             &self.note.view,
             &self.crash_view,
+            &self.insecure_view,
             &self.bookmark_manager.view,
             &self.start.view,
         ] {
@@ -833,6 +839,17 @@ impl BrowserWindow {
         let has_crashed = page
             .as_ref()
             .is_some_and(|page| page.crash.borrow().is_some());
+        let insecure = page
+            .as_ref()
+            .filter(|_| !has_crashed)
+            .and_then(|page| page.insecure.borrow().clone());
+        match &insecure {
+            Some(url) => {
+                crate::insecure_view::show(&self.insecure_view, url, app.mtm);
+                self.insecure_view.setHidden(false);
+            },
+            None => self.insecure_view.setHidden(true),
+        }
 
         let is_note = matches!(kind, Some((_, NodeKind::Note)));
         self.note.view.setHidden(!is_note);
@@ -864,6 +881,7 @@ impl BrowserWindow {
             None => self.bookmark_manager.hide(),
         }
         self.crash_view.setHidden(!has_crashed);
+        let has_crashed = has_crashed || insecure.is_some();
         // Going to another page keeps the keyboard on pages, as switching tabs does elsewhere.
         let keeps_keyboard = self.page_view.has_keyboard() && !self.sidebar.is_editing();
         match page {
@@ -1514,6 +1532,36 @@ impl BrowserWindow {
             }
         }
         self.select(app, id);
+        self.focus_content();
+    }
+
+    /// Leave the warning about a site that has no secure connection: go on to the site, which
+    /// is then loaded over plain `http` until T-Shirt quits, or go back to the page before.
+    pub fn leave_insecure(self: &Rc<Self>, app: &App, go_on: bool) {
+        let Some(page) = self.current_page() else {
+            return;
+        };
+        let Some(url) = page.insecure.take() else {
+            return;
+        };
+        match go_on {
+            true => {
+                if let Some(host) = url.host_str() {
+                    crate::engine::allow_insecure(host);
+                }
+                page.webview.load(url);
+            },
+            // The page that was there before is still there, unless there was none.
+            false if page.has_content.get() => {},
+            false if page.webview.can_go_back() => page.webview.go_back(),
+            // A Tee that only had this site goes away.
+            false => {
+                drop(page);
+                self.perform(app, Command::Delete);
+                return;
+            },
+        }
+        self.show_content(app);
         self.focus_content();
     }
 

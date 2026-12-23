@@ -29,6 +29,9 @@ pub struct Page {
     /// When the page last started playing, by the app's clock, so that the player shows what
     /// started last.
     pub played_at: Cell<u64>,
+    /// The plain address of a site that could not be loaded securely, while the page warns
+    /// about it instead.
+    pub insecure: RefCell<Option<url::Url>>,
 }
 
 /// Whether a page plays sound or video.
@@ -50,6 +53,7 @@ impl Page {
             playback: Cell::default(),
             media_frame: RefCell::default(),
             crash: RefCell::default(),
+            insecure: RefCell::default(),
             muted: Cell::default(),
             media: RefCell::default(),
             played_at: Cell::default(),

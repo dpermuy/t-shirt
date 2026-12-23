@@ -52,6 +52,81 @@ pub fn logins_for<'a>(logins: &'a [SavedLogin], host: &str) -> Vec<&'a SavedLogi
         .collect()
 }
 
+/// Passwords that are among the first that anyone tries, without digits and marks at their end.
+const COMMON: &[&str] = &[
+    "password",
+    "passw0rd",
+    "qwerty",
+    "qwertyuiop",
+    "asdfgh",
+    "asdfghjkl",
+    "letmein",
+    "iloveyou",
+    "admin",
+    "welcome",
+    "monkey",
+    "dragon",
+    "football",
+    "baseball",
+    "sunshine",
+    "princess",
+    "abc",
+    "abcdef",
+    "abcdefgh",
+    "trustno",
+    "master",
+    "shadow",
+    "superman",
+    "secret",
+    "login",
+];
+
+/// Whether a password is easy to guess: short, made of one kind of character, or common.
+pub fn is_weak(password: &str) -> bool {
+    let length = password.chars().count();
+    if length < 8 {
+        return true;
+    }
+    let mut first = password.chars();
+    let first = first.next();
+    if password.chars().all(|char| Some(char) == first) {
+        return true;
+    }
+    let kinds = [
+        password.chars().any(|char| char.is_lowercase()),
+        password.chars().any(|char| char.is_uppercase()),
+        password.chars().any(|char| char.is_ascii_digit()),
+        password.chars().any(|char| !char.is_alphanumeric()),
+    ];
+    if kinds.iter().filter(|kind| **kind).count() == 1 && length < 12 {
+        return true;
+    }
+    let base = password
+        .to_lowercase()
+        .trim_end_matches(|char: char| char.is_ascii_digit() || !char.is_alphanumeric())
+        .to_owned();
+    COMMON.contains(&base.as_str())
+}
+
+/// For every login with its password, whether the same password is saved for another site.
+pub fn reused(logins: &[(&SavedLogin, &str)]) -> Vec<bool> {
+    let site = |login: &SavedLogin| {
+        login
+            .host
+            .strip_prefix("www.")
+            .unwrap_or(&login.host)
+            .to_owned()
+    };
+    logins
+        .iter()
+        .map(|(login, password)| {
+            logins.iter().any(|(other, other_password)| {
+                other_password == password && site(other) != site(login)
+            })
+        })
+        .collect()
+}
+
 /// A login in a file exported by a password manager, with its password.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExportedLogin {
@@ -128,6 +203,42 @@ fn csv_rows(text: &str) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_weak_passwords() {
+        for weak in [
+            "",
+            "abc",
+            "1234567",
+            "password",
+            "Password1",
+            "qwertyuiop",
+            "aaaaaaaaaaaa",
+            "12345678901",
+        ] {
+            assert!(is_weak(weak), "{weak:?} should be weak");
+        }
+        for strong in ["correct-horse-battery", "T7#kq9!vLm", "gH4kz-9Qw2-pL8x"] {
+            assert!(!is_weak(strong), "{strong:?} should not be weak");
+        }
+    }
+
+    #[test]
+    fn finds_passwords_used_on_more_than_one_site() {
+        let login = |host: &str| SavedLogin {
+            host: host.to_owned(),
+            username: "ada".to_owned(),
+        };
+        let logins = [
+            (login("a.com"), "same"),
+            (login("b.com"), "same"),
+            (login("c.com"), "other"),
+            (login("www.d.com"), "mine"),
+            (login("d.com"), "mine"),
+        ];
+        let logins: Vec<(&SavedLogin, &str)> = logins.iter().map(|(l, p)| (l, *p)).collect();
+        assert_eq!(reused(&logins), [true, true, false, false, false]);
+    }
 
     #[test]
     fn reads_reports_of_logins() {
