@@ -68,7 +68,14 @@ pub fn event(id: WebViewId, event: Event) {
             }
             window.refresh(app);
         }),
+        Event::InsecureSite(url) => with_page(id, move |app, window, _, page| {
+            *page.insecure.borrow_mut() = Some(url);
+            window.show_content(app);
+        }),
         Event::LoadCommitted => with_page(id, |app, window, _, page| {
+            if page.insecure.take().is_some() {
+                window.show_content(app);
+            }
             crate::zoom::apply(app, &page.webview);
             if page.muted.get() {
                 page.webview.set_audio_muted(true);

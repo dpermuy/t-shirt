@@ -1384,7 +1384,7 @@ fn fade_in(view: &NSView) {
 }
 
 /// Text that wraps, with room between its lines.
-fn wrapping(
+pub(crate) fn wrapping(
     text: &str,
     font: &NSFont,
     color: &NSColor,
@@ -1398,7 +1398,12 @@ fn wrapping(
 }
 
 /// A button that is only words: the accent's, when it is the one to press.
-fn text_button(title: &str, size: f64, is_main: bool, mtm: MainThreadMarker) -> Retained<NSButton> {
+pub(crate) fn text_button(
+    title: &str,
+    size: f64,
+    is_main: bool,
+    mtm: MainThreadMarker,
+) -> Retained<NSButton> {
     let button = NSButton::new(mtm);
     button.setBordered(false);
     set_text_button(&button, title, size, is_main);
@@ -1417,7 +1422,7 @@ fn set_text_button(button: &NSButton, title: &str, size: f64, is_main: bool) {
     });
 }
 
-fn styled(
+pub(crate) fn styled(
     text: &str,
     font: &NSFont,
     color: &NSColor,

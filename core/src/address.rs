@@ -131,6 +131,27 @@ fn looks_like_host(input: &str) -> Option<Url> {
     }
 }
 
+/// Whether a plain `http` address should be tried over `https` first: one of a site on the
+/// internet, named by its domain. Addresses of this Mac, of the local network, and numbers are
+/// left as they are, since such devices rarely have certificates.
+pub fn upgrades_to_https(url: &Url) -> bool {
+    if url.scheme() != "http" {
+        return false;
+    }
+    match url.host() {
+        Some(Host::Domain(domain)) => {
+            let domain = domain.trim_end_matches('.');
+            domain.contains('.') &&
+                !domain.ends_with(".local") &&
+                !domain.ends_with(".localhost") &&
+                !domain.ends_with(".internal") &&
+                !domain.ends_with(".lan") &&
+                !domain.ends_with(".home.arpa")
+        },
+        _ => false,
+    }
+}
+
 /// If an address is the result page of a known search engine, what was searched for.
 pub fn searched_text(url: &str) -> Option<String> {
     let engine = SEARCH_ENGINES.iter().find(|engine| {
@@ -156,7 +177,10 @@ fn bare(url: &str) -> &str {
 /// `https://www.github.com/servo`. Addresses without a host, such as `about:blank`, are shown
 /// whole.
 pub fn site(url: &str) -> String {
-    match Url::parse(url).ok().and_then(|url| url.host_str().map(str::to_owned)) {
+    match Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+    {
         Some(host) => host.strip_prefix("www.").unwrap_or(&host).to_owned(),
         None => url.to_owned(),
     }
@@ -246,6 +270,22 @@ pub fn suggest(typed: &str, pages: &[(String, String)], limit: usize) -> Vec<Sug
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrades_public_sites_to_https() {
+        let upgrades = |url: &str| upgrades_to_https(&Url::parse(url).unwrap());
+        assert!(upgrades("http://example.com/x?y"));
+        assert!(upgrades("http://www.neverssl.com/"));
+        assert!(!upgrades("https://example.com/"));
+        assert!(!upgrades("http://localhost:8080/"));
+        assert!(!upgrades("http://printer.local/"));
+        assert!(!upgrades("http://app.localhost/"));
+        assert!(!upgrades("http://192.168.1.1/"));
+        assert!(!upgrades("http://8.8.8.8/"));
+        assert!(!upgrades("http://[::1]/"));
+        assert!(!upgrades("http://router/"));
+        assert!(!upgrades("file:///tmp/x.html"));
+    }
 
     fn parse(input: &str) -> Option<String> {
         parse_address(input, &SEARCH_ENGINES[0]).map(String::from)

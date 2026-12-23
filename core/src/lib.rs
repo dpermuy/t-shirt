@@ -28,8 +28,8 @@ mod tree;
 pub mod update;
 
 pub use address::{
-    SEARCH_ENGINES, SearchEngine, Suggestion, complete_address, parse_address, searched_text,
-    site, suggest,
+    SEARCH_ENGINES, SearchEngine, Suggestion, complete_address, parse_address, searched_text, site,
+    suggest, upgrades_to_https,
 };
 pub use library::{Library, LibraryError, Refusal};
 pub use navigation::{LinkDecision, decide_link, may_navigate, same_page};
