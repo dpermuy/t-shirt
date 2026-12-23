@@ -121,33 +121,50 @@ pub fn offer_to_save(app: &App, window: &Rc<BrowserWindow>, page: &Page, report:
     );
 }
 
-fn save(app: &App, host: &str, report: &LoginReport) {
-    let result = set_internet_password(
+/// Keep a login in the keychain, replacing the password of the same account on the same site.
+pub fn keep(app: &App, host: &str, username: &str, password: &str) -> Result<(), String> {
+    set_internet_password(
         host,
         None,
-        &report.username,
+        username,
         "",
         None,
         SecProtocolType::HTTPS,
         SecAuthenticationType::HTMLForm,
-        report.password.as_bytes(),
-    );
-    match result {
-        Ok(()) => {
-            let mut logins = saved(app);
-            logins.push(SavedLogin {
-                host: host.to_owned(),
-                username: report.username.clone(),
-            });
-            set_saved(app, logins);
-            crate::settings::refresh_passwords(app);
-        },
+        password.as_bytes(),
+    )
+    .map_err(|error| error.to_string())?;
+    let mut logins = saved(app);
+    logins.push(SavedLogin {
+        host: host.to_owned(),
+        username: username.to_owned(),
+    });
+    set_saved(app, logins);
+    crate::password_manager::refresh(app);
+    Ok(())
+}
+
+/// Every saved login with its password, read from the keychain. Only for the password manager,
+/// once its user proved they own the Mac.
+pub fn all_with_passwords(app: &App) -> Vec<(SavedLogin, String)> {
+    saved(app)
+        .into_iter()
+        .map(|login| {
+            let password = keychain_password(&login).unwrap_or_default();
+            (login, password)
+        })
+        .collect()
+}
+
+fn save(app: &App, host: &str, report: &LoginReport) {
+    match keep(app, host, &report.username, &report.password) {
+        Ok(()) => {},
         Err(error) => {
             let window = app.front_window();
             ui::alert(
                 window.as_ref().map(|window| &*window.ns),
                 "Could not save the password",
-                &error.to_string(),
+                &error,
                 &["OK"],
                 None,
                 app.mtm,
@@ -188,22 +205,61 @@ pub fn import(app: &App, logins: &[ExportedLogin]) -> (usize, Option<String>) {
         }
     }
     set_saved(app, saved);
-    crate::settings::refresh_passwords(app);
+    crate::password_manager::refresh(app);
     (count, error)
 }
 
-/// Fill in the saved login of the page's site, if there is one.
-pub fn fill(app: &App, page: &Page) {
+/// The saved login of the page's site, if there is one and passwords are filled in.
+fn login_for(app: &App, page: &Page) -> Option<SavedLogin> {
     if !app.library.borrow().settings().save_passwords {
-        return;
+        return None;
     }
-    let Some(host) = host_for_passwords(page) else {
-        return;
-    };
+    let host = host_for_passwords(page)?;
     let logins = saved(app);
-    let Some(login) = logins_for(&logins, &host).into_iter().next() else {
+    logins_for(&logins, &host).into_iter().next().cloned()
+}
+
+/// Get the page ready to ask for its saved login, if there is one: when somebody starts to use
+/// its login form, `fill_when_allowed` is called.
+pub fn fill(app: &App, page: &Page) {
+    if login_for(app, page).is_some() {
+        page.webview.evaluate_apps_own_javascript(
+            "window.__teeOfferLogin && window.__teeOfferLogin()",
+            None,
+        );
+    }
+}
+
+/// Somebody started to use the login form of a page: fill in its saved login, once they prove
+/// they own the Mac.
+pub fn fill_when_allowed(app: &App, page: &Page) {
+    let Some(login) = login_for(app, page) else {
         return;
     };
+    let id = page.webview.id();
+    crate::auth::authenticate(
+        &format!("fill in your password for {}", login.host),
+        move |is_owner| {
+            if !is_owner {
+                return;
+            }
+            crate::run_loop::defer(move |app| {
+                let page = app
+                    .windows()
+                    .into_iter()
+                    .find_map(|window| Some(window.page_of(id)?.1));
+                // The page may have gone somewhere else meanwhile.
+                if let Some(page) = page &&
+                    login_for(app, &page).as_ref() == Some(&login)
+                {
+                    fill_now(&page, &login);
+                }
+            });
+        },
+    );
+}
+
+fn fill_now(page: &Page, login: &SavedLogin) {
     let Some(password) = keychain_password(login) else {
         return;
     };
@@ -240,4 +296,5 @@ pub fn forget(app: &App, login: &SavedLogin) {
     let mut logins = saved(app);
     logins.retain(|other| other != login);
     set_saved(app, logins);
+    crate::password_manager::refresh(app);
 }

@@ -359,6 +359,7 @@ impl BrowserWindow {
             // These are not about a window.
             Command::Import |
             Command::Settings |
+            Command::Passwords |
             Command::Extensions |
             Command::NewWindow |
             Command::NewPrivateWindow => {},

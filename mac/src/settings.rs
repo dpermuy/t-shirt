@@ -113,18 +113,6 @@ pub fn show_extensions(app: &App) {
     }
 }
 
-/// Show the saved passwords again, if the settings are open.
-pub fn refresh_passwords(app: &App) {
-    let is_open = app
-        .panels
-        .borrow()
-        .iter()
-        .any(|(name, _)| *name == "settings");
-    if is_open {
-        rebuild(app, PASSWORDS);
-    }
-}
-
 /// Show what is new about the filter lists, if the settings are open.
 pub fn refresh_extensions(_: &App) {
     FILTER_STATUS.with_borrow(|status| {
@@ -141,7 +129,6 @@ pub fn show(app: &App) {
 /// The tabs of the window, in order.
 const GENERAL: usize = 0;
 const EXTENSIONS: usize = 3;
-const PASSWORDS: usize = 4;
 const SHORTCUTS: usize = 5;
 
 /// The height of what each tab shows.
@@ -526,41 +513,23 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     });
     import.setFrame(rect(INNER - LEFT - 200.0, 68.0, 200.0, 28.0));
     passwords.addSubview(&import);
-    let saved = LayoutView::new(mtm);
-    let logins = crate::passwords::saved(app);
-    let mut row = 4.0;
-    if logins.is_empty() {
-        let none = ui::label("None yet", 13.0, mtm);
-        none.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        none.setFrame(rect(12.0, row + 6.0, 300.0, 18.0));
-        saved.addSubview(&none);
-        row += ROW;
-    }
-    for login in logins {
-        let who = match login.username.as_str() {
-            "" => login.host.clone(),
-            username => format!("{}  ·  {username}", login.host),
-        };
-        let label = ui::label(&who, 13.0, mtm);
-        label.setFrame(rect(12.0, row + 6.0, INNER - 2.0 * LEFT - 130.0, 18.0));
-        saved.addSubview(&label);
-        let delete = ui::text_button("Delete", mtm, move |_| {
-            let login = login.clone();
-            defer(move |app| {
-                crate::passwords::forget(app, &login);
-                rebuild(app, PASSWORDS);
-            });
-        });
-        delete.setFrame(rect(INNER - 2.0 * LEFT - 110.0, row, 90.0, 28.0));
-        saved.addSubview(&delete);
-        row += ROW;
-    }
-    saved.setFrame(rect(0.0, 0.0, INNER - 2.0 * LEFT - 16.0, row + 4.0));
-    let scroll = NSScrollView::new(mtm);
-    scroll.setHasVerticalScroller(true);
-    scroll.setDocumentView(Some(&saved));
-    scroll.setFrame(rect(LEFT, 100.0, INNER - 2.0 * LEFT, 170.0));
-    passwords.addSubview(&scroll);
+    let count = crate::passwords::saved(app).len();
+    text(
+        &passwords,
+        &match count {
+            0 => "None yet.".to_owned(),
+            1 => "1 saved password, locked with Touch ID or your Mac's password.".to_owned(),
+            count => {
+                format!("{count} saved passwords, locked with Touch ID or your Mac's password.")
+            },
+        },
+        102.0,
+    );
+    let manage = ui::text_button("Show Passwords…", mtm, |_| {
+        defer(crate::password_manager::show);
+    });
+    manage.setFrame(rect(LEFT - 6.0, 124.0, 180.0, 28.0));
+    passwords.addSubview(&manage);
     name(&passwords, "Sites whose passwords are never saved", 286.0);
     let scroll = NSTextView::scrollableTextView(mtm);
     let never = scroll

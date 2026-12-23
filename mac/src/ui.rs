@@ -248,6 +248,24 @@ pub fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     menu
 }
 
+/// Copy a password: marked so that clipboard managers leave it out, and taken off the clipboard
+/// after a minute, unless something else was copied since.
+pub fn copy_secret(text: &str) {
+    let pasteboard = NSPasteboard::generalPasteboard();
+    pasteboard.clearContents();
+    // SAFETY: The constant is always there.
+    pasteboard.setString_forType(&string(text), unsafe { NSPasteboardTypeString });
+    // The type that clipboard managers agree on for what they should not keep.
+    pasteboard.setString_forType(&string(""), &string("org.nspasteboard.ConcealedType"));
+    let copied = pasteboard.changeCount();
+    after(60.0, move || {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        if pasteboard.changeCount() == copied {
+            pasteboard.clearContents();
+        }
+    });
+}
+
 pub fn copy_text(text: &str) {
     let pasteboard = NSPasteboard::generalPasteboard();
     pasteboard.clearContents();

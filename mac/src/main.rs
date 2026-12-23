@@ -12,6 +12,8 @@ mod ad_blocker;
 #[cfg(target_os = "macos")]
 mod app;
 mod audio_tap;
+#[cfg(target_os = "macos")]
+mod auth;
 #[cfg(all(target_os = "macos", feature = "automation"))]
 mod automation;
 #[cfg(target_os = "macos")]
@@ -29,7 +31,6 @@ mod delegate;
 mod downloads;
 #[cfg(target_os = "macos")]
 mod engine;
-#[cfg(target_os = "macos")]
 mod icons;
 #[cfg(target_os = "macos")]
 mod import;
@@ -44,6 +45,7 @@ mod page_view;
 #[cfg(target_os = "macos")]
 mod panels;
 #[cfg(target_os = "macos")]
+mod password_manager;
 mod passwords;
 mod player;
 mod preview;

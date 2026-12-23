@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 /// always the page's own, so the most it can do is offer its own details to be saved.
 pub const REPORT_MARK: &str = "\u{1}T-Shirt login ";
 
+/// What the script sends when somebody starts to use a login form on a page that has a saved
+/// login, to ask for it to be filled in.
+pub const FILL_MARK: &str = "\u{1}T-Shirt fill";
+
 /// An account on a site, without its password.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct SavedLogin {
