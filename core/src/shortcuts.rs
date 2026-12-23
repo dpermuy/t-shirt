@@ -177,6 +177,7 @@ commands! {
     FindNext, "Find Next", "main+g", false;
     FindPrevious, "Find Previous", "main+shift+g", false;
     Settings, "Settings…", "main+,", false;
+    Passwords, "Passwords…", "main+option+p", false;
     ActualSize, "Actual Size", "main+0", false;
     ZoomIn, "Zoom In", "main+=", false;
     ZoomOut, "Zoom Out", "main+-", false;

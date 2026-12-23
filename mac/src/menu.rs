@@ -72,6 +72,7 @@ pub fn install(app: &App) {
     );
     separate(&menu);
     command(&menu, Command::Settings);
+    command(&menu, Command::Passwords);
     separate(&menu);
     let services = NSMenu::new(mtm);
     system(&menu, "Services", sel!(submenuAction:), "", plain).setSubmenu(Some(&services));
@@ -332,6 +333,7 @@ pub fn perform_command(app: &App, command: Command) {
             app.open_private_window();
         },
         Command::Settings => settings::show(app),
+        Command::Passwords => crate::password_manager::show(app),
         Command::Extensions => settings::show_extensions(app),
         Command::Import => import::show(app),
         _ => {
@@ -357,6 +359,7 @@ pub fn validate(app: &App, item: &NSMenuItem) -> bool {
             Command::NewWindow |
                 Command::NewPrivateWindow |
                 Command::Settings |
+                Command::Passwords |
                 Command::Extensions |
                 Command::ToggleAdBlocker |
                 Command::Import |

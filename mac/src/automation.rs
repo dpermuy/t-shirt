@@ -365,6 +365,24 @@ fn run(app: &App, line: &str) {
                 window.welcome_step_for_test(app, *step as usize);
             }
         },
+        ("passwords", _) => match rest {
+            "open" => crate::password_manager::show(app),
+            "close" => crate::password_manager::close_for_test(),
+            "reveal" => crate::password_manager::reveal_for_test(),
+            "" => println!("passwords {}", crate::password_manager::describe()),
+            _ if rest.starts_with("shot ") => {
+                if let Some(window) = crate::password_manager::window_for_test() {
+                    println!("shot {}", take_picture(&window, &rest[5..]));
+                }
+            },
+            _ => match rest.strip_prefix("search ") {
+                Some(text) => crate::password_manager::search_for_test(text),
+                None => match rest.strip_prefix("select ").and_then(|n| n.parse().ok()) {
+                    Some(index) => crate::password_manager::select_for_test(index),
+                    None => println!("unknown passwords command"),
+                },
+            },
+        },
         ("player", _) => {
             if let Some(window) = app.front_window() {
                 println!("player {}", window.sidebar.player.describe());

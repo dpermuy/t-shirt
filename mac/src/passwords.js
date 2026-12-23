@@ -107,6 +107,35 @@
     window.addEventListener("pagehide", sendPending, true);
     window.addEventListener("blur", sendPending);
 
+    // T-Shirt has a login for this site: ask for it when somebody clicks or types into a field
+    // of a login form, which T-Shirt answers once its user proves they own the Mac. Only once
+    // per page, so that a refusal is not asked again and again.
+    const FILL = "\u0001T-Shirt fill";
+    window.__teeOfferLogin = () => {
+        if (window.__teeOffered) {
+            return;
+        }
+        window.__teeOffered = true;
+        const isLoginField = (field) =>
+            field instanceof HTMLInputElement &&
+            !field.value &&
+            (field.type === "password" ||
+                field.type === "email" ||
+                autocomplete(field).includes("username") ||
+                /user|mail|login/i.test(field.name + " " + field.id));
+        let asked = false;
+        const ask = (event) => {
+            if (!asked && isLoginField(event.target)) {
+                asked = true;
+                document.removeEventListener("pointerdown", ask, true);
+                document.removeEventListener("keydown", ask, true);
+                window.webkit.messageHandlers.teeLogins.postMessage(FILL);
+            }
+        };
+        document.addEventListener("pointerdown", ask, true);
+        document.addEventListener("keydown", ask, true);
+    };
+
     // Fill in a saved login, also when the form shows up later. T-Shirt calls this for the
     // page's own site only.
     window.__teeFillLogin = (login) => {
