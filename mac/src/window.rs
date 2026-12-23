@@ -1387,7 +1387,16 @@ impl BrowserWindow {
 
     /// Where a new row goes that does not belong to a specific one: at the top of the current
     /// project, or of the sidebar if there is none.
-    fn top_of_project(&self, _app: &App) -> Place {
+    fn top_of_project(&self, app: &App) -> Place {
+        Place {
+            index: 0,
+            ..self.end_of_project(app)
+        }
+    }
+
+    /// Where a new Tee goes: at the bottom of the current project, or of the sidebar if there is
+    /// none.
+    fn end_of_project(&self, _app: &App) -> Place {
         let library = self.library.borrow();
         let tree = library.tree();
         let project = self
@@ -1401,7 +1410,7 @@ impl BrowserWindow {
             });
         Place {
             parent: project,
-            index: 0,
+            index: usize::MAX,
         }
     }
 
@@ -1476,7 +1485,7 @@ impl BrowserWindow {
         let Ok(url) = Url::parse(url) else {
             return;
         };
-        let place = self.top_of_project(app);
+        let place = self.end_of_project(app);
         if let Ok(id) = self.edit(app, |library| library.add(Node::page(url), place)) {
             self.select(app, id);
             self.focus_content();
