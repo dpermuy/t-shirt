@@ -260,18 +260,22 @@ pub fn install(app: &App) {
 
 /// Let shortcuts without ⌘, such as ⌥L, work everywhere. AppKit only looks for them in the menu
 /// when nothing else wants the key, but pages and text fields want every key.
+///
+/// ⇧⌘V goes to the menu first too: some pages, such as Google Docs, take it and paste with the
+/// formatting anyway, so Paste and Match Style would never be asked.
 pub fn watch_option_shortcuts(app: &App) {
     let mtm = app.mtm;
     let handler = block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
         // SAFETY: The event is valid during the call.
-        let flags = unsafe { event.as_ref() }.modifierFlags();
-        let may_be_shortcut = !flags.contains(NSEventModifierFlags::Command) &&
-            flags.intersects(NSEventModifierFlags::Option | NSEventModifierFlags::Control);
+        let event_ref = unsafe { event.as_ref() };
+        let flags = event_ref.modifierFlags();
+        let may_be_shortcut = (!flags.contains(NSEventModifierFlags::Command) &&
+            flags.intersects(NSEventModifierFlags::Option | NSEventModifierFlags::Control)) ||
+            is_paste_and_match_style(event_ref);
         let is_used = may_be_shortcut &&
             NSApplication::sharedApplication(mtm)
                 .mainMenu()
-                // SAFETY: As above.
-                .is_some_and(|menu| menu.performKeyEquivalent(unsafe { event.as_ref() }));
+                .is_some_and(|menu| menu.performKeyEquivalent(event_ref));
         match is_used {
             true => std::ptr::null_mut(),
             false => event.as_ptr(),
@@ -283,6 +287,15 @@ pub fn watch_option_shortcuts(app: &App) {
     };
     // It is needed for as long as the app runs.
     std::mem::forget(monitor);
+}
+
+/// Whether a key is ⇧⌘V, with no other modifiers.
+fn is_paste_and_match_style(event: &NSEvent) -> bool {
+    let modifiers = event.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask;
+    modifiers == NSEventModifierFlags::Command | NSEventModifierFlags::Shift &&
+        event
+            .charactersIgnoringModifiers()
+            .is_some_and(|key| key.to_string().eq_ignore_ascii_case("v"))
 }
 
 /// A shortcut in the form that menu items need.
