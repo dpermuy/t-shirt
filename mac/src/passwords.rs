@@ -10,7 +10,7 @@
 
 use std::rc::Rc;
 
-use linktree::logins::{ExportedLogin, LoginReport, SavedLogin, logins_for};
+use linktree::logins::{ExportedLogin, FieldPlace, LoginReport, SavedLogin, logins_for};
 use security_framework::passwords::{
     delete_internet_password, get_internet_password, set_internet_password,
 };
@@ -209,20 +209,22 @@ pub fn import(app: &App, logins: &[ExportedLogin]) -> (usize, Option<String>) {
     (count, error)
 }
 
-/// The saved login of the page's site, if there is one and passwords are filled in.
-fn login_for(app: &App, page: &Page) -> Option<SavedLogin> {
+/// The saved logins of the page's site, if passwords are filled in.
+fn logins_of(app: &App, page: &Page) -> Vec<SavedLogin> {
     if !app.library.borrow().settings().save_passwords {
-        return None;
+        return Vec::new();
     }
-    let host = host_for_passwords(page)?;
+    let Some(host) = host_for_passwords(page) else {
+        return Vec::new();
+    };
     let logins = saved(app);
-    logins_for(&logins, &host).into_iter().next().cloned()
+    logins_for(&logins, &host).into_iter().cloned().collect()
 }
 
-/// Get the page ready to ask for its saved login, if there is one: when somebody starts to use
-/// its login form, `fill_when_allowed` is called.
+/// Get the page ready to suggest its saved logins, if it has any: when somebody clicks a field
+/// of its login form, `suggest` is called.
 pub fn fill(app: &App, page: &Page) {
-    if login_for(app, page).is_some() {
+    if !logins_of(app, page).is_empty() {
         page.webview.evaluate_apps_own_javascript(
             "window.__teeOfferLogin && window.__teeOfferLogin()",
             None,
@@ -230,13 +232,91 @@ pub fn fill(app: &App, page: &Page) {
     }
 }
 
-/// Somebody started to use the login form of a page: fill in its saved login, once they prove
-/// they own the Mac.
-pub fn fill_when_allowed(app: &App, page: &Page) {
-    let Some(login) = login_for(app, page) else {
+/// Somebody clicked a field of the page's login form: suggest the site's saved logins below it.
+/// Only their usernames are shown, and the page never sees them unless one is chosen.
+pub fn suggest(app: &App, page: &Page, place: FieldPlace) {
+    let logins = logins_of(app, page);
+    if logins.is_empty() {
         return;
-    };
+    }
+    let mtm = app.mtm;
     let id = page.webview.id();
+    let menu = ui::menu(mtm);
+    for login in logins {
+        let title = match login.username.is_empty() {
+            true => "Login without a username".to_owned(),
+            false => login.username.clone(),
+        };
+        let item = ui::menu_item(&title, true, mtm, move |_| {
+            let login = login.clone();
+            crate::run_loop::defer(move |_| fill_when_allowed(id, login));
+        });
+        item.setImage(ui::symbol("key.fill", 13.0).as_deref());
+        menu.addItem(&item);
+    }
+    menu.addItem(&objc2_app_kit::NSMenuItem::separatorItem(mtm));
+    menu.addItem(&ui::menu_item("Manage Passwords…", true, mtm, |_| {
+        crate::run_loop::defer(crate::password_manager::show);
+    }));
+
+    // The page's pixels are points at its zoom. The view counts from its top left, like the page.
+    let view = page.webview.view().clone();
+    let zoom = f64::from(page.webview.page_zoom());
+    let bounds = view.bounds();
+    let x = (place.x * zoom).clamp(0.0, bounds.size.width);
+    let below = ((place.y + place.height) * zoom + 4.0).clamp(0.0, bounds.size.height);
+    let y = match view.isFlipped() {
+        true => below,
+        false => bounds.size.height - below,
+    };
+    menu.setMinimumWidth((place.width * zoom).min(bounds.size.width));
+    // Tests choose from the menu themselves, as an open menu waits for a choice.
+    #[cfg(feature = "automation")]
+    {
+        let _ = (view, x, y);
+        SUGGESTIONS.with(|suggestions| suggestions.replace(Some(menu)));
+    }
+    // After this event, as the menu waits for a choice.
+    #[cfg(not(feature = "automation"))]
+    crate::run_loop::defer(move |_| {
+        menu.popUpMenuPositioningItem_atLocation_inView(
+            None,
+            objc2_foundation::NSPoint::new(x, y),
+            Some(&view),
+        );
+    });
+}
+
+#[cfg(feature = "automation")]
+thread_local! {
+    static SUGGESTIONS: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSMenu>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The titles of the last suggested logins, or nothing when none were suggested.
+#[cfg(feature = "automation")]
+pub fn suggestions_for_test() -> Option<Vec<String>> {
+    SUGGESTIONS.with(|suggestions| {
+        let menu = suggestions.borrow().clone()?;
+        Some(
+            menu.itemArray()
+                .iter()
+                .map(|item| item.title().to_string())
+                .collect(),
+        )
+    })
+}
+
+/// Choose the suggestion at an index, as a click in the menu would.
+#[cfg(feature = "automation")]
+pub fn choose_suggestion_for_test(index: isize) {
+    if let Some(menu) = SUGGESTIONS.with(|suggestions| suggestions.take()) {
+        menu.performActionForItemAtIndex(index);
+    }
+}
+
+/// Somebody chose a saved login for a page: fill it in, once they prove they own the Mac.
+fn fill_when_allowed(id: crate::engine::WebViewId, login: SavedLogin) {
     crate::auth::authenticate(
         &format!("fill in your password for {}", login.host),
         move |is_owner| {
@@ -250,7 +330,7 @@ pub fn fill_when_allowed(app: &App, page: &Page) {
                     .find_map(|window| Some(window.page_of(id)?.1));
                 // The page may have gone somewhere else meanwhile.
                 if let Some(page) = page &&
-                    login_for(app, &page).as_ref() == Some(&login)
+                    logins_of(app, &page).contains(&login)
                 {
                     fill_now(&page, &login);
                 }

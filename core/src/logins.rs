@@ -12,9 +12,30 @@ use serde::{Deserialize, Serialize};
 /// always the page's own, so the most it can do is offer its own details to be saved.
 pub const REPORT_MARK: &str = "\u{1}T-Shirt login ";
 
-/// What the script sends when somebody starts to use a login form on a page that has a saved
-/// login, to ask for it to be filled in.
+/// What the script sends when somebody clicks a field of a login form on a page that has saved
+/// logins, followed by where the field is, so that the logins can be suggested below it.
 pub const FILL_MARK: &str = "\u{1}T-Shirt fill";
+
+/// Where a login field is in the page's view, in the page's pixels from its top left corner.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct FieldPlace {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl FieldPlace {
+    /// Read the place from what the script sent, if it asks for logins.
+    pub fn from_message(message: &str) -> Option<FieldPlace> {
+        let details = message.strip_prefix(FILL_MARK)?.strip_prefix(' ')?;
+        let place: FieldPlace = serde_json::from_str(details).ok()?;
+        [place.x, place.y, place.width, place.height]
+            .iter()
+            .all(|number| number.is_finite())
+            .then_some(place)
+    }
+}
 
 /// An account on a site, without its password.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -332,5 +353,27 @@ mod tests {
         assert_eq!(logins_for(&logins, "www.github.com").len(), 1);
         assert_eq!(logins_for(&logins, "example.com")[0].username, "bob");
         assert!(logins_for(&logins, "gist.github.com").is_empty());
+    }
+
+    #[test]
+    fn reads_where_a_login_field_is() {
+        let message = format!("{FILL_MARK} {{\"x\":10,\"y\":20.5,\"width\":300,\"height\":40}}");
+        assert_eq!(
+            FieldPlace::from_message(&message),
+            Some(FieldPlace {
+                x: 10.0,
+                y: 20.5,
+                width: 300.0,
+                height: 40.0
+            })
+        );
+        assert_eq!(FieldPlace::from_message(FILL_MARK), None);
+        assert_eq!(FieldPlace::from_message("\u{1}T-Shirt login {}"), None);
+        assert_eq!(
+            FieldPlace::from_message(&format!("{FILL_MARK} {{\"x\":\"no\"}}")),
+            None
+        );
+        let nowhere = format!("{FILL_MARK} {{\"x\":1e999,\"y\":0,\"width\":0,\"height\":0}}");
+        assert_eq!(FieldPlace::from_message(&nowhere), None);
     }
 }

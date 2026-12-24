@@ -199,8 +199,8 @@ pub fn event(id: WebViewId, event: Event) {
             crate::player::update(app);
         }),
         Event::LoginReported(message) => with_page(id, move |app, window, _, page| {
-            if message == linktree::logins::FILL_MARK {
-                crate::passwords::fill_when_allowed(app, page);
+            if let Some(place) = linktree::logins::FieldPlace::from_message(&message) {
+                crate::passwords::suggest(app, page, place);
             } else if let Some(report) =
                 linktree::logins::LoginReport::from_console_message(&message)
             {
