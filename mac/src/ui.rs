@@ -266,6 +266,62 @@ pub fn copy_secret(text: &str) {
     });
 }
 
+/// Paste the copied text without its look. Plain text drops fonts and colours, but not letters
+/// that only look bold or italic, such as 𝙝𝙚𝙡𝙡𝙤, so those are typed as ordinary ones instead.
+pub fn paste_and_match_style(window: &NSWindow) {
+    let mtm = window.mtm();
+    // SAFETY: The constant is always there.
+    let copied = NSPasteboard::generalPasteboard()
+        .stringForType(unsafe { NSPasteboardTypeString })
+        .map(|text| text.to_string());
+    let plain = copied
+        .as_deref()
+        .map(linktree::plain_text::plain_letters)
+        .filter(|plain| Some(plain) != copied.as_ref());
+    let responder = window.firstResponder();
+    let Some((plain, responder)) = plain.zip(responder) else {
+        // Nothing to change: let the web view or text view paste plain text itself.
+        // SAFETY: The action takes a sender, and none is given.
+        unsafe {
+            objc2_app_kit::NSApplication::sharedApplication(mtm).sendAction_to_from(
+                sel!(pasteAsPlainText:),
+                None,
+                None,
+            )
+        };
+        return;
+    };
+    let responder = match responder.downcast::<objc2_web_kit::WKWebView>() {
+        Ok(web_view) => {
+            let text = serde_json::to_string(&plain).unwrap_or_default();
+            let script = format!("document.execCommand('insertText', false, {text})");
+            // SAFETY: The world is always there, and no handler is needed.
+            unsafe {
+                web_view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &string(&script),
+                    None,
+                    &objc2_web_kit::WKContentWorld::defaultClientWorld(mtm),
+                    None,
+                );
+            }
+            return;
+        },
+        Err(responder) => responder,
+    };
+    if let Ok(text_view) = responder.downcast::<objc2_app_kit::NSTextView>() {
+        // Typed over the selection, so it can be undone, and a note gives it the note's look.
+        let selection = objc2_foundation::NSRange::new(objc2_foundation::NSNotFound as usize, 0);
+        // SAFETY: The text is a string, and the range asks for the selection.
+        unsafe {
+            objc2_app_kit::NSTextInputClient::insertText_replacementRange(
+                &*text_view,
+                &string(&plain),
+                selection,
+            );
+        }
+    }
+}
+
 pub fn copy_text(text: &str) {
     let pasteboard = NSPasteboard::generalPasteboard();
     pasteboard.clearContents();

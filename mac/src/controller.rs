@@ -261,6 +261,13 @@ define_class!(
     }
 
     impl WindowController {
+        #[unsafe(method(pasteAndMatchStyle:))]
+        fn paste_and_match_style(&self, _: Option<&AnyObject>) {
+            if let Some(window) = self.window() {
+                crate::ui::paste_and_match_style(&window.ns);
+            }
+        }
+
         #[unsafe(method(formatBold:))]
         fn format_bold(&self, _: Option<&AnyObject>) {
             self.format(crate::note_text::Format::Bold);

@@ -16,6 +16,7 @@ pub mod logins;
 pub mod markdown;
 pub mod media;
 pub mod note;
+pub mod plain_text;
 mod navigation;
 mod outline;
 mod settings;
