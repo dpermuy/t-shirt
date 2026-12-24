@@ -404,6 +404,12 @@ fn run(app: &App, line: &str) {
                 ns_app.sendAction_to_from(action, None, None)
             });
         },
+        ("suggestions", _) => {
+            println!("suggestions {:?}", crate::passwords::suggestions_for_test())
+        },
+        ("choosesuggestion", [index]) => {
+            crate::passwords::choose_suggestion_for_test(*index as isize)
+        },
         ("responder", _) => {
             let name = app
                 .front_window()

@@ -107,10 +107,10 @@
     window.addEventListener("pagehide", sendPending, true);
     window.addEventListener("blur", sendPending);
 
-    // T-Shirt has a login for this site: ask for it when somebody clicks or types into a field
-    // of a login form, which T-Shirt answers once its user proves they own the Mac. Only once
-    // per page, so that a refusal is not asked again and again.
-    const FILL = "\u0001T-Shirt fill";
+    // T-Shirt has logins for this site: when somebody clicks a field of a login form, tell it
+    // where the field is, so that it can suggest them below it. A login is only filled in once
+    // one is chosen and its user proves they own the Mac.
+    const FILL = "\u0001T-Shirt fill ";
     window.__teeOfferLogin = () => {
         if (window.__teeOffered) {
             return;
@@ -118,26 +118,36 @@
         window.__teeOffered = true;
         const isLoginField = (field) =>
             field instanceof HTMLInputElement &&
-            !field.value &&
+            !field.disabled &&
+            !field.readOnly &&
             (field.type === "password" ||
                 field.type === "email" ||
                 autocomplete(field).includes("username") ||
-                /user|mail|login/i.test(field.name + " " + field.id));
-        let asked = false;
-        const ask = (event) => {
-            if (!asked && isLoginField(event.target)) {
-                asked = true;
-                document.removeEventListener("pointerdown", ask, true);
-                document.removeEventListener("keydown", ask, true);
-                window.webkit.messageHandlers.teeLogins.postMessage(FILL);
-            }
-        };
-        document.addEventListener("pointerdown", ask, true);
-        document.addEventListener("keydown", ask, true);
+                /user|mail|login/i.test(field.name + " " + field.id)) &&
+            autocomplete(field) !== "new-password";
+        document.addEventListener(
+            "pointerdown",
+            (event) => {
+                if (event.button !== 0 || !isLoginField(event.target)) {
+                    return;
+                }
+                const place = event.target.getBoundingClientRect();
+                window.webkit.messageHandlers.teeLogins.postMessage(
+                    FILL +
+                        JSON.stringify({
+                            x: place.left,
+                            y: place.top,
+                            width: place.width,
+                            height: place.height,
+                        }),
+                );
+            },
+            true,
+        );
     };
 
-    // Fill in a saved login, also when the form shows up later. T-Shirt calls this for the
-    // page's own site only.
+    // Fill in a saved login, also when the form shows up later, over what was typed in. T-Shirt
+    // calls this for the page's own site only, once somebody chose the login.
     window.__teeFillLogin = (login) => {
         const set = (field, value) => {
             const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
@@ -145,6 +155,8 @@
             field.dispatchEvent(new Event("input", { bubbles: true }));
             field.dispatchEvent(new Event("change", { bubbles: true }));
         };
+        // The username only once, so that a form that changes does not undo a correction.
+        let usernameIsFilled = false;
         const visible = (field) => field.offsetParent !== null || field.getClientRects().length > 0;
         const fill = () => {
             const password = [...document.querySelectorAll("input[type=password]")].find(
@@ -160,10 +172,11 @@
             );
             const username = password ? usernames.filter((field) =>
                 field.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING).pop() : usernames[0];
-            if (username && !username.value && login.username) {
+            if (username && login.username && !usernameIsFilled) {
                 set(username, login.username);
+                usernameIsFilled = true;
             }
-            if (password && !password.value) {
+            if (password) {
                 set(password, login.password);
                 return true;
             }
