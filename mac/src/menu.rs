@@ -135,6 +135,14 @@ pub fn install(app: &App) {
     system(&menu, "Cut", sel!(cut:), "x", plain);
     system(&menu, "Copy", sel!(copy:), "c", plain);
     system(&menu, "Paste", sel!(paste:), "v", plain);
+    // Web views and text views both answer this, dropping the copied text's styling.
+    system(
+        &menu,
+        "Paste and Match Style",
+        sel!(pasteAsPlainText:),
+        "v",
+        shift,
+    );
     system(&menu, "Select All", sel!(selectAll:), "a", plain);
     separate(&menu);
     for item in [
