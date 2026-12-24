@@ -396,6 +396,14 @@ fn run(app: &App, line: &str) {
                 page.skip(rest == "next");
             }
         },
+        ("action", _) => {
+            // Send an action such as `copy:` along the chain of responders, as a menu item would.
+            let name = std::ffi::CString::new(rest).unwrap_or_default();
+            let action = objc2::runtime::Sel::register(&name);
+            println!("action {}", unsafe {
+                ns_app.sendAction_to_from(action, None, None)
+            });
+        },
         ("responder", _) => {
             let name = app
                 .front_window()
