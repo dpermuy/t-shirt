@@ -267,20 +267,10 @@ pub fn copy_secret(text: &str) {
 }
 
 /// Paste the copied text without its look. Plain text drops fonts and colours, but not letters
-/// that only look bold or italic, such as 𝙝𝙚𝙡𝙡𝙤, so those are typed as ordinary ones instead.
+/// that only look bold or italic, such as 𝙝𝙚𝙡𝙡𝙤, so those are turned into ordinary ones.
 pub fn paste_and_match_style(window: &NSWindow) {
     let mtm = window.mtm();
-    // SAFETY: The constant is always there.
-    let copied = NSPasteboard::generalPasteboard()
-        .stringForType(unsafe { NSPasteboardTypeString })
-        .map(|text| text.to_string());
-    let plain = copied
-        .as_deref()
-        .map(linktree::plain_text::plain_letters)
-        .filter(|plain| Some(plain) != copied.as_ref());
-    let responder = window.firstResponder();
-    let Some((plain, responder)) = plain.zip(responder) else {
-        // Nothing to change: let the web view or text view paste plain text itself.
+    let paste_plain_text = || {
         // SAFETY: The action takes a sender, and none is given.
         unsafe {
             objc2_app_kit::NSApplication::sharedApplication(mtm).sendAction_to_from(
@@ -289,26 +279,25 @@ pub fn paste_and_match_style(window: &NSWindow) {
                 None,
             )
         };
+    };
+    let pasteboard = NSPasteboard::generalPasteboard();
+    // SAFETY: The constant is always there.
+    let copied = pasteboard
+        .stringForType(unsafe { NSPasteboardTypeString })
+        .map(|text| text.to_string());
+    let plain = copied
+        .as_deref()
+        .map(linktree::plain_text::plain_letters)
+        .filter(|plain| Some(plain) != copied.as_ref());
+    let Some(plain) = plain else {
+        // Nothing to change: let the web view or text view paste plain text itself.
+        paste_plain_text();
         return;
     };
-    let responder = match responder.downcast::<objc2_web_kit::WKWebView>() {
-        Ok(web_view) => {
-            let text = serde_json::to_string(&plain).unwrap_or_default();
-            let script = format!("document.execCommand('insertText', false, {text})");
-            // SAFETY: The world is always there, and no handler is needed.
-            unsafe {
-                web_view.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
-                    &string(&script),
-                    None,
-                    &objc2_web_kit::WKContentWorld::defaultClientWorld(mtm),
-                    None,
-                );
-            }
-            return;
-        },
-        Err(responder) => responder,
-    };
-    if let Ok(text_view) = responder.downcast::<objc2_app_kit::NSTextView>() {
+    let responder = window.firstResponder();
+    if let Some(text_view) =
+        responder.and_then(|responder| responder.downcast::<objc2_app_kit::NSTextView>().ok())
+    {
         // Typed over the selection, so it can be undone, and a note gives it the note's look.
         let selection = objc2_foundation::NSRange::new(objc2_foundation::NSNotFound as usize, 0);
         // SAFETY: The text is a string, and the range asks for the selection.
@@ -319,7 +308,58 @@ pub fn paste_and_match_style(window: &NSWindow) {
                 selection,
             );
         }
+        return;
     }
+
+    // A page needs a real paste: editors such as Google Docs only take text from one, often in a
+    // frame of their own. So the plain letters are copied for a moment, pasted, and the copied
+    // things put back once the page has read them.
+    let kept = pasteboard_contents(&pasteboard);
+    pasteboard.clearContents();
+    // SAFETY: The constant is always there.
+    pasteboard.setString_forType(&string(&plain), unsafe { NSPasteboardTypeString });
+    // The type that clipboard managers agree on for what is only there for a moment.
+    pasteboard.setString_forType(&string(""), &string("org.nspasteboard.TransientType"));
+    let swapped = pasteboard.changeCount();
+    paste_plain_text();
+    after(1.0, move || {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        if pasteboard.changeCount() == swapped {
+            pasteboard.clearContents();
+            let items: Vec<_> = kept
+                .iter()
+                .map(|types| {
+                    let item = objc2_app_kit::NSPasteboardItem::new();
+                    for (kind, data) in types {
+                        item.setData_forType(data, kind);
+                    }
+                    objc2::runtime::ProtocolObject::from_retained(item)
+                })
+                .collect();
+            pasteboard.writeObjects(&objc2_foundation::NSArray::from_retained_slice(&items));
+        }
+    });
+}
+
+/// Everything on a pasteboard, item by item, so that it can be put back.
+type PasteboardContents = Vec<Vec<(Retained<NSString>, Retained<objc2_foundation::NSData>)>>;
+
+fn pasteboard_contents(pasteboard: &NSPasteboard) -> PasteboardContents {
+    let Some(items) = pasteboard.pasteboardItems() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .map(|item| {
+            item.types()
+                .iter()
+                .filter_map(|kind| {
+                    let data = item.dataForType(&kind)?;
+                    Some((kind, data))
+                })
+                .collect()
+        })
+        .collect()
 }
 
 pub fn copy_text(text: &str) {
