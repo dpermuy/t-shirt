@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/readme/title-dark.png">
-    <img src="docs/readme/title-light.png" alt="t-shirt" width="360">
+    <img src="docs/readme/title-light.png" alt="t-shirt" width="420">
   </picture>
 </p>
 
