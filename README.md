@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <b>A web browser for the Mac that keeps your pages in a tree, not a row of tabs.</b><br>
+  <b>A web browser for the Mac that keeps your pages in a <s>tree</s> tee, not a row of tabs.</b><br>
   <a href="https://github.com/dpermuy/t-shirt/releases/latest">Download for Mac</a> · macOS 13 or later · Apple silicon · 5 MB
 </p>
 
