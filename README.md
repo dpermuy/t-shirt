@@ -74,7 +74,7 @@ You are planning a week in Lisbon. You search for the city and open its Wikipedi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme/stats-dark.svg">
-  <img src="docs/readme/stats-light.svg" alt="Memory with the same 10 sites open: T-Shirt 1.84 GB, T-Shirt with no ad blocker and all pages awake 2.30 GB, Microsoft Edge 2.32 GB, Chrome Canary 2.64 GB, Firefox Developer Edition 4.78 GB. CPU time over the first 110 seconds: T-Shirt 50 s, T-Shirt with no ad blocker and all pages awake 62 s, Edge 73 s, Chrome Canary 80 s, Firefox Developer Edition 135 s. Size of the app: T-Shirt 10 MB, Firefox Developer Edition 619 MB, Edge 874 MB, Chrome Canary 1,478 MB.">
+  <img src="docs/readme/stats-light.svg" alt="Memory with the same 10 sites open: T-Shirt 1.84 GB, T-Shirt with no ad blocker and all pages awake 2.30 GB, Microsoft Edge 2.32 GB, Google Chrome 2.64 GB, Mozilla Firefox 4.78 GB. CPU time over the first 110 seconds: T-Shirt 50 s, T-Shirt with no ad blocker and all pages awake 62 s, Edge 73 s, Google Chrome 80 s, Mozilla Firefox 135 s. Size of the app: T-Shirt 10 MB, Mozilla Firefox 619 MB, Edge 874 MB, Google Chrome 1,478 MB.">
 </picture>
 
 We opened the same ten busy sites in each browser. T-Shirt as it ships:
@@ -88,7 +88,7 @@ Part of that comes from the ad blocker, and from pages going to sleep. With both
 <summary>How this was measured</summary>
 
 - **Date and machine:** December 2026, on a MacBook with an M2 and 16 GB of memory, running macOS 27.2.
-- **Browsers:** T-Shirt 1.3.0, Chrome Canary 162, Edge 152 and Firefox Developer Edition 163. These are the builds that were installed. Stable Chrome wasn't, and Safari was left out because it can't be started with an empty profile.
+- **Browsers:** T-Shirt 1.3.0, Google Chrome 162 (the Canary build), Microsoft Edge 152 and Mozilla Firefox 163 (the Developer Edition build). These are the builds that were installed. Stable Chrome wasn't, and Safari was left out because it can't be started with an empty profile.
 - **Setup:** each browser was started fresh, with a new, empty profile and no extensions. Each opened the same ten pages: Wikipedia, YouTube, The New York Times, GitHub, Reddit, Amazon, BBC News, The Verge, Apple and Stack Overflow.
 - **Memory:** sampled 90, 100 and 110 seconds after launch, taking the middle value. It is the physical footprint, the number Activity Monitor shows.
   - It is added up over the app and every process macOS records it as responsible for.
