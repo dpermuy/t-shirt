@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Saved passwords, kept in the keychain like Safari's.
+//! Saved passwords, sealed together with a key kept in the keychain.
 //!
 //! A script in every page reports logins to the app (see `passwords.js`), and the app offers
 //! to save them. The library keeps which sites have which accounts, so that suggesting them
@@ -19,7 +19,7 @@ use security_framework::random::SecRandom;
 use security_framework_sys::base::errSecItemNotFound;
 
 use crate::app::App;
-use crate::keychain_items::{self, Kept, Refusal};
+use crate::keychain_items;
 use crate::page::Page;
 use crate::ui;
 use crate::window::BrowserWindow;
@@ -115,127 +115,17 @@ fn set_stored(app: &App, logins: &[StoredLogin]) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// The password of a saved login. One that an earlier version kept in the keychain is moved
-/// into the vault; without `may_ask`, only if the keychain lets this build read it at once.
-fn password(app: &App, login: &SavedLogin, may_ask: bool) -> Option<String> {
+/// The password of a saved login, if the vault has it. Versions up to 1.3 kept passwords in
+/// the keychain instead, where this build cannot read them without asking for each one, so
+/// those logins have none until they are imported again.
+fn password(app: &App, login: &SavedLogin) -> Option<String> {
     match stored(app) {
-        Ok(logins) => {
-            if let Some(password) = vault::password_of(&logins, &login.host, &login.username) {
-                return Some(password.to_owned());
-            }
-        },
+        Ok(logins) => vault::password_of(&logins, &login.host, &login.username).map(str::to_owned),
         Err(error) => {
             log::warn!("Could not read the saved passwords: {error}");
-            return None;
+            None
         },
     }
-    match keychain_items::read(None, &login.host, &login.username, may_ask) {
-        Kept::Found(password) => {
-            let found = StoredLogin {
-                host: login.host.clone(),
-                username: login.username.clone(),
-                password: password.clone(),
-            };
-            if let Err(error) = move_into_vault(app, vec![found]) {
-                log::warn!("Could not move a password out of the keychain: {error}");
-            }
-            Some(password)
-        },
-        Kept::Locked | Kept::Missing => None,
-    }
-}
-
-/// Keep passwords that were in the keychain in the vault, and only then take them out of it.
-fn move_into_vault(app: &App, found: Vec<StoredLogin>) -> Result<(), String> {
-    let mut logins = stored(app)?;
-    for login in &found {
-        if vault::password_of(&logins, &login.host, &login.username).is_none() {
-            vault::put(&mut logins, login.clone());
-        }
-    }
-    set_stored(app, &logins)?;
-    for login in found {
-        keychain_items::delete(None, &login.host, &login.username);
-    }
-    Ok(())
-}
-
-/// Move every password an earlier version kept in the keychain that this build may read into
-/// the vault. Returns the saved logins whose passwords the keychain keeps from this build.
-pub fn move_from_keychain(app: &App) -> Result<Vec<SavedLogin>, String> {
-    let logins = stored(app)?;
-    let mut found = Vec::new();
-    let mut locked = Vec::new();
-    for login in saved(app) {
-        if vault::password_of(&logins, &login.host, &login.username).is_some() {
-            continue;
-        }
-        match keychain_items::read(None, &login.host, &login.username, false) {
-            Kept::Found(password) => found.push(StoredLogin {
-                host: login.host,
-                username: login.username,
-                password,
-            }),
-            Kept::Locked => locked.push(login),
-            Kept::Missing => {},
-        }
-    }
-    if !found.is_empty() {
-        move_into_vault(app, found)?;
-    }
-    Ok(locked)
-}
-
-/// Let this build read the passwords the keychain keeps from it, with the keychain's password,
-/// and move them into the vault. Slow, so away from the main thread; `done` gets how many are
-/// still locked, or what went wrong.
-pub fn unlock_keychain(
-    locked: Vec<SavedLogin>,
-    keychain_password: String,
-    done: impl FnOnce(&App, Result<usize, String>) + Send + 'static,
-) {
-    std::thread::spawn(move || {
-        let mut found = Vec::new();
-        let mut result = Ok(());
-        for login in &locked {
-            match keychain_items::allow_this_build(
-                None,
-                &login.host,
-                &login.username,
-                &keychain_password,
-            ) {
-                Ok(()) => {},
-                // Wrong for one, wrong for all.
-                Err(Refusal::WrongPassword) => {
-                    result = Err("That is not the password of your login keychain.".to_owned());
-                    break;
-                },
-                Err(Refusal::Other(error)) => {
-                    log::warn!("Could not unlock a password in the keychain: {error}");
-                    continue;
-                },
-            }
-            if let Kept::Found(password) =
-                keychain_items::read(None, &login.host, &login.username, false)
-            {
-                found.push(StoredLogin {
-                    host: login.host.clone(),
-                    username: login.username.clone(),
-                    password,
-                });
-            }
-        }
-        drop(keychain_password);
-        crate::run_loop::defer_from_any_thread(move |app| {
-            let result = result.and_then(|()| {
-                if !found.is_empty() {
-                    move_into_vault(app, found)?;
-                }
-                Ok(move_from_keychain(app)?.len())
-            });
-            done(app, result);
-        });
-    });
 }
 
 /// The host of a page, when passwords may be saved and filled in on it: only on secure pages,
@@ -269,7 +159,7 @@ pub fn offer_to_save(app: &App, window: &Rc<BrowserWindow>, page: &Page, report:
         .find(|login| login.username == report.username)
         .cloned();
     if let Some(login) = &existing &&
-        password(app, login, false).as_deref() == Some(report.password.as_str())
+        password(app, login).as_deref() == Some(report.password.as_str())
     {
         return;
     }
@@ -345,23 +235,18 @@ fn keep_all(app: &App, logins: &[ExportedLogin]) -> Result<(), String> {
     Ok(())
 }
 
-/// Every saved login with its password, and the saved logins whose passwords the keychain
-/// still keeps from this build, which have none. Only for the password manager, once its user
-/// proved they own the Mac.
-pub fn all_with_passwords(
-    app: &App,
-) -> Result<(Vec<(SavedLogin, Option<String>)>, Vec<SavedLogin>), String> {
-    let locked = move_from_keychain(app)?;
+/// Every saved login with its password, if the vault has it. Only for the password manager,
+/// once its user proved they own the Mac.
+pub fn all_with_passwords(app: &App) -> Result<Vec<(SavedLogin, Option<String>)>, String> {
     let stored = stored(app)?;
-    let logins = saved(app)
+    Ok(saved(app)
         .into_iter()
         .map(|login| {
             let password = vault::password_of(&stored, &login.host, &login.username);
             let password = password.map(str::to_owned);
             (login, password)
         })
-        .collect();
-    Ok((logins, locked))
+        .collect())
 }
 
 fn save(app: &App, host: &str, report: &LoginReport) {
@@ -524,7 +409,7 @@ fn fill_when_allowed(id: crate::engine::WebViewId, login: SavedLogin) {
 }
 
 fn fill_now(app: &App, page: &Page, login: &SavedLogin) {
-    let Some(password) = password(app, login, true) else {
+    let Some(password) = password(app, login) else {
         return;
     };
     let details = serde_json::json!({ "username": login.username, "password": password });
@@ -543,16 +428,28 @@ pub fn prepare_page(webview: &crate::engine::WebView) {
 
 /// Forget a saved login, and its password.
 pub fn forget(app: &App, login: &SavedLogin) {
+    forget_all(app, std::slice::from_ref(login));
+}
+
+/// Forget saved logins, and their passwords, with what versions up to 1.3 kept of them.
+pub fn forget_all(app: &App, forgotten: &[SavedLogin]) {
+    let is_forgotten = |host: &str, username: &str| {
+        forgotten
+            .iter()
+            .any(|login| login.host == host && login.username == username)
+    };
     let result = stored(app).and_then(|mut stored| {
-        stored.retain(|other| other.host != login.host || other.username != login.username);
+        stored.retain(|other| !is_forgotten(&other.host, &other.username));
         set_stored(app, &stored)
     });
     if let Err(error) = result {
         log::warn!("Could not forget a password: {error}");
     }
-    keychain_items::delete(None, &login.host, &login.username);
+    for login in forgotten {
+        keychain_items::delete(None, &login.host, &login.username);
+    }
     let mut logins = saved(app);
-    logins.retain(|other| other != login);
+    logins.retain(|other| !forgotten.contains(other));
     set_saved(app, logins);
     crate::password_manager::refresh(app);
 }
