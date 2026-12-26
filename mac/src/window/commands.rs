@@ -322,7 +322,7 @@ impl BrowserWindow {
             Command::Find => self.open_panel(app, PanelKind::Find),
             Command::Print => {
                 if let Some(page) = self.current_page() {
-                    page.webview.print(&self.ns);
+                    page.webview.print(&self.ns, None);
                 }
             },
             Command::FindNext => self.find(app, 1),
