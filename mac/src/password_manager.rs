@@ -32,7 +32,8 @@ const PADDING: f64 = 32.0;
 /// A saved login with its password, and what is wrong with it.
 struct Entry {
     login: SavedLogin,
-    password: String,
+    /// None where the keychain keeps it from this build, or it could not be read.
+    password: Option<String>,
     is_weak: bool,
     is_reused: bool,
 }
@@ -52,6 +53,9 @@ struct Manager {
     detail: Retained<LayoutView>,
     count: Retained<NSTextField>,
     entries: RefCell<Vec<Entry>>,
+    /// The logins whose passwords an earlier version left in the keychain, which this build may
+    /// not read yet.
+    locked: RefCell<Vec<SavedLogin>>,
     selected: RefCell<Option<SavedLogin>>,
     mode: Cell<Mode>,
     is_revealed: Cell<bool>,
@@ -128,10 +132,10 @@ pub fn refresh(app: &App) {
 
 fn open(app: &App) {
     let mtm = app.mtm;
-    let style = NSWindowStyleMask::Titled |
-        NSWindowStyleMask::Closable |
-        NSWindowStyleMask::Resizable |
-        NSWindowStyleMask::Miniaturizable;
+    let style = NSWindowStyleMask::Titled
+        | NSWindowStyleMask::Closable
+        | NSWindowStyleMask::Resizable
+        | NSWindowStyleMask::Miniaturizable;
     // SAFETY: The window is not released when it closes; the manager keeps it until then.
     let window = unsafe {
         let window = NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -242,6 +246,7 @@ fn open(app: &App) {
         detail,
         count,
         entries: RefCell::default(),
+        locked: RefCell::default(),
         selected: RefCell::default(),
         mode: Cell::new(Mode::Viewing),
         is_revealed: Cell::new(false),
@@ -255,24 +260,41 @@ fn open(app: &App) {
     window.center();
     window.makeKeyAndOrderFront(None);
     window.makeFirstResponder(Some(&manager.search));
+    if !manager.locked.borrow().is_empty() {
+        defer(|_| {
+            if let Some(manager) = self::manager() {
+                manager.ask_to_unlock();
+            }
+        });
+    }
 }
 
 impl Manager {
     fn load(&self, app: &App) {
-        let logins = crate::passwords::all_with_passwords(app);
-        let pairs: Vec<(&SavedLogin, &str)> = logins
+        let (logins, locked) = match crate::passwords::all_with_passwords(app) {
+            Ok(found) => found,
+            Err(error) => {
+                log::warn!("Could not read the saved passwords: {error}");
+                let logins = crate::passwords::saved(app);
+                (
+                    logins.into_iter().map(|login| (login, None)).collect(),
+                    Vec::new(),
+                )
+            },
+        };
+        *self.locked.borrow_mut() = locked;
+        let known: Vec<(&SavedLogin, &str)> = logins
             .iter()
-            .map(|(login, password)| (login, password.as_str()))
+            .filter_map(|(login, password)| Some((login, password.as_deref()?)))
             .collect();
-        let reused = reused(&pairs);
+        let mut reused = reused(&known).into_iter();
         let entries = logins
             .iter()
-            .zip(reused)
-            .map(|((login, password), is_reused)| Entry {
+            .map(|(login, password)| Entry {
                 login: login.clone(),
                 password: password.clone(),
-                is_weak: is_weak(password),
-                is_reused,
+                is_weak: password.as_deref().is_some_and(is_weak),
+                is_reused: password.is_some() && reused.next().unwrap_or(false),
             })
             .collect();
         *self.entries.borrow_mut() = entries;
@@ -442,7 +464,7 @@ impl Manager {
                 (Mode::Editing, Some(entry)) => (
                     entry.login.host.as_str(),
                     entry.login.username.as_str(),
-                    entry.password.as_str(),
+                    entry.password.as_deref().unwrap_or_default(),
                 ),
                 _ => ("", "", ""),
             };
@@ -554,9 +576,43 @@ impl Manager {
         }
         top += 64.0;
         caption("Password", top);
+        let Some(password) = &entry.password else {
+            let is_locked = self.locked.borrow().contains(&entry.login);
+            let label = NSTextField::wrappingLabelWithString(
+                &ui::string(match is_locked {
+                    true => {
+                        "An earlier version of T-Shirt saved this password in your keychain, \
+                         which keeps it from this version until you unlock it."
+                    },
+                    false => "T-Shirt could not read this password.",
+                }),
+                mtm,
+            );
+            label.setFont(Some(&ui::font(13.0, 0.0)));
+            label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            let height = label.sizeThatFits(NSSize::new(inner - 110.0, 200.0)).height;
+            label.setFrame(rect(PADDING, top + 20.0, inner - 110.0, height));
+            self.detail.addSubview(&label);
+            if is_locked {
+                button(
+                    "Unlock…",
+                    PADDING + inner - 90.0,
+                    top + 14.0,
+                    90.0,
+                    Manager::ask_to_unlock,
+                );
+            }
+            top += 44.0 + height.max(30.0);
+            button("Edit", PADDING - 6.0, top, 90.0, |manager| {
+                manager.mode.set(Mode::Editing);
+                manager.show_detail();
+            });
+            button("Delete", PADDING + 88.0, top, 90.0, Manager::confirm_delete);
+            return;
+        };
         let shown = match self.is_revealed.get() {
-            true => entry.password.clone(),
-            false => "•".repeat(entry.password.chars().count().clamp(8, 16)),
+            true => password.clone(),
+            false => "•".repeat(password.chars().count().clamp(8, 16)),
         };
         value(&shown, top + 20.0, self.is_revealed.get());
         let reveal = match self.is_revealed.get() {
@@ -608,7 +664,80 @@ impl Manager {
             .borrow()
             .iter()
             .find(|entry| entry.login == selected)
-            .map(|entry| entry.password.clone())
+            .and_then(|entry| entry.password.clone())
+    }
+
+    /// Ask for the password of the login keychain, to move the passwords that an earlier
+    /// version left in it.
+    fn ask_to_unlock(&self) {
+        let count = self.locked.borrow().len();
+        if count == 0 {
+            return;
+        }
+        let mtm = self.window.mtm();
+        let field = NSSecureTextField::new(mtm);
+        field.setFrame(rect(0.0, 0.0, 260.0, 24.0));
+        field.setPlaceholderString(Some(ns_string!("Mac login password")));
+        let title = match count {
+            1 => "1 password is locked in your keychain".to_owned(),
+            count => format!("{count} passwords are locked in your keychain"),
+        };
+        let accessory: &NSView = &field;
+        let entered = field.clone();
+        ui::alert(
+            Some(&self.window),
+            &title,
+            "Earlier versions of T-Shirt saved each password in your keychain, which only lets \
+             the version that saved it read it. Enter the password you log in to this Mac with, \
+             once, and T-Shirt moves them where every later version can read them without \
+             asking. It is not kept.",
+            &["Unlock", "Not Now"],
+            Some(accessory),
+            mtm,
+            move |button| {
+                let password = entered.stringValue().to_string();
+                entered.setStringValue(ns_string!(""));
+                if button != 0 || password.is_empty() {
+                    return;
+                }
+                let Some(manager) = manager() else {
+                    return;
+                };
+                let locked = manager.locked.borrow().clone();
+                manager
+                    .window
+                    .setTitle(ns_string!("Passwords — Unlocking…"));
+                crate::passwords::unlock_keychain(locked, password, |app, result| {
+                    let Some(manager) = self::manager() else {
+                        return;
+                    };
+                    manager.window.setTitle(ns_string!("Passwords"));
+                    manager.load(app);
+                    manager.show_list();
+                    manager.show_detail();
+                    let (title, message) = match result {
+                        Ok(0) => return,
+                        Ok(left) => (
+                            "Some passwords are still locked".to_owned(),
+                            format!(
+                                "The keychain kept {left} of them. They stay saved, and you can \
+                                 try again from one of them."
+                            ),
+                        ),
+                        Err(error) => ("The passwords were not unlocked".to_owned(), error),
+                    };
+                    ui::alert(
+                        Some(&manager.window),
+                        &title,
+                        &message,
+                        &["OK"],
+                        None,
+                        app.mtm,
+                        |_| {},
+                    );
+                });
+            },
+        );
     }
 
     fn save(&self) {
@@ -637,7 +766,7 @@ impl Manager {
         defer(move |app| {
             if let Err(error) = crate::passwords::keep(app, &host, &username, &password) {
                 if let Some(manager) = manager() {
-                    manager.problem(&format!("The keychain did not keep it: {error}"));
+                    manager.problem(&format!("T-Shirt could not keep it: {error}"));
                 }
                 return;
             }
@@ -674,7 +803,7 @@ impl Manager {
         ui::alert(
             Some(&self.window),
             &format!("Delete the password{who} on {}?", login.host),
-            "It is removed from your keychain too.",
+            "Its password is deleted from this Mac too.",
             &["Delete", "Cancel"],
             None,
             self.window.mtm(),
@@ -716,9 +845,14 @@ pub fn describe() -> String {
             let entry = entries.iter().find(|entry| entry.login == *login);
             let flags = entry.map_or(String::new(), |entry| {
                 format!(
-                    "{}{}",
+                    "{}{}{}",
                     if entry.is_weak { " weak" } else { "" },
-                    if entry.is_reused { " reused" } else { "" }
+                    if entry.is_reused { " reused" } else { "" },
+                    if entry.password.is_none() {
+                        " locked"
+                    } else {
+                        ""
+                    }
                 )
             });
             format!("{}|{}{flags}", login.host, login.username)

@@ -37,6 +37,8 @@ objc2-core-graphics = { workspace = true }
 objc2-foundation = { workspace = true, features = ["default", "NSKeyValueObserving"] }
 objc2-web-kit = { version = "0.3", features = ["default"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CAMediaTimingFunction", "CALayer", "objc2-core-foundation"] }
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
 security-framework = "3"
 security-framework-sys = "2"
 serde_json = { workspace = true }

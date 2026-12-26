@@ -234,6 +234,10 @@ fn run(app: &App, line: &str) {
             crate::run_loop::wake();
         },
         ("sheet", [button]) => {
+            // A dialog of the window of passwords before one of the browser's.
+            let ns_window = crate::password_manager::window_for_test()
+                .filter(|window| window.attachedSheet().is_some())
+                .unwrap_or_else(|| ns_window.clone());
             // Press a button of the dialog that is open.
             let sheet = ns_window.attachedSheet().unwrap_or(ns_window);
             let codes = objc2_app_kit::NSAlertFirstButtonReturn + *button as isize;
@@ -242,7 +246,37 @@ fn run(app: &App, line: &str) {
                 None => println!("no dialog"),
             }
         },
+        ("dialog", _) => {
+            // A dialog of the window of passwords before one of the browser's.
+            let ns_window = crate::password_manager::window_for_test()
+                .filter(|window| window.attachedSheet().is_some())
+                .unwrap_or_else(|| ns_window.clone());
+            // The text of the dialog that is open.
+            fn texts(view: &objc2_app_kit::NSView, found: &mut Vec<String>) {
+                if let Ok(field) = view.retain().downcast::<NSTextField>() &&
+                    !field.isEditable()
+                {
+                    found.push(field.stringValue().to_string());
+                }
+                for subview in view.subviews() {
+                    texts(&subview, found);
+                }
+            }
+            let sheet = ns_window.attachedSheet().unwrap_or(ns_window);
+            let mut found = Vec::new();
+            if let Some(content) = sheet.contentView() {
+                texts(&content, &mut found);
+            }
+            println!("dialog {}", found.join(" | "));
+        },
         ("fill", _) => {
+            // A dialog of the window of passwords before one of the browser's.
+            let ns_window = match crate::password_manager::window_for_test()
+                .and_then(|window| window.attachedSheet())
+            {
+                Some(sheet) => sheet,
+                None => ns_window.clone(),
+            };
             // Put text in the text fields of the open dialog, in order, one word each.
             fn fields(view: &objc2_app_kit::NSView, found: &mut Vec<Retained<NSTextField>>) {
                 if let Ok(field) = view.retain().downcast::<NSTextField>() &&
@@ -594,6 +628,30 @@ fn run(app: &App, line: &str) {
             let logins = linktree::logins::logins_in_csv(&text);
             let (count, error) = crate::passwords::import(app, &logins);
             println!("imported {count} {error:?}");
+        },
+        ("keepinkeychain", _) => {
+            // Keep a login as versions up to 1.3 did: `site username password`, one word each.
+            let words: Vec<&str> = rest.split(' ').collect();
+            if let [host, username, password] = words[..] {
+                let result = security_framework::passwords::set_internet_password(
+                    host,
+                    None,
+                    username,
+                    "",
+                    None,
+                    security_framework_sys::keychain::SecProtocolType::HTTPS,
+                    security_framework_sys::keychain::SecAuthenticationType::HTMLForm,
+                    password.as_bytes(),
+                );
+                crate::passwords::list_for_test(app, host, username);
+                println!("kept {result:?}");
+            }
+        },
+        ("listlogin", _) => {
+            // List a login as saved without keeping its password: `site username`.
+            if let Some((host, username)) = rest.split_once(' ') {
+                crate::passwords::list_for_test(app, host, username);
+            }
         },
         ("forgetlogins", _) => {
             for login in crate::passwords::saved(app) {

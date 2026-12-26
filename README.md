@@ -49,7 +49,7 @@ Every shortcut can be changed in Settings.
 - **Your browsing keeps its shape.** A tree remembers which page led to which. Tabs only remember the order you opened them in.
 - **Light on your Mac.** Pages are drawn by WebKit, the engine that comes with macOS. Everything around it is native AppKit and Rust, with no copy of a browser engine bundled inside. Pages that you haven't used for a while sleep.
 - **Ads and trackers blocked by default,** using the EasyList and EasyPrivacy lists. You can turn blocking off for one site.
-- **Passwords stay in your keychain.**
+- **Passwords stay locked on your Mac.** They are encrypted together, with a key kept in your keychain.
   - The password manager opens with Touch ID or your Mac's password, and so does filling in a login.
   - When you click a login field, T-Shirt suggests the accounts it has for that site.
   - Copied passwords leave the clipboard after a minute.
@@ -105,7 +105,7 @@ T-Shirt has no account, collects nothing about you, and sends nothing about your
 - GitHub, to check for updates;
 - EasyList, for the ad blocker's lists.
 
-Your Tees, history and settings are kept on your Mac in `~/Library/Application Support/T-Shirt`, and passwords are kept in your keychain.
+Your Tees, history and settings are kept on your Mac in `~/Library/Application Support/T-Shirt`. Passwords are kept there too, encrypted with a key that stays in your keychain.
 
 ---
 
