@@ -310,10 +310,13 @@ define_class!(
             response: &WKNavigationResponse,
             decision_handler: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
         ) {
-            // SAFETY: The properties are there on every navigation response.
-            let is_attachment = unsafe { response.response() }
-                .downcast::<NSHTTPURLResponse>()
-                .ok()
+            // SAFETY: `response` is an `NSURLResponse` property. WebKit's header says it is always
+            // there, but WebKit gives none for some responses, such as some of YouTube's, so it
+            // is read as one that may be missing: the generated method panics on none.
+            let url_response: Option<Retained<objc2_foundation::NSURLResponse>> =
+                unsafe { msg_send![response, response] };
+            let is_attachment = url_response
+                .and_then(|response| response.downcast::<NSHTTPURLResponse>().ok())
                 .and_then(|response| {
                     response.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition"))
                 })
