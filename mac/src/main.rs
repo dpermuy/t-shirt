@@ -36,6 +36,8 @@ mod icons;
 mod import;
 mod insecure_view;
 #[cfg(target_os = "macos")]
+mod keychain_items;
+#[cfg(target_os = "macos")]
 mod menu;
 mod note_text;
 #[cfg(target_os = "macos")]

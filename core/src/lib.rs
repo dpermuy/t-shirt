@@ -27,6 +27,7 @@ mod store;
 pub mod theme;
 mod tree;
 pub mod update;
+pub mod vault;
 
 pub use address::{
     SEARCH_ENGINES, SearchEngine, Suggestion, complete_address, parse_address, searched_text, site,
