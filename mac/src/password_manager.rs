@@ -55,7 +55,7 @@ struct Manager {
     entries: RefCell<Vec<Entry>>,
     /// The logins whose passwords an earlier version left in the keychain, which this build may
     /// not read yet.
-    locked: RefCell<Vec<SavedLogin>>,
+    missing: RefCell<Vec<SavedLogin>>,
     selected: RefCell<Option<SavedLogin>>,
     mode: Cell<Mode>,
     is_revealed: Cell<bool>,
@@ -246,7 +246,7 @@ fn open(app: &App) {
         detail,
         count,
         entries: RefCell::default(),
-        locked: RefCell::default(),
+        missing: RefCell::default(),
         selected: RefCell::default(),
         mode: Cell::new(Mode::Viewing),
         is_revealed: Cell::new(false),
@@ -260,10 +260,10 @@ fn open(app: &App) {
     window.center();
     window.makeKeyAndOrderFront(None);
     window.makeFirstResponder(Some(&manager.search));
-    if !manager.locked.borrow().is_empty() {
+    if !manager.missing.borrow().is_empty() {
         defer(|_| {
             if let Some(manager) = self::manager() {
-                manager.ask_to_unlock();
+                manager.ask_to_import();
             }
         });
     }
@@ -271,8 +271,15 @@ fn open(app: &App) {
 
 impl Manager {
     fn load(&self, app: &App) {
-        let (logins, locked) = match crate::passwords::all_with_passwords(app) {
-            Ok(found) => found,
+        let (logins, missing) = match crate::passwords::all_with_passwords(app) {
+            Ok(logins) => {
+                let missing = logins
+                    .iter()
+                    .filter(|(_, password)| password.is_none())
+                    .map(|(login, _)| login.clone())
+                    .collect();
+                (logins, missing)
+            },
             Err(error) => {
                 log::warn!("Could not read the saved passwords: {error}");
                 let logins = crate::passwords::saved(app);
@@ -282,7 +289,7 @@ impl Manager {
                 )
             },
         };
-        *self.locked.borrow_mut() = locked;
+        *self.missing.borrow_mut() = missing;
         let known: Vec<(&SavedLogin, &str)> = logins
             .iter()
             .filter_map(|(login, password)| Some((login, password.as_deref()?)))
@@ -577,12 +584,12 @@ impl Manager {
         top += 64.0;
         caption("Password", top);
         let Some(password) = &entry.password else {
-            let is_locked = self.locked.borrow().contains(&entry.login);
+            let is_missing = self.missing.borrow().contains(&entry.login);
             let label = NSTextField::wrappingLabelWithString(
-                &ui::string(match is_locked {
+                &ui::string(match is_missing {
                     true => {
-                        "An earlier version of T-Shirt saved this password in your keychain, \
-                         which keeps it from this version until you unlock it."
+                        "An earlier version of T-Shirt saved this password where this version \
+                         cannot read it. Import your passwords again, or edit this login."
                     },
                     false => "T-Shirt could not read this password.",
                 }),
@@ -593,13 +600,13 @@ impl Manager {
             let height = label.sizeThatFits(NSSize::new(inner - 110.0, 200.0)).height;
             label.setFrame(rect(PADDING, top + 20.0, inner - 110.0, height));
             self.detail.addSubview(&label);
-            if is_locked {
+            if is_missing {
                 button(
-                    "Unlock…",
+                    "Import…",
                     PADDING + inner - 90.0,
                     top + 14.0,
                     90.0,
-                    Manager::ask_to_unlock,
+                    Manager::import,
                 );
             }
             top += 44.0 + height.max(30.0);
@@ -667,74 +674,68 @@ impl Manager {
             .and_then(|entry| entry.password.clone())
     }
 
-    /// Ask for the password of the login keychain, to move the passwords that an earlier
-    /// version left in it.
-    fn ask_to_unlock(&self) {
-        let count = self.locked.borrow().len();
+    /// Choose a file of exported passwords to keep.
+    fn import(&self) {
+        crate::settings::import_passwords(&self.window);
+    }
+
+    /// Offer to replace the passwords that an earlier version saved where this one cannot
+    /// read them.
+    fn ask_to_import(&self) {
+        let count = self.missing.borrow().len();
         if count == 0 {
             return;
         }
-        let mtm = self.window.mtm();
-        let field = NSSecureTextField::new(mtm);
-        field.setFrame(rect(0.0, 0.0, 260.0, 24.0));
-        field.setPlaceholderString(Some(ns_string!("Mac login password")));
         let title = match count {
-            1 => "1 password is locked in your keychain".to_owned(),
-            count => format!("{count} passwords are locked in your keychain"),
+            1 => "1 password needs importing again".to_owned(),
+            count => format!("{count} passwords need importing again"),
         };
-        let accessory: &NSView = &field;
-        let entered = field.clone();
         ui::alert(
             Some(&self.window),
             &title,
-            "Earlier versions of T-Shirt saved each password in your keychain, which only lets \
-             the version that saved it read it. Enter the password you log in to this Mac with, \
-             once, and T-Shirt moves them where every later version can read them without \
-             asking. It is not kept.",
-            &["Unlock", "Not Now"],
-            Some(accessory),
-            mtm,
-            move |button| {
-                let password = entered.stringValue().to_string();
-                entered.setStringValue(ns_string!(""));
-                if button != 0 || password.is_empty() {
-                    return;
-                }
+            "Earlier versions of T-Shirt saved passwords in your keychain, where this version \
+             cannot read them without asking for each one. Import the file you exported your \
+             passwords to, and T-Shirt keeps them where every later version can read them. \
+             Remove Them deletes the old copies of the passwords that are not imported.",
+            &["Import…", "Not Now", "Remove Them"],
+            None,
+            self.window.mtm(),
+            |button| {
                 let Some(manager) = manager() else {
                     return;
                 };
-                let locked = manager.locked.borrow().clone();
-                manager
-                    .window
-                    .setTitle(ns_string!("Passwords — Unlocking…"));
-                crate::passwords::unlock_keychain(locked, password, |app, result| {
-                    let Some(manager) = self::manager() else {
-                        return;
+                match button {
+                    0 => manager.import(),
+                    2 => manager.confirm_remove_missing(),
+                    _ => {},
+                }
+            },
+        );
+    }
+
+    fn confirm_remove_missing(&self) {
+        let count = self.missing.borrow().len();
+        ui::alert(
+            Some(&self.window),
+            &match count {
+                1 => "Remove the password T-Shirt cannot read?".to_owned(),
+                count => format!("Remove {count} passwords T-Shirt cannot read?"),
+            },
+            "Their logins and the copies an earlier version saved in your keychain are deleted. \
+             Import them first if you still need them.",
+            &["Remove", "Cancel"],
+            None,
+            self.window.mtm(),
+            |button| {
+                if button != 0 {
+                    return;
+                }
+                defer(|app| {
+                    let missing = match manager() {
+                        Some(manager) => manager.missing.borrow().clone(),
+                        None => return,
                     };
-                    manager.window.setTitle(ns_string!("Passwords"));
-                    manager.load(app);
-                    manager.show_list();
-                    manager.show_detail();
-                    let (title, message) = match result {
-                        Ok(0) => return,
-                        Ok(left) => (
-                            "Some passwords are still locked".to_owned(),
-                            format!(
-                                "The keychain kept {left} of them. They stay saved, and you can \
-                                 try again from one of them."
-                            ),
-                        ),
-                        Err(error) => ("The passwords were not unlocked".to_owned(), error),
-                    };
-                    ui::alert(
-                        Some(&manager.window),
-                        &title,
-                        &message,
-                        &["OK"],
-                        None,
-                        app.mtm,
-                        |_| {},
-                    );
+                    crate::passwords::forget_all(app, &missing);
                 });
             },
         );
@@ -849,7 +850,7 @@ pub fn describe() -> String {
                     if entry.is_weak { " weak" } else { "" },
                     if entry.is_reused { " reused" } else { "" },
                     if entry.password.is_none() {
-                        " locked"
+                        " missing"
                     } else {
                         ""
                     }
