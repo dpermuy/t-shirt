@@ -39,7 +39,7 @@
     <key>NSAudioCaptureUsageDescription</key>
     <string>T-Shirt listens to the sound its own pages play, and nothing else, so that the player's visualizer can move with it.</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.3</string>
+    <string>1.3.4</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
