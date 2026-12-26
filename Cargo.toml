@@ -3,7 +3,7 @@ resolver = "3"
 members = ["core", "mac"]
 
 [workspace.package]
-version = "1.3.1"
+version = "1.3.2"
 authors = ["The T-Shirt Authors"]
 repository = "https://github.com/dpermuy/t-shirt"
 license = "MPL-2.0"
