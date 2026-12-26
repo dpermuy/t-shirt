@@ -20,6 +20,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2_core_foundation::CGSize;
 use objc2_foundation::{
     NSArray, NSCopying, NSDictionary, NSError, NSHTTPURLResponse, NSKeyValueChangeKey,
     NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSString, NSURL,
@@ -64,8 +65,8 @@ pub enum Event {
     Closed,
     /// The process that showed the page ended.
     Crashed,
-    /// The page called `print()`.
-    Print,
+    /// The page called `print()`, which waits until it is printed or not.
+    Print(PrintRequest),
     /// The page says or asks something with `alert()`, `confirm()` or `prompt()`.
     Dialog {
         kind: DialogKind,
@@ -133,6 +134,23 @@ impl<T: 'static> Drop for Reply<T> {
     fn drop(&mut self) {
         if let (Some(answer), Some(fallback)) = (self.answer.take(), self.fallback.take()) {
             answer(fallback);
+        }
+    }
+}
+
+/// A page's call of `print()`, which WebKit holds until this is dropped, as other browsers
+/// hold it until their print panel closes. Pages often show only what is to be printed, call
+/// `print()` and then show everything again.
+pub struct PrintRequest {
+    /// The frame that called it, from WebKit, which prints just that frame.
+    frame: Option<Retained<AnyObject>>,
+    done: Option<RcBlock<dyn Fn()>>,
+}
+
+impl Drop for PrintRequest {
+    fn drop(&mut self) {
+        if let Some(done) = self.done.take() {
+            done.call(());
         }
     }
 }
@@ -611,12 +629,35 @@ define_class!(
 
     impl Observer {
         /// What WebKit asks when a page calls `print()`. It has no public name, and WebKit does
-        /// nothing at all for `print()` without it. WebKit lets the page go on as soon as this
-        /// returns, as Safari does, so the frame it names is not needed: the whole page is
-        /// printed, as with ⌘P.
-        #[unsafe(method(_webView:printFrame:))]
-        fn print_frame(&self, _: &WKWebView, _: Option<&AnyObject>) {
-            crate::delegate::event(self.ivars().id, Event::Print);
+        /// nothing at all for `print()` without it. The page waits until the handler is called.
+        #[unsafe(method(_webView:printFrame:pdfFirstPageSize:completionHandler:))]
+        fn print_frame(
+            &self,
+            _: &WKWebView,
+            frame: Option<&AnyObject>,
+            _: CGSize,
+            completion_handler: &block2::DynBlock<dyn Fn()>,
+        ) {
+            let request = PrintRequest {
+                frame: frame.map(|frame| frame.retain()),
+                done: Some(completion_handler.copy()),
+            };
+            crate::delegate::event(self.ivars().id, Event::Print(request));
+        }
+
+        /// What AppKit calls when a print operation of `WebView::print` ends.
+        #[unsafe(method(printOperationDidRun:success:contextInfo:))]
+        fn print_operation_did_run(
+            &self,
+            _: &AnyObject,
+            _: objc2::runtime::Bool,
+            context: *mut c_void,
+        ) {
+            if !context.is_null() {
+                // SAFETY: `WebView::print` made it with `Box::into_raw`, and AppKit gives it
+                // back once.
+                drop(unsafe { Box::from_raw(context.cast::<Option<PrintRequest>>()) });
+            }
         }
     }
 );
@@ -933,8 +974,9 @@ impl WebView {
         }
     }
 
-    /// Show the print panel for the page, attached to its window.
-    pub fn print(&self, window: &objc2_app_kit::NSWindow) {
+    /// Show the print panel for the page, or for the frame of it that called `print()`,
+    /// attached to its window.
+    pub fn print(&self, window: &objc2_app_kit::NSWindow, request: Option<PrintRequest>) {
         if window.attachedSheet().is_some() {
             // Something is asked already, or the page is being printed.
             return;
@@ -948,10 +990,22 @@ impl WebView {
         info.setBottomMargin(MARGIN);
         info.setLeftMargin(MARGIN);
         info.setRightMargin(MARGIN);
-        // SAFETY: The print info is a valid one, and the operation is run attached to a window,
-        // which `WKWebView` needs: run on its own, it prints empty pages.
+        let frame = request.as_ref().and_then(|request| request.frame.clone());
+        // SAFETY: The print info is a valid one, the frame is WebKit's own handle of one, and
+        // the operation is run attached to a window, which `WKWebView` needs: run on its own,
+        // it prints empty pages.
         unsafe {
-            let operation = self.0.view.printOperationWithPrintInfo(&info);
+            let operation: Option<Retained<objc2_app_kit::NSPrintOperation>> = match &frame {
+                Some(frame) => msg_send![
+                    &*self.0.view,
+                    _printOperationWithPrintInfo: &*info,
+                    forFrame: &**frame
+                ],
+                None => Some(self.0.view.printOperationWithPrintInfo(&info)),
+            };
+            let Some(operation) = operation else {
+                return;
+            };
             operation.setShowsPrintPanel(true);
             // Scale and paper, as in other browsers, besides the copies and pages shown by default.
             let panel = operation.printPanel();
@@ -966,11 +1020,24 @@ impl WebView {
                     Shows::ShowsPreview,
             );
             operation.setShowsProgressPanel(true);
+            // Save to a file instead of asking, for automation.
+            #[cfg(feature = "automation")]
+            if let Ok(path) = std::env::var("T_SHIRT_TEST_PRINT_TO") {
+                let info = operation.printInfo();
+                info.setJobDisposition(objc2_app_kit::NSPrintSaveJob);
+                info.dictionary().setObject_forKey(
+                    &objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&path)),
+                    ProtocolObject::from_ref(objc2_foundation::ns_string!("NSJobSavingURL")),
+                );
+                operation.setShowsPrintPanel(false);
+                operation.setShowsProgressPanel(false);
+            }
+            let context = Box::into_raw(Box::new(request));
             operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(
                 window,
-                None,
-                None,
-                std::ptr::null_mut(),
+                Some(&self.0.observer),
+                Some(objc2::sel!(printOperationDidRun:success:contextInfo:)),
+                context.cast(),
             );
         }
     }

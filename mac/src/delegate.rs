@@ -134,13 +134,13 @@ pub fn event(id: WebViewId, event: Event) {
             *page.crash.borrow_mut() = Some(reason);
             window.show_content(app);
         }),
-        Event::Print => with_page(id, |_, window, _, page| {
+        Event::Print(request) => with_page(id, move |_, window, _, page| {
             // Only the page that can be seen, so that pages in the background cannot ask.
             let is_shown = window
                 .current_page()
                 .is_some_and(|shown| shown.webview.id() == page.webview.id());
             if is_shown {
-                page.webview.print(&window.ns);
+                page.webview.print(&window.ns, Some(request));
             }
         }),
         Event::Dialog {
