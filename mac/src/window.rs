@@ -138,6 +138,8 @@ pub struct BrowserWindow {
     /// What is shown instead of a site that offers no secure connection.
     insecure_view: Retained<LayoutView>,
     start: crate::start_view::StartView,
+    /// What a project shows: its name and its Tees.
+    project: crate::project_view::ProjectView,
     /// The walkthrough of the first start, while it shows.
     welcome: RefCell<Option<Rc<crate::welcome::Welcome>>>,
     /// How the pages of a private window are set up, with a store of cookies and the like of its
@@ -174,6 +176,8 @@ pub struct BrowserWindow {
     page_top: Cell<f64>,
     /// Small pictures of pages, taken as they stopped showing, for the cards of their rows.
     pictures: RefCell<std::collections::HashMap<NodeId, Retained<objc2_app_kit::NSImage>>>,
+    /// Where the pictures are kept between launches, but not those of private windows.
+    picture_folder: Option<std::path::PathBuf>,
     /// The page that shows, to take its picture when another one shows instead.
     shown_page: Cell<Option<NodeId>>,
     /// What the window shows for the folder of bookmarks, or a folder in it.
@@ -253,6 +257,8 @@ impl BrowserWindow {
         let insecure_view = crate::insecure_view::new(mtm);
         let start = crate::start_view::StartView::new(mtm);
         content.addSubview(&start.view);
+        let project = crate::project_view::ProjectView::new(mtm);
+        content.addSubview(&project.view);
         content.addSubview(&page_view);
         content.addSubview(&note.view);
         content.addSubview(&crash_view);
@@ -303,6 +309,7 @@ impl BrowserWindow {
             crash_view,
             insecure_view,
             start,
+            project,
             welcome: RefCell::default(),
             private_configuration: OnceCell::new(),
             outline: RefCell::new(outline),
@@ -322,6 +329,7 @@ impl BrowserWindow {
             initial_scroll: Cell::new(Some(state.scroll)),
             theme_fills: [sidebar_fill, page_fill, strip_fill],
             pictures: RefCell::default(),
+            picture_folder: (!is_private).then(|| app.data_directory.join("Pictures")),
             shown_page: Cell::default(),
             page_top: Cell::default(),
             bookmark_manager,
@@ -393,6 +401,7 @@ impl BrowserWindow {
             &self.insecure_view,
             &self.bookmark_manager.view,
             &self.start.view,
+            &self.project.view,
         ] {
             view.setFrame(below);
         }
@@ -531,15 +540,22 @@ impl BrowserWindow {
         self.bookmark_manager.reload(app);
         {
             let library = self.library.borrow();
-            self.pictures
-                .borrow_mut()
-                .retain(|id, _| library.tree().get(*id).is_some());
+            self.pictures.borrow_mut().retain(|id, _| {
+                let remains = library.tree().get(*id).is_some();
+                if let (false, Some(path)) = (remains, self.picture_path(*id)) {
+                    let _ = std::fs::remove_file(path);
+                }
+                remains
+            });
         }
 
         if selection_is_gone {
             self.selected.set(successor);
             self.sidebar.show_selection(app, self);
             self.show_content(app);
+        } else if let Some(project) = self.project.showing() {
+            // Its name or Tees may have changed.
+            self.project.update(app, self, project);
         }
         // Pages can only close after the view stopped showing them.
         let closes_pages = !missing.is_empty();
@@ -873,6 +889,13 @@ impl BrowserWindow {
         if starts && !self.sidebar.is_editing() {
             self.ns.makeFirstResponder(Some(&self.start.search));
         }
+        match kind {
+            Some((id, NodeKind::Project)) => {
+                self.project.update(app, self, id);
+                self.project.view.setHidden(false);
+            },
+            _ => self.project.hide(),
+        }
         let managed = kind
             .map(|(id, _)| id)
             .filter(|id| linktree::bookmarks::is_managed_folder(self.library.borrow().tree(), *id));
@@ -1136,9 +1159,49 @@ impl BrowserWindow {
         self.sidebar_sliding.get()
     }
 
-    /// The picture of a page, for the card of its row.
+    /// The picture of a page, for the card of its row and its project, from this launch or
+    /// an earlier one.
     pub fn picture_of(&self, id: NodeId) -> Option<Retained<objc2_app_kit::NSImage>> {
-        self.pictures.borrow().get(&id).cloned()
+        if let Some(picture) = self.pictures.borrow().get(&id) {
+            return Some(picture.clone());
+        }
+        let path = self.picture_path(id)?;
+        let path = ui::string(path.to_str()?);
+        let image = <objc2_app_kit::NSImage as objc2::AnyThread>::alloc();
+        let picture = objc2_app_kit::NSImage::initWithContentsOfFile(image, &path)?;
+        self.pictures.borrow_mut().insert(id, picture.clone());
+        Some(picture)
+    }
+
+    fn picture_path(&self, id: NodeId) -> Option<std::path::PathBuf> {
+        Some(self.picture_folder.as_ref()?.join(format!("{}.jpg", id.0)))
+    }
+
+    /// Keep a picture for later launches, as a JPEG file.
+    fn save_picture(&self, id: NodeId, picture: &objc2_app_kit::NSImage) {
+        let Some(path) = self.picture_path(id) else {
+            return;
+        };
+        let data = picture
+            .TIFFRepresentation()
+            .and_then(|tiff| objc2_app_kit::NSBitmapImageRep::imageRepWithData(&tiff))
+            .and_then(|bitmap| {
+                // SAFETY: The dictionary of properties may be empty.
+                unsafe {
+                    bitmap.representationUsingType_properties(
+                        objc2_app_kit::NSBitmapImageFileType::JPEG,
+                        &objc2_foundation::NSDictionary::new(),
+                    )
+                }
+            });
+        if let Some(data) = data {
+            if let Some(folder) = path.parent() {
+                let _ = std::fs::create_dir_all(folder);
+            }
+            if let Err(error) = std::fs::write(&path, data.to_vec()) {
+                log::warn!("Could not keep a picture of a page: {error}");
+            }
+        }
     }
 
     /// Keep a small picture of a page, as it stops showing.
@@ -1163,6 +1226,8 @@ impl BrowserWindow {
                 if let (Some(image), Some(window)) = (image, window.upgrade()) {
                     use objc2::Message;
                     window.pictures.borrow_mut().insert(id, image.retain());
+                    window.project.picture_taken(id, image);
+                    window.save_picture(id, image);
                 }
             },
         );

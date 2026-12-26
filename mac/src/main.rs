@@ -51,6 +51,7 @@ mod password_manager;
 mod passwords;
 mod player;
 mod preview;
+mod project_view;
 #[cfg(target_os = "macos")]
 mod run_loop;
 #[cfg(target_os = "macos")]
