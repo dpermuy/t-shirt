@@ -141,10 +141,6 @@ impl BrowserWindow {
 
     pub fn perform(self: &Rc<Self>, app: &App, command: Command) {
         let selected = self.selected.get();
-        let place_in = |id: NodeId| Place {
-            parent: Some(id),
-            index: 0,
-        };
         match command {
             Command::NewProject => self.add_row(
                 app,
@@ -166,7 +162,8 @@ impl BrowserWindow {
             Command::NewTee => self.add_row(app, NodeKind::Page, self.end_of_project(app)),
             Command::NewSubtee => {
                 if let Some(id) = selected {
-                    self.add_row(app, NodeKind::Page, place_in(id));
+                    let place = self.library.borrow().end_of(id);
+                    self.add_row(app, NodeKind::Page, place);
                 }
             },
             Command::NewSideTee => {

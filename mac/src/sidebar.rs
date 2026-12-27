@@ -1096,11 +1096,7 @@ impl Sidebar {
             separate();
         }
         add("New Subtee", true, |app, window, ids| {
-            let place = Place {
-                parent: Some(ids[0]),
-                index: 0,
-            };
-            window.add_row(app, NodeKind::Page, place);
+            add_inside(app, window, ids, NodeKind::Page);
         });
         if node.kind != NodeKind::Project {
             add("New Side Tee", true, |app, window, ids| {
@@ -1240,11 +1236,9 @@ impl Sidebar {
     }
 }
 
+/// Add a row below the ones already inside another.
 fn add_inside(app: &App, window: &Rc<BrowserWindow>, ids: &[NodeId], kind: NodeKind) {
-    let place = Place {
-        parent: Some(ids[0]),
-        index: 0,
-    };
+    let place = window.library.borrow().end_of(ids[0]);
     window.add_row(app, kind, place);
 }
 

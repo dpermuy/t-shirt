@@ -272,6 +272,14 @@ impl Library {
         })
     }
 
+    /// The place after a row's last child, where a new one goes.
+    pub fn end_of(&self, id: NodeId) -> Place {
+        Place {
+            parent: Some(id),
+            index: self.tree.children(Some(id)).len(),
+        }
+    }
+
     /// The last place inside the sibling above a row.
     pub fn place_inside(&self, id: NodeId) -> Option<Place> {
         let place = self.tree.place_of(id)?;
@@ -683,6 +691,16 @@ mod tests {
         library.add(node.clone(), place(Some(parent), 1)).unwrap();
         library.add(node, TOP).unwrap();
         assert_eq!(shape(&library), "X P(A(B(C) X D) E) Q(F)");
+    }
+
+    #[test]
+    fn new_subtees_go_below_the_ones_already_there() {
+        let mut library = library(OUTLINE);
+        for label in ["A", "C", "Q"] {
+            let place = library.end_of(find(&library, label));
+            library.add(Node::named(NodeKind::Page, "N"), place).unwrap();
+        }
+        assert_eq!(shape(&library), "P(A(B(C(N)) D N) E) Q(F N)");
     }
 
     #[test]

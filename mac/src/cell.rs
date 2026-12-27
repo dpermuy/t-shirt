@@ -560,14 +560,8 @@ impl RowCell {
                 },
                 CellAction::Lock => window.sidebar.return_to_locked_page(app, &window, id),
                 CellAction::Add => {
-                    window.add_row(
-                        app,
-                        NodeKind::Page,
-                        linktree::Place {
-                            parent: Some(id),
-                            index: 0,
-                        },
-                    );
+                    let place = window.library.borrow().end_of(id);
+                    window.add_row(app, NodeKind::Page, place);
                 },
                 CellAction::More => {
                     let menu = window.sidebar.row_menu(app, &window, vec![id]);
