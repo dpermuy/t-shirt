@@ -139,7 +139,7 @@ pub struct BrowserWindow {
     insecure_view: Retained<LayoutView>,
     start: crate::start_view::StartView,
     /// What a project shows: its name and its Tees.
-    project: crate::project_view::ProjectView,
+    pub(crate) project: crate::project_view::ProjectView,
     /// The walkthrough of the first start, while it shows.
     welcome: RefCell<Option<Rc<crate::welcome::Welcome>>>,
     /// How the pages of a private window are set up, with a store of cookies and the like of its

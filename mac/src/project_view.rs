@@ -3,9 +3,10 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 //! What a project shows when its row is chosen: its name, and a card for each of its Tees with
-//! a picture of the page, in the manner of the start page.
+//! a picture of the page, in the manner of the start page. A Tee with Tees within it has a badge
+//! that shows them the same way, with a trail above the name back to the project.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use linktree::{NodeId, NodeKind};
@@ -28,7 +29,10 @@ const CARD_WIDTH: f64 = 200.0;
 const GAP: f64 = 24.0;
 /// How tall pictures are for their width, as a window of about 16:10.
 const PICTURE_RATIO: f64 = 0.625;
-const TEXT_HEIGHT: f64 = 44.0;
+/// Room under a picture for two lines of title and one of site.
+const TEXT_HEIGHT: f64 = 62.0;
+/// The tallest a title gets: two lines.
+const TITLE_HEIGHT: f64 = 36.0;
 /// How many lines of a note its card shows.
 const NOTE_LINES: isize = 6;
 
@@ -37,9 +41,13 @@ pub struct ProjectView {
     document: Retained<LayoutView>,
     name: Retained<NSTextField>,
     count: Retained<NSTextField>,
+    /// The Tees above the one shown, up to the project, to go back up to.
+    trail: Retained<NSButton>,
     cards: Rc<RefCell<Vec<Card>>>,
     /// The project shown.
-    shown: std::cell::Cell<Option<NodeId>>,
+    shown: Cell<Option<NodeId>>,
+    /// The Tee of the project whose Tees are shown, if not the project's own.
+    within: Cell<Option<NodeId>>,
 }
 
 /// The card of one Tee of the project.
@@ -53,10 +61,15 @@ struct Card {
     title: Retained<NSTextField>,
     detail: Retained<NSTextField>,
     button: Retained<NSButton>,
+    /// How many Tees are within it, to show them: hidden when there are none.
+    badge: Retained<NSBox>,
+    badge_label: Retained<NSTextField>,
+    badge_button: Retained<NSButton>,
 }
 
 impl Card {
-    fn views(&self) -> [&NSView; 7] {
+    /// Its views, in the order they stack: the badge over the button that opens the Tee.
+    fn views(&self) -> [&NSView; 10] {
         [
             &self.frame,
             &self.picture,
@@ -65,6 +78,9 @@ impl Card {
             &self.title,
             &self.detail,
             &self.button,
+            &self.badge,
+            &self.badge_label,
+            &self.badge_button,
         ]
     }
 
@@ -94,6 +110,23 @@ impl ProjectView {
         name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         document.addSubview(&name);
 
+        let trail = NSButton::new(mtm);
+        trail.setBordered(false);
+        trail.setHidden(true);
+        trail.setAlignment(objc2_app_kit::NSTextAlignment::Left);
+        trail.setLineBreakMode(NSLineBreakMode::ByTruncatingHead);
+        ui::on_action(&trail, move |sender| {
+            let ns_window = sender
+                .downcast_ref::<NSView>()
+                .and_then(|view| view.window());
+            defer(move |app| {
+                if let Some(window) = ns_window.and_then(|ns| app.window_for(&ns)) {
+                    window.project.go_up(app, &window);
+                }
+            });
+        });
+        document.addSubview(&trail);
+
         let count = NSTextField::labelWithString(&ui::string(""), mtm);
         count.setFont(Some(&ui::display_font(13.0, 0.23)));
         count.setTextColor(Some(&crate::theme::accent_text()));
@@ -109,7 +142,7 @@ impl ProjectView {
         let cards: Rc<RefCell<Vec<Card>>> = Rc::default();
         {
             let (scroll, cards) = (view.clone(), cards.clone());
-            let (name, count) = (name.clone(), count.clone());
+            let (name, count, trail) = (name.clone(), count.clone(), trail.clone());
             document.set_layout(move |document| {
                 let visible = scroll.contentSize();
                 let width = (visible.width - 96.0).clamp(0.0, WIDTH);
@@ -118,6 +151,7 @@ impl ProjectView {
                 // As tall as the font's whole line, so a g or y keeps its tail.
                 let height = name.intrinsicContentSize().height.max(80.0).ceil();
                 name.setFrame(rect(left - 3.0, top, width + 3.0, height));
+                trail.setFrame(rect(left, top - 14.0, width, 18.0));
                 count.setFrame(rect(left, top + 118.0, width, 18.0));
                 line.setFrame(rect(left, top + 144.0, width, 1.0));
                 let columns = ((width + GAP) / (CARD_WIDTH + GAP)).floor().max(1.0);
@@ -151,12 +185,40 @@ impl ProjectView {
                         card_width - 24.0,
                         picture_height - 20.0,
                     ));
+                    // Long titles wrap onto a second line, and the site follows the title.
+                    let title_height = card.title.cell().map_or(18.0, |cell| {
+                        cell.cellSizeForBounds(rect(0.0, 0.0, card_width, TITLE_HEIGHT))
+                            .height
+                            .ceil()
+                            .clamp(18.0, TITLE_HEIGHT)
+                    });
                     card.title
-                        .setFrame(rect(x, y + picture_height + 8.0, card_width, 18.0));
-                    card.detail
-                        .setFrame(rect(x, y + picture_height + 26.0, card_width, 16.0));
+                        .setFrame(rect(x, y + picture_height + 8.0, card_width, title_height));
+                    card.detail.setFrame(rect(
+                        x,
+                        y + picture_height + 8.0 + title_height,
+                        card_width,
+                        16.0,
+                    ));
                     card.button
                         .setFrame(rect(x, y, card_width, picture_height + TEXT_HEIGHT));
+                    let badge_width = (card.badge_label.intrinsicContentSize().width + 24.0)
+                        .ceil()
+                        .min(card_width - 16.0);
+                    let badge = rect(
+                        x + card_width - badge_width - 8.0,
+                        y + 8.0,
+                        badge_width,
+                        22.0,
+                    );
+                    card.badge.setFrame(badge);
+                    card.badge_label.setFrame(rect(
+                        badge.origin.x + 10.0,
+                        badge.origin.y + 3.0,
+                        badge_width - 16.0,
+                        16.0,
+                    ));
+                    card.badge_button.setFrame(badge);
                     bottom = y + row_height;
                 }
                 let height = (bottom + 24.0).max(visible.height);
@@ -171,22 +233,65 @@ impl ProjectView {
             document,
             name,
             count,
+            trail,
             cards,
-            shown: std::cell::Cell::new(None),
+            shown: Cell::new(None),
+            within: Cell::new(None),
         }
     }
 
-    /// Show a project as it is now.
+    /// Show a project as it is now, at the Tee within it that was shown last, if it is still
+    /// there.
     pub fn update(&self, app: &App, window: &Rc<BrowserWindow>, project: NodeId) {
         let mtm = app.mtm;
+        let previous = (self.shown.get(), self.within.get());
         let entries: Vec<Entry> = {
             let library = window.library.borrow();
             let tree = library.tree();
-            let Some(node) = tree.get(project) else {
+            let Some(project_node) = tree.get(project) else {
                 return;
             };
+            // The Tees from the one shown up to the project, if it is still within the project.
+            let mut above = Vec::new();
+            let within = self.within.get().filter(|_| previous.0 == Some(project));
+            let mut next = within;
+            while let Some(id) = next {
+                if id == project {
+                    break;
+                }
+                let Some(node) = tree.get(id) else {
+                    above.clear();
+                    break;
+                };
+                above.push(id);
+                next = node.parent;
+                if next.is_none() {
+                    above.clear();
+                }
+            }
+            let shown = above.first().copied().unwrap_or(project);
+            self.within.set(above.first().copied());
+            let node = tree.get(shown).unwrap_or(project_node);
             self.name.setStringValue(&ui::string(node.label()));
-            tree.children(Some(project))
+            let path = std::iter::once(project)
+                .chain(above.iter().skip(1).rev().copied())
+                .filter_map(|id| tree.get(id).map(|node| node.label().to_owned()))
+                .collect::<Vec<_>>();
+            self.trail.setHidden(above.is_empty());
+            if !above.is_empty() {
+                let text = format!("‹  {}", path.join("  ›  "));
+                self.trail.setAttributedTitle(&crate::welcome::styled(
+                    &text,
+                    &ui::display_font(13.0, 0.23),
+                    &crate::theme::secondary(),
+                    0.0,
+                ));
+                self.trail.setToolTip(Some(&ui::string(&format!(
+                    "Back to {}",
+                    path.last().map_or("", String::as_str)
+                ))));
+            }
+            tree.children(Some(shown))
                 .iter()
                 .filter_map(|id| {
                     let node = tree.get(*id)?;
@@ -196,13 +301,13 @@ impl ProjectView {
                         title: node.label().to_owned(),
                         url: node.url.clone(),
                         text: node.text.clone(),
-                        within: library.branch_size(&[*id]).saturating_sub(1),
+                        within: tree.children(Some(*id)).len(),
                     })
                 })
                 .collect()
         };
-        let shown = self.shown.replace(Some(project));
-        let scrolls_to_top = shown != Some(project);
+        self.shown.set(Some(project));
+        let scrolls_to_top = previous != (Some(project), self.within.get());
         self.count.setStringValue(&ui::string(&match entries.len() {
             0 => "No Tees yet".to_owned(),
             1 => "1 Tee".to_owned(),
@@ -246,8 +351,36 @@ impl ProjectView {
         }
     }
 
+    /// Show the Tees within one of the project's Tees.
+    fn open(&self, app: &App, window: &Rc<BrowserWindow>, id: NodeId) {
+        let Some(project) = self.shown.get() else {
+            return;
+        };
+        self.within.set(Some(id));
+        self.update(app, window, project);
+    }
+
+    /// Show the Tees of the Tee above the one shown, or of the project.
+    fn go_up(&self, app: &App, window: &Rc<BrowserWindow>) {
+        let Some(project) = self.shown.get() else {
+            return;
+        };
+        let parent = self.within.get().and_then(|id| {
+            window
+                .library
+                .borrow()
+                .tree()
+                .get(id)
+                .and_then(|node| node.parent)
+        });
+        self.within.set(parent.filter(|parent| *parent != project));
+        self.update(app, window, project);
+    }
+
+    /// Hide the view. The project shows its own Tees when it is chosen again.
     pub fn hide(&self) {
         self.view.setHidden(true);
+        self.within.set(None);
     }
 }
 
@@ -278,7 +411,7 @@ struct Entry {
     title: String,
     url: String,
     text: String,
-    /// How many Tees are within it.
+    /// How many Tees are right within it.
     within: usize,
 }
 
@@ -321,10 +454,13 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
     note.setMaximumNumberOfLines(NOTE_LINES);
     note.setHidden(entry.kind != NodeKind::Note);
 
-    let title = NSTextField::labelWithString(&ui::string(&entry.title), mtm);
+    let title = NSTextField::wrappingLabelWithString(&ui::string(&entry.title), mtm);
     title.setFont(Some(&ui::display_font(14.0, 0.0)));
     title.setTextColor(Some(&crate::theme::foreground()));
-    title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    title.setMaximumNumberOfLines(2);
+    if let Some(cell) = title.cell() {
+        cell.setTruncatesLastVisibleLine(true);
+    }
 
     let site = match entry.kind {
         NodeKind::Page if entry.url.is_empty() => "Start page".to_owned(),
@@ -332,17 +468,7 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
         NodeKind::Note => "Note".to_owned(),
         _ => String::new(),
     };
-    let within = match entry.within {
-        0 => String::new(),
-        1 => "1 Tee within".to_owned(),
-        count => format!("{count} Tees within"),
-    };
-    let detail_text = [site, within]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("  ·  ");
-    let detail = NSTextField::labelWithString(&ui::string(&detail_text), mtm);
+    let detail = NSTextField::labelWithString(&ui::string(&site), mtm);
     detail.setFont(Some(&ui::display_font(12.0, 0.0)));
     detail.setTextColor(Some(&crate::theme::secondary()));
     detail.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -352,6 +478,7 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
     button.setTransparent(true);
     button.setTitle(&ui::string(""));
     button.setToolTip(Some(&ui::string(&entry.title)));
+    title.setToolTip(Some(&ui::string(&entry.title)));
     let id = entry.id;
     ui::on_action(&button, move |sender| {
         let ns_window = sender
@@ -364,6 +491,42 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
         });
     });
 
+    let badge = NSBox::new(mtm);
+    badge.setBoxType(NSBoxType::Custom);
+    badge.setBorderWidth(1.0);
+    badge.setCornerRadius(11.0);
+    badge.setBorderColor(&crate::theme::separator());
+    badge.setFillColor(&crate::theme::background().colorWithAlphaComponent(0.9));
+    let badge_text = match entry.within {
+        1 => "1 Tee  ›".to_owned(),
+        count => format!("{count} Tees  ›"),
+    };
+    let badge_label = NSTextField::labelWithString(&ui::string(&badge_text), mtm);
+    badge_label.setFont(Some(&ui::display_font(11.0, 0.23)));
+    badge_label.setTextColor(Some(&crate::theme::accent_text()));
+    badge_label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    let badge_button = NSButton::new(mtm);
+    badge_button.setBordered(false);
+    badge_button.setTransparent(true);
+    badge_button.setTitle(&ui::string(""));
+    badge_button.setToolTip(Some(&ui::string(&format!(
+        "Show the Tees within {}",
+        entry.title
+    ))));
+    ui::on_action(&badge_button, move |sender| {
+        let ns_window = sender
+            .downcast_ref::<NSView>()
+            .and_then(|view| view.window());
+        defer(move |app| {
+            if let Some(window) = ns_window.and_then(|ns| app.window_for(&ns)) {
+                window.project.open(app, &window, id);
+            }
+        });
+    });
+    for view in [&*badge, &*badge_label, &*badge_button] as [&NSView; 3] {
+        view.setHidden(entry.within == 0);
+    }
+
     Card {
         id,
         frame,
@@ -373,5 +536,8 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
         title,
         detail,
         button,
+        badge,
+        badge_label,
+        badge_button,
     }
 }
