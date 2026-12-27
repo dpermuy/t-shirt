@@ -38,7 +38,13 @@ use crate::ui::{self, LayoutView, rect};
 
 const DEFAULT_SIDEBAR_WIDTH: f64 = 280.0;
 /// How long the sidebar takes to slide in or out, in seconds.
-const SIDEBAR_SLIDE: f64 = 0.22;
+const SIDEBAR_SLIDE: f64 = 0.32;
+/// How long the page area takes to fade from one Tee to another, in seconds.
+const CARD_FADE: f64 = 0.15;
+/// How round the corners of the page area are.
+const CARD_RADIUS: f64 = 8.0;
+/// The space between the page area and the edges of the window.
+const CARD_GAP: f64 = 4.0;
 pub const MIN_SIDEBAR_WIDTH: f64 = 200.0;
 /// The height of the bar across the top of a window whose sidebar is collapsed, with the
 /// window's buttons.
@@ -47,8 +53,8 @@ pub const STRIP_HEIGHT: f64 = 30.0;
 pub const RAIL_WIDTH: f64 = 52.0;
 
 define_class!(
-    /// The split view between the sidebar and the page, whose line between them is drawn in the
-    /// theme's colors, so that it shows in every theme as it should.
+    /// The split view between the sidebar and the page. It draws no line between them, since the
+    /// page area has an outline of its own.
     // SAFETY: The overridden method has no special requirements, and this does not implement
     // `Drop`.
     #[unsafe(super = NSSplitView)]
@@ -59,14 +65,58 @@ define_class!(
 
     impl SplitView {
         #[unsafe(method(drawDividerInRect:))]
-        fn draw_divider(&self, rect: objc2_foundation::NSRect) {
-            crate::theme::background().setFill();
-            objc2_app_kit::NSBezierPath::fillRect(rect);
-            crate::theme::separator().setFill();
-            objc2_app_kit::NSBezierPath::fillRect(rect);
+        fn draw_divider(&self, _: objc2_foundation::NSRect) {}
+    }
+);
+
+define_class!(
+    /// The outline of the page area, which lies over it and leaves the mouse to it.
+    // SAFETY: The overridden methods have no special requirements, and this does not implement
+    // `Drop`.
+    #[unsafe(super = objc2_app_kit::NSView)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "TSCardOutline"]
+    #[ivars = ()]
+    struct CardOutline;
+
+    impl CardOutline {
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _: objc2_foundation::NSRect) {
+            let bounds = self.bounds();
+            // Half a point in, so that the whole line is inside of the view.
+            let line = rect(
+                0.5,
+                0.5,
+                (bounds.size.width - 1.0).max(0.0),
+                (bounds.size.height - 1.0).max(0.0),
+            );
+            let radius = CARD_RADIUS - 0.5;
+            crate::theme::separator().setStroke();
+            objc2_app_kit::NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                line, radius, radius,
+            )
+            .stroke();
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _: objc2_foundation::NSPoint) -> *mut objc2_app_kit::NSView {
+            std::ptr::null_mut()
         }
     }
 );
+
+impl CardOutline {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: This is the right signature for `init`.
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        // The line is drawn again when the size changes, rather than stretched.
+        this.setLayerContentsRedrawPolicy(
+            objc2_app_kit::NSViewLayerContentsRedrawPolicy::DuringViewResize,
+        );
+        this
+    }
+}
 
 define_class!(
     /// A browser window, which does not beep at keys that a page left to it. Pages hear every
@@ -130,7 +180,16 @@ pub struct BrowserWindow {
     sidebar_pane: Retained<NSVisualEffectView>,
     pub sidebar: Sidebar,
     pub page_view: Retained<PageView>,
+    /// The pane next to the sidebar: the page area and the space around it.
     content: Retained<LayoutView>,
+    /// The page area, with rounded corners that clip whatever shows in it.
+    card: Retained<LayoutView>,
+    /// What fills the page area behind what shows in it.
+    card_fill: Retained<objc2_app_kit::NSBox>,
+    card_outline: Retained<CardOutline>,
+    /// What the page area showed last, and whether that was the start page, to fade when it
+    /// shows something else.
+    card_shows: Cell<Option<(Option<NodeId>, bool)>>,
     /// The bar across the top of the window while the sidebar is collapsed.
     strip: Retained<NSVisualEffectView>,
     note: NoteView,
@@ -184,7 +243,7 @@ pub struct BrowserWindow {
     pub bookmark_manager: crate::bookmark_manager::BookmarkManager,
     /// What fills the sidebar and the page pane with the theme's background, in place of the
     /// system's materials.
-    theme_fills: [Retained<objc2_app_kit::NSBox>; 3],
+    theme_fills: [Retained<objc2_app_kit::NSBox>; 4],
 }
 
 /// The editor of a note.
@@ -236,18 +295,34 @@ impl BrowserWindow {
         fill(&effect, &sidebar_fill);
         fill(&effect, &sidebar.view);
 
-        let backdrop = NSVisualEffectView::new(mtm);
-        backdrop.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
-        backdrop.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        // The space around the page area looks like the sidebar, so that they read as one.
+        let sidebar_material = || {
+            let view = NSVisualEffectView::new(mtm);
+            view.setMaterial(NSVisualEffectMaterial::Sidebar);
+            view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+            view.setState(NSVisualEffectState::FollowsWindowActiveState);
+            view
+        };
+        let backdrop = sidebar_material();
         let content = LayoutView::new(mtm);
+        let card = LayoutView::new(mtm);
+        card.setWantsLayer(true);
+        if let Some(layer) = card.layer() {
+            layer.setCornerRadius(CARD_RADIUS);
+            layer.setMasksToBounds(true);
+        }
+        let card_fill = theme_fill(mtm);
+        card_fill.setCornerRadius(CARD_RADIUS);
+        card_fill.setHidden(false);
+        let card_outline = CardOutline::new(mtm);
+        content.addSubview(&card_fill);
+        content.addSubview(&card);
+        content.addSubview(&card_outline);
         let page_fill = theme_fill(mtm);
         fill(&backdrop, &page_fill);
         fill(&backdrop, &content);
         let page_view = PageView::new(mtm);
-        let strip = NSVisualEffectView::new(mtm);
-        strip.setMaterial(NSVisualEffectMaterial::Sidebar);
-        strip.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        strip.setState(NSVisualEffectState::FollowsWindowActiveState);
+        let strip = sidebar_material();
         let strip_fill = theme_fill(mtm);
         fill(&strip, &strip_fill);
         fill(&strip, &sidebar.top_bar);
@@ -256,20 +331,25 @@ impl BrowserWindow {
         let crash_view = crash_view(mtm);
         let insecure_view = crate::insecure_view::new(mtm);
         let start = crate::start_view::StartView::new(mtm);
-        content.addSubview(&start.view);
+        card.addSubview(&start.view);
         let project = crate::project_view::ProjectView::new(mtm);
-        content.addSubview(&project.view);
-        content.addSubview(&page_view);
-        content.addSubview(&note.view);
-        content.addSubview(&crash_view);
-        content.addSubview(&insecure_view);
+        card.addSubview(&project.view);
+        card.addSubview(&page_view);
+        card.addSubview(&note.view);
+        card.addSubview(&crash_view);
+        card.addSubview(&insecure_view);
         let bookmark_manager = crate::bookmark_manager::BookmarkManager::new(mtm);
-        content.addSubview(&bookmark_manager.view);
+        card.addSubview(&bookmark_manager.view);
 
         split.addSubview(&effect);
         split.addSubview(&backdrop);
         // The bar lies across both panes, so that it reads as one with a collapsed sidebar.
         let root = LayoutView::new(mtm);
+        // Shows between the panes, where the split view draws nothing.
+        let between = sidebar_material();
+        let between_fill = theme_fill(mtm);
+        fill(&between, &between_fill);
+        fill(&root, &between);
         root.addSubview(&split);
         root.addSubview(&strip);
         {
@@ -304,6 +384,10 @@ impl BrowserWindow {
             sidebar,
             page_view,
             content,
+            card,
+            card_fill,
+            card_outline,
+            card_shows: Cell::default(),
             strip,
             note,
             crash_view,
@@ -327,7 +411,7 @@ impl BrowserWindow {
             page_pane: backdrop.clone(),
             sidebar_collapsed: Cell::new(state.sidebar_hidden),
             initial_scroll: Cell::new(Some(state.scroll)),
-            theme_fills: [sidebar_fill, page_fill, strip_fill],
+            theme_fills: [sidebar_fill, page_fill, strip_fill, between_fill],
             pictures: RefCell::default(),
             picture_folder: (!is_private).then(|| app.data_directory.join("Pictures")),
             shown_page: Cell::default(),
@@ -391,9 +475,20 @@ impl BrowserWindow {
         });
     }
 
+    /// Put the page area in its pane: next to the sidebar, with a little space on the other
+    /// sides, and under the top bar of a collapsed sidebar.
     fn place_content(&self, size: NSSize) {
-        let top = self.page_top.get();
-        let below = rect(0.0, top, size.width, size.height - top);
+        let top = self.page_top.get().max(CARD_GAP);
+        let card = rect(
+            0.0,
+            top,
+            (size.width - CARD_GAP).max(0.0),
+            (size.height - top - CARD_GAP).max(0.0),
+        );
+        self.card_fill.setFrame(card);
+        self.card.setFrame(card);
+        self.card_outline.setFrame(card);
+        let inside = rect(0.0, 0.0, card.size.width, card.size.height);
         for view in [
             &*self.page_view as &objc2_app_kit::NSView,
             &self.note.view,
@@ -403,10 +498,10 @@ impl BrowserWindow {
             &self.start.view,
             &self.project.view,
         ] {
-            view.setFrame(below);
+            view.setFrame(inside);
         }
         if let Some(welcome) = &*self.welcome.borrow() {
-            welcome.view.setFrame(below);
+            welcome.view.setFrame(inside);
         }
     }
 
@@ -880,6 +975,14 @@ impl BrowserWindow {
                 .is_some_and(|node| node.url.is_empty()),
             Some(_) => false,
         };
+        let shows = (self.selected.get(), is_start);
+        if self
+            .card_shows
+            .replace(Some(shows))
+            .is_some_and(|last| last != shows)
+        {
+            self.fade_card();
+        }
         let starts = is_start && self.start.view.isHidden();
         if is_start {
             self.start.update(app, self);
@@ -924,6 +1027,20 @@ impl BrowserWindow {
         self.update_shield(app);
         if keeps_keyboard {
             self.focus_content();
+        }
+    }
+
+    /// Fade the page area from what it shows now to what it shows after this turn of the run
+    /// loop.
+    fn fade_card(&self) {
+        if ui::reduces_motion() {
+            return;
+        }
+        if let Some(layer) = self.card.layer() {
+            // Fading is what a transition does unless told otherwise.
+            let fade = objc2_quartz_core::CATransition::new();
+            objc2_quartz_core::CAMediaTiming::setDuration(&*fade, CARD_FADE);
+            layer.addAnimation_forKey(&fade, Some(ns_string!("fade")));
         }
     }
 
@@ -1308,9 +1425,7 @@ impl BrowserWindow {
             self.slide_target.set(Some(is_collapsed));
             return;
         }
-        let reduce_motion =
-            objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        if reduce_motion || !self.sidebar_placed.get() {
+        if ui::reduces_motion() || !self.sidebar_placed.get() {
             self.show_sidebar(is_collapsed);
             return;
         }
@@ -1343,11 +1458,8 @@ impl BrowserWindow {
                     false => window.sidebar_width.get(),
                 };
                 let progress = (started.elapsed().as_secs_f64() / SIDEBAR_SLIDE).min(1.0);
-                // Slow at both ends.
-                let eased = match progress < 0.5 {
-                    true => 4.0 * progress.powi(3),
-                    false => 1.0 - (-2.0 * progress + 2.0).powi(3) / 2.0,
-                };
+                // Fast at first, then settling softly.
+                let eased = 1.0 - (1.0 - progress).powi(4);
                 let width = (from + (to - from) * eased).round();
                 window.place_sidebar_edge(width, from.max(to));
                 if progress >= 1.0 {
@@ -1378,9 +1490,6 @@ impl BrowserWindow {
     /// are placed for `layout_width`, so that the edge goes over them.
     fn place_sidebar_edge(&self, width: f64, layout_width: f64) {
         let size = self.split.frame().size;
-        // The split view draws the line between the panes only when asked to, so it is asked at
-        // every step, or the line would stay behind where it was.
-        self.split.setNeedsDisplay(true);
         let divider = self.split.dividerThickness();
         self.sidebar.layout_width.set(layout_width);
         self.sidebar_pane

@@ -521,6 +521,11 @@ mod tests {
     }
 }
 
+/// Whether the system is set to show less motion.
+pub fn reduces_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// Run changes as an animation, as long as `duration` seconds.
 pub fn animate(duration: f64, change: impl FnOnce()) {
     let change = std::cell::Cell::new(Some(change));
