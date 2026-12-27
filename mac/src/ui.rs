@@ -520,3 +520,20 @@ mod tests {
         assert_eq!(font(13.0, 0.4).fontName().to_string(), "ABCArealMono-Bold");
     }
 }
+
+/// Run changes as an animation, as long as `duration` seconds.
+pub fn animate(duration: f64, change: impl FnOnce()) {
+    let change = std::cell::Cell::new(Some(change));
+    let block = block2::RcBlock::new(
+        move |context: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
+            // SAFETY: AppKit passes the context of the group.
+            let context = unsafe { context.as_ref() };
+            context.setDuration(duration);
+            context.setAllowsImplicitAnimation(true);
+            if let Some(change) = change.take() {
+                change();
+            }
+        },
+    );
+    objc2_app_kit::NSAnimationContext::runAnimationGroup_completionHandler(&block, None);
+}

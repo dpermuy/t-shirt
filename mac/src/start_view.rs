@@ -86,6 +86,8 @@ const LINKS: usize = 6;
 /// The widest the column of the page gets.
 const WIDTH: f64 = 640.0;
 const LINK_HEIGHT: f64 = 44.0;
+/// How far the shape behind a link the pointer is on reaches past its text.
+const LINK_PADDING: f64 = 8.0;
 
 pub struct StartView {
     pub view: Retained<LayoutView>,
@@ -178,7 +180,14 @@ impl StartView {
                     let x = left + index as f64 * (column + 40.0);
                     for (row, link) in links.iter().enumerate() {
                         let y = below + 32.0 + row as f64 * LINK_HEIGHT;
-                        link.setFrame(rect(x, y, column, LINK_HEIGHT - 6.0));
+                        // Wider than the text, which is indented back into line, so that the
+                        // shape behind it has room.
+                        link.setFrame(rect(
+                            x - LINK_PADDING,
+                            y - 2.0,
+                            column + LINK_PADDING * 2.0,
+                            LINK_HEIGHT - 2.0,
+                        ));
                         bottom = bottom.max(y + LINK_HEIGHT);
                     }
                 }
@@ -230,6 +239,7 @@ impl StartView {
             &format!("Search {engine} or enter address"),
             &ui::display_font(18.0, 0.0),
             &crate::theme::secondary(),
+            0.0,
         );
         self.search
             .setPlaceholderAttributedString(Some(&placeholder));
@@ -306,13 +316,30 @@ fn link_button(link: Link, mtm: MainThreadMarker) -> Retained<NSButton> {
         &link.title,
         &ui::display_font(14.0, 0.0),
         &crate::theme::foreground(),
+        LINK_PADDING,
     ));
     title.appendAttributedString(&styled(
         &format!("\n{}", link.site),
         &ui::display_font(12.0, 0.0),
         &crate::theme::secondary(),
+        LINK_PADDING,
     ));
     button.setAttributedTitle(&title);
+    // The shape behind a row of the sidebar the pointer is on, here behind the link.
+    button.setWantsLayer(true);
+    if let Some(layer) = button.layer() {
+        layer.setCornerRadius(6.0);
+    }
+    let weak = objc2::rc::Weak::from_retained(&button);
+    ui::on_hover(&button, move |is_on| {
+        let Some(button) = weak.load() else {
+            return;
+        };
+        let color = is_on.then(|| crate::theme::hover().CGColor());
+        if let Some(layer) = button.layer() {
+            layer.setBackgroundColor(color.as_deref());
+        }
+    });
     button.setAlignment(objc2_app_kit::NSTextAlignment::Left);
     button.setToolTip(Some(&ui::string(&link.url)));
     let url = link.url;
@@ -334,8 +361,12 @@ fn styled(
     text: &str,
     font: &NSFont,
     color: &objc2_app_kit::NSColor,
+    indent: f64,
 ) -> Retained<NSAttributedString> {
     let paragraph = objc2_app_kit::NSMutableParagraphStyle::new();
+    paragraph.setFirstLineHeadIndent(indent);
+    paragraph.setHeadIndent(indent);
+    paragraph.setTailIndent(-indent);
     paragraph.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
     paragraph.setLineSpacing(2.0);
     // SAFETY: The keys are constants, and the values have the types that they need.

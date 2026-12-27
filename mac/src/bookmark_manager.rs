@@ -32,6 +32,9 @@ use crate::ui::{self, LayoutView, rect};
 /// What a dragged row carries: its id.
 const ROW_TYPE: &str = "local.t-shirt.bookmark";
 const ROW_HEIGHT: f64 = crate::cell::ROW_HEIGHT;
+/// How far rows are moved in from the edge of the list, past where the shape of a chosen row
+/// starts, so that it takes in the arrows of folders.
+const ROW_INSET: f64 = 12.0;
 
 pub struct Ivars {
     /// The folder that is shown.
@@ -133,6 +136,26 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _: &NSEvent) {
             self.hover(-1);
+        }
+
+        /// Moves the arrow of a folder in from the edge, into the shape of a chosen row.
+        #[unsafe(method(frameOfOutlineCellAtRow:))]
+        fn frame_of_outline_cell(&self, row: isize) -> objc2_foundation::NSRect {
+            // SAFETY: The method takes a row and returns a rectangle.
+            let mut frame: objc2_foundation::NSRect =
+                unsafe { msg_send![super(self), frameOfOutlineCellAtRow: row] };
+            frame.origin.x += ROW_INSET;
+            frame
+        }
+
+        /// Moves what the rows show in by as much as the arrows.
+        #[unsafe(method(frameOfCellAtColumn:row:))]
+        fn frame_of_cell(&self, column: isize, row: isize) -> objc2_foundation::NSRect {
+            // SAFETY: The method takes a column and a row, and returns a rectangle.
+            let mut frame: objc2_foundation::NSRect =
+                unsafe { msg_send![super(self), frameOfCellAtColumn: column, row: row] };
+            frame.origin.x += ROW_INSET;
+            frame
         }
 
         #[unsafe(method(keyDown:))]
@@ -792,7 +815,14 @@ impl BookmarkManager {
                 search.setFrame(rect(right - 330.0, 54.0, 200.0, 24.0));
                 new_folder.setFrame(rect(right - 122.0, 54.0, 28.0, 24.0));
                 import.setFrame(rect(right - 90.0, 54.0, 90.0, 24.0));
-                scroll.setFrame(rect(left, 116.0, inner, (height - 116.0 - 24.0).max(0.0)));
+                // Out to the left by as much as the rows are moved in, so that they stay in
+                // line with the title.
+                scroll.setFrame(rect(
+                    left - ROW_INSET,
+                    116.0,
+                    inner + ROW_INSET,
+                    (height - 116.0 - 24.0).max(0.0),
+                ));
                 if let Some(outline) = scroll.documentView() {
                     let _: () = unsafe { msg_send![&*outline, sizeLastColumnToFit] };
                 }

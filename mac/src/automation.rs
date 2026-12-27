@@ -135,6 +135,34 @@ fn run(app: &App, line: &str) {
                 1,
             );
         },
+        // Tell the views under a point that the pointer came onto them, as the window server
+        // does for a real pointer but not for events made up here.
+        ("hover", [x, y]) => {
+            let point = NSPoint::new(*x, ns_window.frame().size.height - *y);
+            // SAFETY: The event carries no user data.
+            let event = unsafe { NSEvent::enterExitEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_trackingNumber_userData(
+                NSEventType::MouseEntered,
+                point,
+                flags,
+                NSProcessInfo::processInfo().systemUptime(),
+                ns_window.windowNumber(),
+                None,
+                0,
+                0,
+                std::ptr::null_mut(),
+            ) };
+            let mut view = ns_window.contentView().and_then(|view| view.hitTest(point));
+            while let (Some(current), Some(event)) = (view, event.as_deref()) {
+                for area in current.trackingAreas() {
+                    if let Some(owner) = area.owner() {
+                        // SAFETY: Owners of tracking areas take their events.
+                        let _: () = unsafe { objc2::msg_send![&*owner, mouseEntered: event] };
+                    }
+                }
+                // SAFETY: The view is in the window, so its superview is too.
+                view = unsafe { current.superview() };
+            }
+        },
         ("move", [x, y]) => {
             mouse(
                 &ns_app,

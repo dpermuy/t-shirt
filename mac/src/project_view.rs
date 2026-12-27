@@ -63,13 +63,17 @@ struct Card {
     button: Retained<NSButton>,
     /// How many Tees are within it, to show them: hidden when there are none.
     badge: Retained<NSBox>,
+    /// The badge in the accent's colors, which fades in over it while the pointer is on it.
+    badge_lit: Retained<NSBox>,
     badge_label: Retained<NSTextField>,
     badge_button: Retained<NSButton>,
+    /// Whether the pointer is on the badge, which grows a little then.
+    is_hovered: Rc<Cell<bool>>,
 }
 
 impl Card {
     /// Its views, in the order they stack: the badge over the button that opens the Tee.
-    fn views(&self) -> [&NSView; 10] {
+    fn views(&self) -> [&NSView; 11] {
         [
             &self.frame,
             &self.picture,
@@ -79,6 +83,7 @@ impl Card {
             &self.detail,
             &self.button,
             &self.badge,
+            &self.badge_lit,
             &self.badge_label,
             &self.badge_button,
         ]
@@ -103,6 +108,12 @@ impl ProjectView {
         view.setAutohidesScrollers(true);
         view.setDocumentView(Some(&document));
         view.setHidden(true);
+        // Layered, for sliding between a Tee and the Tees within it, and clipped so that what
+        // slides stays off the sidebar.
+        view.setWantsLayer(true);
+        if let Some(layer) = view.layer() {
+            layer.setMasksToBounds(true);
+        }
 
         let name = NSTextField::labelWithString(&ui::string(""), mtm);
         name.setFont(Some(&ui::display_font(64.0, 0.23)));
@@ -211,7 +222,15 @@ impl ProjectView {
                         badge_width,
                         22.0,
                     );
-                    card.badge.setFrame(badge);
+                    let grow = if card.is_hovered.get() { 2.0 } else { 0.0 };
+                    let grown = rect(
+                        badge.origin.x - grow,
+                        badge.origin.y - grow,
+                        badge_width + grow * 2.0,
+                        22.0 + grow * 2.0,
+                    );
+                    card.badge.setFrame(grown);
+                    card.badge_lit.setFrame(grown);
                     card.badge_label.setFrame(rect(
                         badge.origin.x + 10.0,
                         badge.origin.y + 3.0,
@@ -326,6 +345,17 @@ impl ProjectView {
             };
             let card = new_card(app, &entry, mtm);
             card.show_picture(picture.as_deref());
+            let document = objc2::rc::Weak::from_retained(&self.document);
+            let (lit, is_hovered) = (card.badge_lit.clone(), card.is_hovered.clone());
+            ui::on_hover(&card.badge_button, move |is_on| {
+                is_hovered.set(is_on);
+                ui::animate(0.15, || {
+                    lit.setAlphaValue(if is_on { 1.0 } else { 0.0 });
+                    if let Some(document) = document.load() {
+                        document.place_subviews();
+                    }
+                });
+            });
             for view in card.views() {
                 self.document.addSubview(view);
             }
@@ -357,6 +387,7 @@ impl ProjectView {
             return;
         };
         self.within.set(Some(id));
+        self.slide(true);
         self.update(app, window, project);
     }
 
@@ -374,7 +405,36 @@ impl ProjectView {
                 .and_then(|node| node.parent)
         });
         self.within.set(parent.filter(|parent| *parent != project));
+        self.slide(false);
         self.update(app, window, project);
+    }
+
+    /// Slide what changes next in: from the right going into a Tee, from the left coming back.
+    fn slide(&self, from_right: bool) {
+        use objc2_quartz_core::{
+            CAMediaTiming, CAMediaTimingFunction, CATransition, kCAMediaTimingFunctionEaseOut,
+            kCATransitionFromLeft, kCATransitionFromRight, kCATransitionPush,
+        };
+        let Some(layer) = self.view.layer() else {
+            return;
+        };
+        // SAFETY: The constants are AppKit's own.
+        let (kind, side, timing) = unsafe {
+            (
+                kCATransitionPush,
+                match from_right {
+                    true => kCATransitionFromRight,
+                    false => kCATransitionFromLeft,
+                },
+                kCAMediaTimingFunctionEaseOut,
+            )
+        };
+        let transition = CATransition::animation();
+        transition.setType(kind);
+        transition.setSubtype(Some(side));
+        transition.setDuration(0.28);
+        transition.setTimingFunction(Some(&CAMediaTimingFunction::functionWithName(timing)));
+        layer.addAnimation_forKey(&transition, Some(&ui::string("slide")));
     }
 
     /// Hide the view. The project shows its own Tees when it is chosen again.
@@ -523,7 +583,14 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
             }
         });
     });
-    for view in [&*badge, &*badge_label, &*badge_button] as [&NSView; 3] {
+    let badge_lit = NSBox::new(mtm);
+    badge_lit.setBoxType(NSBoxType::Custom);
+    badge_lit.setBorderWidth(1.0);
+    badge_lit.setCornerRadius(12.0);
+    badge_lit.setBorderColor(&crate::theme::accent_line());
+    badge_lit.setFillColor(&crate::theme::selection());
+    badge_lit.setAlphaValue(0.0);
+    for view in [&*badge, &*badge_lit, &*badge_label, &*badge_button] as [&NSView; 4] {
         view.setHidden(entry.within == 0);
     }
 
@@ -537,7 +604,9 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
         detail,
         button,
         badge,
+        badge_lit,
         badge_label,
         badge_button,
+        is_hovered: Rc::default(),
     }
 }

@@ -22,7 +22,7 @@ use objc2_foundation::{NSAttributedString, NSDictionary, NSString, NSURL};
 
 use crate::app::App;
 use crate::run_loop::defer;
-use crate::ui::{self, LayoutView, rect};
+use crate::ui::{self, LayoutView, animate, rect};
 use crate::window::BrowserWindow;
 
 /// How many steps there are.
@@ -1344,23 +1344,6 @@ impl PermissionRow {
         self.status.setHidden(!is_allowed);
         self.done.setHidden(!is_allowed);
     }
-}
-
-/// Run changes as an animation, as long as `duration` seconds.
-fn animate(duration: f64, change: impl FnOnce()) {
-    let change = Cell::new(Some(change));
-    let block = block2::RcBlock::new(
-        move |context: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
-            // SAFETY: AppKit passes the context of the group.
-            let context = unsafe { context.as_ref() };
-            context.setDuration(duration);
-            context.setAllowsImplicitAnimation(true);
-            if let Some(change) = change.take() {
-                change();
-            }
-        },
-    );
-    objc2_app_kit::NSAnimationContext::runAnimationGroup_completionHandler(&block, None);
 }
 
 /// Let a view come in: fade it in and up a little.
