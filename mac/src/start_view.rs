@@ -157,7 +157,8 @@ impl StartView {
                 let width = (size.width - 96.0).clamp(0.0, WIDTH);
                 let left = ((size.width - width) / 2.0).round();
                 let top = (size.height * 0.16).clamp(40.0, 140.0).round();
-                name.setFrame(rect(left - 3.0, top, width, 80.0));
+                let height = name.intrinsicContentSize().height.max(80.0).ceil();
+                name.setFrame(rect(left - 3.0, top, width, height));
                 search.setFrame(rect(left, top + 112.0, width, 26.0));
                 line.setFrame(rect(left, top + 144.0, width, 1.0));
                 let lists = lists.borrow();

@@ -115,7 +115,9 @@ impl ProjectView {
                 let width = (visible.width - 96.0).clamp(0.0, WIDTH);
                 let left = ((visible.width - width) / 2.0).round();
                 let top = (visible.height * 0.16).clamp(40.0, 140.0).round();
-                name.setFrame(rect(left - 3.0, top, width + 3.0, 80.0));
+                // As tall as the font's whole line, so a g or y keeps its tail.
+                let height = name.intrinsicContentSize().height.max(80.0).ceil();
+                name.setFrame(rect(left - 3.0, top, width + 3.0, height));
                 count.setFrame(rect(left, top + 118.0, width, 18.0));
                 line.setFrame(rect(left, top + 144.0, width, 1.0));
                 let columns = ((width + GAP) / (CARD_WIDTH + GAP)).floor().max(1.0);
