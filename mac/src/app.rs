@@ -169,6 +169,12 @@ impl App {
         let mut settings = self.settings();
         change(&mut settings);
         self.edit(|library| library.set_settings(settings));
+        self.settings_changed();
+        crate::sync::changed(self);
+    }
+
+    /// Follow a change of the settings.
+    pub fn settings_changed(&self) {
         menu::install(self);
         for window in self.windows() {
             window.apply_settings(self);
@@ -457,6 +463,7 @@ fn start(mtm: MainThreadMarker) {
     }
     crate::updater::start();
     crate::ad_blocker::start(&app);
+    crate::sync::start(&app);
     // Tests run while somebody uses the Mac, so they stay in the background.
     if !cfg!(feature = "automation") {
         #[allow(deprecated)] // The replacement does nothing when launched from a terminal.

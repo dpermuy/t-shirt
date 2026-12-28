@@ -24,7 +24,84 @@ use crate::page_view::PageView;
 use crate::run_loop::defer_from_any_thread;
 use crate::ui;
 
+/// Prints what the app logs, so that tests can look for things that must not be there.
+struct Logger;
+
+impl log::Log for Logger {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        eprintln!("{}: {}", record.level(), record.args());
+    }
+
+    fn flush(&self) {}
+}
+
+/// Try the sync without its page in the settings. Prints how each step went.
+fn sync(app: &App, rest: &str) {
+    use linktree::sync::items::Choices;
+
+    use crate::sync;
+
+    fn say<T: std::fmt::Debug>(step: &'static str) -> impl FnOnce(&App, T) {
+        move |_, result| println!("sync {step} {result:?}")
+    }
+    let (step, value) = rest.split_once(' ').unwrap_or((rest, ""));
+    let choices = Choices {
+        settings: value.contains("settings"),
+        themes: value.contains("themes"),
+        shortcuts: value.contains("shortcuts"),
+        sites: value.contains("sites"),
+    };
+    let text = value.to_owned();
+    // Codes are secrets, but a test has to know them.
+    let show = |code: [u8; 16]| linktree::sync::secrets::show_recovery_code(&code);
+    match step {
+        "email" => sync::send_code(text, say("email")),
+        "code" => {
+            let email = text.split(' ').next().unwrap_or_default().to_owned();
+            let code = text.split(' ').nth(1).unwrap_or_default().to_owned();
+            sync::log_in(email, code, say("code"));
+        },
+        "create" => sync::create(text, move |_, code| {
+            println!("sync create {:?}", code.map(show));
+        }),
+        "unlock" => sync::unlock(text, say("unlock")),
+        "recover" => {
+            let (code, password) = text.split_once(' ').unwrap_or_default();
+            match linktree::sync::secrets::read_recovery_code(code) {
+                Some(code) => sync::unlock_with_recovery(code, password.to_owned(), say("recover")),
+                None => println!("sync recover not a code"),
+            }
+        },
+        "begin" => sync::begin(app, choices, say("begin")),
+        "choose" => sync::choose(app, choices),
+        "now" => sync::sync_now(app),
+        "status" => println!("sync status {:?}", sync::status()),
+        "cancel" => sync::cancel(),
+        "password" => sync::change_password(app, text, say("password")),
+        "recovery" => sync::change_recovery_code(app, move |_, code| {
+            println!("sync recovery {:?}", code.map(show));
+        }),
+        "others" => sync::log_out_others(app, text, move |_, code| {
+            println!("sync others {:?}", code.map(show));
+        }),
+        "logout" => sync::log_out(app),
+        "undo" => sync::undo_join(app),
+        "delete" => sync::delete_account(app, say("delete")),
+        "startover" => sync::start_over(false, say("startover")),
+        "finishstartover" => sync::start_over(true, say("finishstartover")),
+        "keep" => sync::keep_data(app, say("keep")),
+        "send" => sync::send_this_macs_data(app),
+        _ => println!("sync what"),
+    }
+}
+
 pub fn start() {
+    let _ = log::set_logger(&Logger);
+    log::set_max_level(log::LevelFilter::Trace);
     std::thread::spawn(|| {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             defer_from_any_thread(move |app| {
@@ -41,6 +118,23 @@ fn run(app: &App, line: &str) {
         .filter_map(|number| number.parse().ok())
         .collect();
     let ns_app = NSApplication::sharedApplication(app.mtm);
+    if command == "sync" {
+        sync(app, rest);
+        return;
+    }
+    if command == "setting" {
+        // Set a setting by its name, or print it.
+        let (name, value) = rest.split_once(' ').unwrap_or((rest, ""));
+        let mut settings = serde_json::to_value(app.settings()).unwrap_or_default();
+        if !value.is_empty() {
+            settings[name] = serde_json::from_str(value).unwrap_or_else(|_| value.into());
+            if let Ok(changed) = serde_json::from_value(settings.clone()) {
+                app.change_settings(|settings| *settings = changed);
+            }
+        }
+        println!("setting {name} {}", settings[name]);
+        return;
+    }
     if command == "reopen" {
         // What clicking the icon in the Dock does when no window is open.
         use objc2_app_kit::NSApplicationDelegate;

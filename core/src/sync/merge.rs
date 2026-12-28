@@ -87,6 +87,8 @@ pub struct Fetched {
     /// Edits with the revisions of their records.
     pub edits: Vec<(Item, Edit, i64)>,
     pub damaged: usize,
+    /// When somebody asked to start over, if they did.
+    pub start_over_at: Option<i64>,
 }
 
 /// What became of the changes that were sent.
@@ -132,6 +134,7 @@ pub fn fetch(server: &dyn Server, key: &SyncKey, state: &SyncState) -> Result<Fe
     let mut fetched = Fetched {
         revision: account.revision,
         server_time: server.now(),
+        start_over_at: account.start_over_at,
         ..Default::default()
     };
     if account.revision == state.fetched {

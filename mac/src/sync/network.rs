@@ -375,6 +375,11 @@ impl Supabase {
         read(&answer)
     }
 
+    /// Log out every other Mac.
+    pub fn end_other_sessions(&self) -> Result<(), ServerError> {
+        log_out(&self.project, &self.access, true)
+    }
+
     fn call(&self, name: &str, arguments: &Value) -> Result<Value, ServerError> {
         self.ask("POST", &format!("/rest/v1/rpc/{name}"), Some(arguments))
     }

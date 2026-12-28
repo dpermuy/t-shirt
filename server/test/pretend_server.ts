@@ -25,7 +25,11 @@ export class PretendServer {
   refresh = new Map<string, string>();
   /** The session that each token belongs to. */
   sessionOf = new Map<string, string>();
+  /** All tokens there ever were. */
+  issued: string[] = [];
   isOffline = false;
+  /** How long it takes to renew a session, in milliseconds. */
+  renewalTime = 0;
   /** Every request, without what it says. */
   requests: string[] = [];
   private marked: Row = {};
@@ -87,6 +91,7 @@ export class PretendServer {
     const [access, refresh] = [`access-${crypto.randomUUID()}`, `refresh-${crypto.randomUUID()}`];
     this.access.set(access, user);
     this.refresh.set(refresh, user);
+    this.issued.push(access, refresh);
     this.sessionOf.set(access, id).set(refresh, id);
     return Response.json({
       access_token: access,
@@ -148,6 +153,7 @@ export class PretendServer {
       return this.session(user.id, body.email);
     }
     if (path === "/auth/v1/token") {
+      await new Promise((done) => setTimeout(done, this.renewalTime));
       const user = this.refresh.get(body.refresh_token);
       if (!user) {
         return Response.json({ error_code: "refresh_token_not_found" }, { status: 400 });
