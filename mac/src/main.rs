@@ -62,6 +62,7 @@ mod start_view;
 #[cfg(target_os = "macos")]
 mod suggestions;
 mod theme;
+mod theme_preview;
 #[cfg(target_os = "macos")]
 mod ui;
 #[cfg(target_os = "macos")]

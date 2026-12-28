@@ -137,7 +137,7 @@ pub fn update(
             let window_ref = window_ref.clone();
             crate::run_loop::defer(move |app| {
                 if let Some(window) = window_ref.upgrade() {
-                    window.sidebar.open_address(app, &window, &chosen);
+                    window.open_suggestion(app, &chosen);
                 }
             });
         });

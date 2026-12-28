@@ -357,7 +357,7 @@ fn link_button(link: Link, mtm: MainThreadMarker) -> Retained<NSButton> {
     button
 }
 
-fn styled(
+pub fn styled(
     text: &str,
     font: &NSFont,
     color: &objc2_app_kit::NSColor,

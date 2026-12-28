@@ -17,10 +17,10 @@ use objc2_app_kit::{
     NSPasteboardWriting, NSSplitView, NSSplitViewDelegate, NSTableColumn, NSTableRowView,
     NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTableViewDropOperation,
     NSTextDelegate, NSTextField, NSTextFieldDelegate, NSTextView, NSTextViewDelegate, NSView,
-    NSWindowDelegate,
+    NSWindow, NSWindowDelegate,
 };
 use objc2_foundation::{
-    NSError, NSNotification, NSObject, NSRange, NSSize, NSString, NSURL, ns_string,
+    NSArray, NSError, NSNotification, NSObject, NSRange, NSSize, NSString, NSURL, ns_string,
 };
 use objc2_uniform_type_identifiers::UTType;
 
@@ -55,6 +55,66 @@ define_class!(
         #[unsafe(method(windowDidEndLiveResize:))]
         fn did_end_live_resize(&self, _: &NSNotification) {
             self.later(|app, _| app.save_windows());
+        }
+
+        #[unsafe(method(windowWillEnterFullScreen:))]
+        fn will_enter_full_screen(&self, _: &NSNotification) {
+            if let Some(window) = self.window() {
+                window.will_enter_full_screen();
+            }
+        }
+
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn did_enter_full_screen(&self, _: &NSNotification) {
+            self.full_screen_ended(true);
+        }
+
+        #[unsafe(method(windowDidFailToEnterFullScreen:))]
+        fn did_fail_to_enter_full_screen(&self, _: &NSWindow) {
+            self.full_screen_ended(false);
+        }
+
+        #[unsafe(method(windowWillExitFullScreen:))]
+        fn will_exit_full_screen(&self, _: &NSNotification) {
+            if let Some(window) = self.window() {
+                window.will_exit_full_screen();
+            }
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn did_exit_full_screen(&self, _: &NSNotification) {
+            self.full_screen_ended(false);
+        }
+
+        #[unsafe(method(windowDidFailToExitFullScreen:))]
+        fn did_fail_to_exit_full_screen(&self, _: &NSWindow) {
+            self.full_screen_ended(true);
+        }
+
+        // The window itself grows into the screen and back, unless there is to be less motion,
+        // when macOS fades instead.
+        #[unsafe(method_id(customWindowsToEnterFullScreenForWindow:))]
+        fn windows_to_enter(&self, window: &NSWindow) -> Option<Retained<NSArray<NSWindow>>> {
+            (!ui::reduces_motion()).then(|| NSArray::from_slice(&[window]))
+        }
+
+        #[unsafe(method_id(customWindowsToExitFullScreenForWindow:))]
+        fn windows_to_exit(&self, window: &NSWindow) -> Option<Retained<NSArray<NSWindow>>> {
+            (!ui::reduces_motion()).then(|| NSArray::from_slice(&[window]))
+        }
+
+        #[unsafe(method(window:startCustomAnimationToEnterFullScreenWithDuration:))]
+        fn animate_enter(&self, _: &NSWindow, duration: f64) {
+            if let Some(window) = self.window() {
+                window.animate_full_screen(true, duration);
+            }
+        }
+
+        #[unsafe(method(window:startCustomAnimationToExitFullScreenWithDuration:))]
+        fn animate_exit(&self, _: &NSWindow, duration: f64) {
+            if let Some(window) = self.window() {
+                window.animate_full_screen(false, duration);
+            }
         }
 
         #[unsafe(method(windowDidMove:))]
@@ -94,8 +154,9 @@ define_class!(
         #[unsafe(method(splitView:resizeSubviewsWithOldSize:))]
         fn resize_subviews(&self, split: &NSSplitView, _: NSSize) {
             // While the sidebar slides, the panes are where the slide puts them.
-            if self.window().is_none_or(|window| !window.is_sidebar_sliding()) {
-                split.adjustSubviews();
+            match self.window().filter(|window| window.is_sidebar_sliding()) {
+                Some(window) => window.fill_split(),
+                None => split.adjustSubviews(),
             }
         }
 
@@ -233,8 +294,13 @@ define_class!(
         fn text_did_change(&self, notification: &NSNotification) {
             let field = text_field(notification);
             self.later(move |app, window| {
-                if field.is_some_and(|field| window.sidebar.is_editor(&field)) {
+                let Some(field) = field else {
+                    return;
+                };
+                if window.sidebar.is_editor(&field) {
                     window.sidebar.editor_changed(app, window);
+                } else if window.is_address_bar(&field) {
+                    window.address_bar_changed();
                 }
             });
         }
@@ -248,6 +314,8 @@ define_class!(
                 };
                 if window.sidebar.is_editor(&field) {
                     window.sidebar.editor_left(app, window);
+                } else if window.is_address_bar(&field) {
+                    window.close_address_bar(app, false);
                 } else if window.is_note_title(&field) {
                     window.note_title_changed(app);
                 }
@@ -321,6 +389,13 @@ define_class!(
         #[unsafe(method(textView:doCommandBySelector:))]
         fn note_command(&self, text_view: &NSTextView, command: Sel) -> bool {
             crate::note_text::do_command(text_view, &command.name().to_string_lossy())
+        }
+
+        #[unsafe(method(textViewDidChangeSelection:))]
+        fn note_selection_changed(&self, _: &NSNotification) {
+            if let Some(window) = self.window() {
+                window.note_selection_changed();
+            }
         }
 
         #[unsafe(method(textView:clickedOnLink:atIndex:))]
@@ -415,6 +490,13 @@ impl WindowController {
 
     fn window(&self) -> Option<Rc<BrowserWindow>> {
         self.ivars().borrow().upgrade()
+    }
+
+    fn full_screen_ended(&self, is_full: bool) {
+        if let Some(window) = self.window() {
+            window.full_screen_ended(is_full);
+        }
+        self.later(|app, _| app.save_windows());
     }
 
     fn later(&self, action: impl FnOnce(&App, &Rc<BrowserWindow>) + 'static) {
@@ -557,18 +639,24 @@ impl WindowController {
             return false;
         };
         let is_up = command == sel!(moveUp:);
-        if (is_up || command == sel!(moveDown:)) && window.sidebar.is_editor(&field) {
+        let is_bar = window.is_address_bar(&field);
+        let is_address = is_bar || window.sidebar.is_editor(&field);
+        if (is_up || command == sel!(moveDown:)) && is_address {
             return crate::suggestions::move_selection(!is_up);
         }
         if is_confirmed &&
-            window.sidebar.is_editor(&field) &&
+            is_address &&
             let Some(address) = crate::suggestions::chosen()
         {
-            self.later(move |app, window| window.sidebar.open_address(app, window, &address));
+            self.later(move |app, window| window.open_suggestion(app, &address));
             return true;
         }
         if !is_confirmed && !is_cancelled {
             return false;
+        }
+        if is_bar {
+            self.later(move |app, window| window.close_address_bar(app, is_confirmed));
+            return true;
         }
         if window.sidebar.is_editor(&field) {
             self.later(move |app, window| {

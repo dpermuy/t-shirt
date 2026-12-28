@@ -187,6 +187,20 @@ pub fn on_action(control: &NSControl, action: impl Fn(&AnyObject) + 'static) {
     }
 }
 
+/// Keep `object` for as long as `owner`, for delegates, which their views do not keep.
+pub fn attach(owner: &NSView, object: &AnyObject) {
+    static KEY: u8 = 0;
+    // SAFETY: The key is unique to this function, and the association retains the object.
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            (owner as *const NSView).cast_mut().cast(),
+            (&raw const KEY).cast(),
+            (object as *const AnyObject).cast_mut().cast(),
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+        );
+    }
+}
+
 /// A button without a border that shows one of Apple's icons.
 pub fn icon_button(
     name: &str,
@@ -363,6 +377,11 @@ fn pasteboard_contents(pasteboard: &NSPasteboard) -> PasteboardContents {
 }
 
 pub fn copy_text(text: &str) {
+    // Tests leave the clipboard of whoever uses the Mac alone.
+    if cfg!(feature = "automation") {
+        println!("copied {text:?}");
+        return;
+    }
     let pasteboard = NSPasteboard::generalPasteboard();
     pasteboard.clearContents();
     // SAFETY: The constant is always there.
@@ -528,12 +547,34 @@ pub fn reduces_motion() -> bool {
 
 /// Run changes as an animation, as long as `duration` seconds.
 pub fn animate(duration: f64, change: impl FnOnce()) {
+    animate_with(duration, None, change);
+}
+
+/// Run changes as an animation that starts fast and settles softly, or at once if the system is
+/// set to show less motion.
+pub fn glide(duration: f64, change: impl FnOnce()) {
+    if reduces_motion() {
+        return change();
+    }
+    let timing =
+        objc2_quartz_core::CAMediaTimingFunction::functionWithControlPoints(0.16, 1.0, 0.3, 1.0);
+    animate_with(duration, Some(timing), change);
+}
+
+fn animate_with(
+    duration: f64,
+    timing: Option<Retained<objc2_quartz_core::CAMediaTimingFunction>>,
+    change: impl FnOnce(),
+) {
     let change = std::cell::Cell::new(Some(change));
     let block = block2::RcBlock::new(
         move |context: std::ptr::NonNull<objc2_app_kit::NSAnimationContext>| {
             // SAFETY: AppKit passes the context of the group.
             let context = unsafe { context.as_ref() };
             context.setDuration(duration);
+            if let Some(timing) = &timing {
+                context.setTimingFunction(Some(timing));
+            }
             context.setAllowsImplicitAnimation(true);
             if let Some(change) = change.take() {
                 change();

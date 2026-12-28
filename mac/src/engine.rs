@@ -95,6 +95,8 @@ pub enum Event {
     /// The script of `passwords.js` saw somebody log in, as a report that
     /// [`linktree::logins::LoginReport`] reads.
     LoginReported(String),
+    /// Text that somebody selected, from `selection.js`.
+    TextSelected(String),
     /// Whether the page plays something that can be heard, from `media.js`, with the frame that
     /// said so.
     MediaChanged {
@@ -106,6 +108,7 @@ pub enum Event {
 /// What the scripts of the app call to tell it something, in WebKit's world for them.
 const LOGINS_HANDLER: &str = "teeLogins";
 const MEDIA_HANDLER: &str = "teeMedia";
+const SELECTION_HANDLER: &str = "teeSelection";
 
 /// An answer the engine waits for. WebKit insists that every question it asks is answered, so
 /// one that is dropped unanswered gets its fallback.
@@ -711,6 +714,7 @@ define_class!(
             };
             let event = match name.to_string().as_str() {
                 LOGINS_HANDLER => Event::LoginReported(text.to_string()),
+                SELECTION_HANDLER => Event::TextSelected(text.to_string()),
                 MEDIA_HANDLER => Event::MediaChanged {
                     state: text.to_string(),
                     frame,
@@ -816,7 +820,7 @@ impl WebView {
         });
         // SAFETY: Any content controller will do, and the handler has the right method.
         unsafe {
-            for name in [LOGINS_HANDLER, MEDIA_HANDLER] {
+            for name in [LOGINS_HANDLER, MEDIA_HANDLER, SELECTION_HANDLER] {
                 controller.addScriptMessageHandler_contentWorld_name(
                     ProtocolObject::from_ref(&*handler),
                     &WKContentWorld::defaultClientWorld(mtm),

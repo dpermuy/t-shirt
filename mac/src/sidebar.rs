@@ -545,6 +545,7 @@ impl Sidebar {
     pub fn set_has_title_bar(&self, has_title_bar: bool) {
         self.has_title_bar.set(has_title_bar);
         self.view.place_subviews();
+        self.top_bar.place_subviews();
     }
 
     /// Show the current shortcuts when pointing at the buttons.
@@ -840,33 +841,18 @@ impl Sidebar {
         }
     }
 
-    /// Finish the address that is typed with the one visited most that starts with it, selected,
-    /// so that typing goes on over it. Taking text away does not complete it again.
     fn complete_address(&self) {
         let editor = self.editor.borrow();
-        let Some(editor) = editor
+        if let Some(editor) = editor
             .as_ref()
             .filter(|editor| editor.kind == EditKind::Address)
-        else {
-            return;
-        };
-        let text = editor.field.stringValue().to_string();
-        let typed = self.address_typed.replace(text.clone());
-        if text.len() <= typed.len() || !text.starts_with(&typed) {
-            return;
+        {
+            complete_address(
+                &editor.field,
+                &self.address_typed,
+                &self.address_pages.borrow(),
+            );
         }
-        let pages = self.address_pages.borrow();
-        let urls: Vec<&str> = pages.iter().map(|(url, _)| url.as_str()).collect();
-        let Some(completed) = linktree::complete_address(&text, &urls) else {
-            return;
-        };
-        let Some(field_editor) = editor.field.currentEditor() else {
-            return;
-        };
-        editor.field.setStringValue(&ui::string(&completed));
-        let start = text.encode_utf16().count();
-        let length = completed.encode_utf16().count() - start;
-        field_editor.setSelectedRange(objc2_foundation::NSRange::new(start, length));
     }
 
     /// The field lost the focus. Names are kept, as in the Finder, but addresses that were not
@@ -1281,9 +1267,30 @@ impl RowDrag {
     }
 }
 
+/// Finish the address that is typed with the one visited most that starts with it, selected, so
+/// that typing goes on over it. Taking text away does not complete it again.
+pub fn complete_address(field: &NSTextField, typed: &RefCell<String>, pages: &[(String, String)]) {
+    let text = field.stringValue().to_string();
+    let before = typed.replace(text.clone());
+    if text.len() <= before.len() || !text.starts_with(&before) {
+        return;
+    }
+    let urls: Vec<&str> = pages.iter().map(|(url, _)| url.as_str()).collect();
+    let Some(completed) = linktree::complete_address(&text, &urls) else {
+        return;
+    };
+    let Some(editor) = field.currentEditor() else {
+        return;
+    };
+    field.setStringValue(&ui::string(&completed));
+    let start = text.encode_utf16().count();
+    let length = completed.encode_utf16().count() - start;
+    editor.setSelectedRange(objc2_foundation::NSRange::new(start, length));
+}
+
 /// The pages, by address and title, that typing in the address field completes from and suggests:
 /// recent visits, newest first, then bookmarks and Tees.
-fn completion_pages(app: &App, window: &BrowserWindow) -> Vec<(String, String)> {
+pub fn completion_pages(app: &App, window: &BrowserWindow) -> Vec<(String, String)> {
     let mut pages: Vec<(String, String)> = app
         .with_store(|store| store.visits(5000))
         .into_iter()

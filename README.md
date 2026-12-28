@@ -37,6 +37,7 @@ Nothing in the sidebar is lost when you quit. Only the eight pages you used last
 | ⌥L | Fold every branch except this one |
 | ⇧⌘B | Focus mode: show only this project |
 | ⌘S | Show or hide the sidebar |
+| ⌃⌘F | Full screen. Point at the left edge for the sidebar |
 | ⌘D | Bookmark the page |
 | ⇧⌘H / ⇧⌘J | History / downloads |
 | ⌥⌘P | Passwords |
@@ -60,6 +61,8 @@ Every shortcut can be changed in Settings.
   - Sites ask before they use your camera or microphone.
   - Private windows keep nothing.
 - **Notes beside your pages.** Notes support bold, italic, struck-out text, bullets and to-do lists, and live in the tree with the pages they belong to.
+- **Looks how you like it.** Pick one of 20 themes or make your own, and let the desktop show through.
+- **Copies what you select.** Select text on a page or in a note, and it is on the clipboard. You can turn this off in Settings.
 - **Brings your things with you.** Import bookmarks from Safari, Chrome, Firefox, Edge, Brave and Arc, and passwords exported from the Passwords app, Safari, Chrome or Firefox.
 
 ## An example: planning a trip

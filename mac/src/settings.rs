@@ -2,32 +2,35 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! The settings window.
+//! The settings, in the page area of a window.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 use block2::RcBlock;
-use linktree::theme::{CUSTOM_THEME, Colors, CustomTheme, DEFAULT_THEME, Rgb, THEMES};
-use linktree::{Command, SEARCH_ENGINES, Shortcut, Shortcuts};
+use linktree::theme::{CUSTOM_THEME, Colors, CustomTheme, DEFAULT_THEME, LEGIBLE, Rgb, THEMES};
+use linktree::settings::MOST_TRANSPARENT;
+use linktree::{Command, SEARCH_ENGINES, Settings, Shortcut, Shortcuts};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBezierPath, NSButton, NSButtonType, NSColor, NSColorWell,
-    NSControlStateValueOn, NSEvent, NSEventMask, NSEventModifierFlags, NSImage, NSPopUpButton,
-    NSScrollView, NSTabView, NSTabViewItem, NSTextDelegate, NSTextView, NSTextViewDelegate,
-    NSWindow, NSWindowStyleMask,
+    NSApplication, NSBezierPath, NSBox, NSBoxType, NSButton, NSButtonType, NSCellImagePosition,
+    NSColor, NSColorPanel, NSColorWell, NSControlStateValueOn, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSImage, NSPopUpButton, NSScrollView, NSSlider,
+    NSTextDelegate, NSTextField, NSTextView, NSTextViewDelegate, NSWindow,
 };
-use objc2_foundation::{NSNotification, NSObject, NSRect, NSSize, ns_string};
+use objc2_foundation::{NSNotification, NSObject, NSPoint, NSRect, NSSize, ns_string};
 
 use crate::app::App;
 use crate::run_loop::defer;
+use crate::theme_preview::{Look, TILE, WindowPreview};
 use crate::ui::{self, LayoutView, rect};
+use crate::window::tools::{self, Tool, ToolKind};
 
-const WIDTH: f64 = 600.0;
-/// The width of what a tab shows: the tab view leaves a margin on both sides.
-const INNER: f64 = WIDTH - 24.0 - 20.0;
+/// The width of what a tab shows.
+const INNER: f64 = 656.0;
 const LEFT: f64 = 24.0;
 const ROW: f64 = 30.0;
 
@@ -52,7 +55,7 @@ enum SiteList {
 
 thread_local! {
     /// What the Extensions tab says about the filter lists, to update it when they change.
-    static FILTER_STATUS: RefCell<Option<Retained<objc2_app_kit::NSTextField>>> =
+    static FILTER_STATUS: RefCell<Option<Retained<NSTextField>>> =
         const { RefCell::new(None) };
 }
 
@@ -95,22 +98,50 @@ define_class!(
     unsafe impl NSTextViewDelegate for SettingsController {}
 );
 
+/// The tabs of the page, in order.
+const TABS: [(&str, fn(&App) -> Page); 6] = [
+    ("General", general),
+    ("Appearance", appearance),
+    ("Links", links),
+    ("Extensions", extensions),
+    ("Passwords", passwords),
+    ("Shortcuts", shortcuts),
+];
+const APPEARANCE: usize = 1;
+const EXTENSIONS: usize = 3;
+const SHORTCUTS: usize = 5;
+
+/// The height of the row of tabs.
+const TAB_BAR: f64 = 40.0;
+/// The height of tabs that are not longer than the page.
+const HEIGHT: f64 = 440.0;
+
+/// What a tab shows, and how tall that is.
+struct Page {
+    view: Retained<LayoutView>,
+    height: f64,
+}
+
+/// The settings, while they are open.
+struct Open {
+    body: Retained<LayoutView>,
+    scroll: Retained<NSScrollView>,
+    tabs: Vec<Retained<NSButton>>,
+}
+
+thread_local! {
+    static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
+    /// The tab that shows, also the next time the settings open.
+    static TAB: Cell<usize> = const { Cell::new(0) };
+    /// Whether the Appearance tab shows the colors of the custom theme instead of the themes.
+    static IS_EDITING_THEME: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Show the settings at the Extensions tab.
 pub fn show_extensions(app: &App) {
+    TAB.set(EXTENSIONS);
     show(app);
-    if let Some(window) = app
-        .panels
-        .borrow()
-        .iter()
-        .find(|(name, _)| *name == "settings")
-        .map(|(_, window)| window.clone()) &&
-        let Some(tabs) = window
-            .contentView()
-            .and_then(|view| view.subviews().firstObject())
-            .and_then(|view| view.downcast::<NSTabView>().ok())
-    {
-        tabs.selectTabViewItemAtIndex(EXTENSIONS as isize);
-    }
+    rebuild(app, EXTENSIONS);
 }
 
 /// Show what is new about the filter lists, if the settings are open.
@@ -122,52 +153,196 @@ pub fn refresh_extensions(_: &App) {
     });
 }
 
+/// Show the settings in the page area of the front window.
 pub fn show(app: &App) {
-    app.show_panel_window("settings", || create(app, GENERAL));
+    tools::show(app, ToolKind::Settings, |app, _| {
+        let body = create(app);
+        Tool {
+            body,
+            column: Some(INNER - 2.0 * LEFT),
+            focus: None,
+        }
+    });
 }
 
-/// The tabs of the window, in order.
-const GENERAL: usize = 0;
-const EXTENSIONS: usize = 3;
-const SHORTCUTS: usize = 5;
+/// The page was closed.
+pub fn closed() {
+    stop_recording(None);
+    IS_EDITING_THEME.set(false);
+    OPEN.set(None);
+    if let Some(mtm) = MainThreadMarker::new() &&
+        NSColorPanel::sharedColorPanelExists(mtm)
+    {
+        NSColorPanel::sharedColorPanel(mtm).orderOut(None);
+    }
+}
 
-/// The height of what each tab shows.
-const HEIGHT: f64 = 440.0;
+fn create(app: &App) -> Retained<LayoutView> {
+    let mtm = app.mtm;
+    let body = LayoutView::new(mtm);
+    let tabs: Vec<_> = TABS
+        .iter()
+        .enumerate()
+        .map(|(index, (title, _))| {
+            let button = NSButton::new(mtm);
+            button.setBordered(false);
+            button.setTitle(&ui::string(title));
+            ui::on_action(&button, move |_| {
+                defer(move |app| {
+                    IS_EDITING_THEME.set(false);
+                    rebuild(app, index);
+                });
+            });
+            body.addSubview(&button);
+            button
+        })
+        .collect();
+    let line = NSBox::new(mtm);
+    line.setBoxType(NSBoxType::Custom);
+    line.setBorderWidth(0.0);
+    line.setFillColor(&crate::theme::separator());
+    body.addSubview(&line);
+    let scroll = NSScrollView::new(mtm);
+    scroll.setHasVerticalScroller(true);
+    scroll.setAutohidesScrollers(true);
+    scroll.setDrawsBackground(false);
+    body.addSubview(&scroll);
+    {
+        let (tabs, scroll) = (tabs.clone(), scroll.clone());
+        body.set_layout(move |body| {
+            let NSSize { width, height } = body.frame().size;
+            let column = INNER - 2.0 * LEFT;
+            let left = ((width - column) / 2.0).round().max(32.0);
+            let mut x = left;
+            for tab in &tabs {
+                let size = tab.intrinsicContentSize().width.ceil();
+                tab.setFrame(rect(x, 2.0, size, 24.0));
+                x += size + 22.0;
+            }
+            line.setFrame(rect(left, TAB_BAR - 6.0, column.min(width - left), 1.0));
+            scroll.setFrame(rect(0.0, TAB_BAR, width, (height - TAB_BAR).max(0.0)));
+            place_page(&scroll);
+        });
+    }
+    OPEN.set(Some(Open {
+        body: body.clone(),
+        scroll,
+        tabs,
+    }));
+    fill_tab(app);
+    body
+}
 
-fn create(app: &App, tab: usize) -> Retained<NSWindow> {
+/// Put the tab in the middle of the page.
+fn place_page(scroll: &NSScrollView) {
+    let Some(document) = scroll.documentView() else {
+        return;
+    };
+    let width = scroll.contentSize().width;
+    document.setFrameSize(NSSize::new(
+        width.max(INNER),
+        document.frame().size.height,
+    ));
+    if let Some(page) = document.subviews().firstObject() {
+        let left = ((width - INNER) / 2.0).round().max(32.0 - LEFT);
+        page.setFrameOrigin(NSPoint::new(left, 0.0));
+    }
+}
+
+/// Make what the chosen tab shows.
+fn fill_tab(app: &App) {
+    let chosen = TAB.get();
+    let Page { view, height } = TABS[chosen].1(app);
+    OPEN.with_borrow(|open| {
+        let Some(open) = open else {
+            return;
+        };
+        for (index, tab) in open.tabs.iter().enumerate() {
+            let (weight, color) = match index == chosen {
+                true => (0.23, crate::theme::accent_text()),
+                false => (0.0, crate::theme::secondary()),
+            };
+            tab.setAttributedTitle(&crate::start_view::styled(
+                TABS[index].0,
+                &ui::font(13.0, weight),
+                &color,
+                0.0,
+            ));
+        }
+        let document = LayoutView::new(app.mtm);
+        view.setFrame(rect(0.0, 0.0, INNER, height));
+        document.setFrame(rect(0.0, 0.0, INNER, height + 24.0));
+        document.addSubview(&view);
+        open.scroll.setDocumentView(Some(&document));
+        open.body.place_subviews();
+    });
+}
+
+/// Show a tab, or show it again after something changed all of it.
+fn rebuild(app: &App, tab: usize) {
+    let is_same = TAB.replace(tab) == tab;
+    let scroll = OPEN.with_borrow(|open| open.as_ref().map(|open| open.scroll.clone()));
+    let Some(scroll) = scroll else {
+        return;
+    };
+    let place = scroll.contentView().bounds().origin;
+    fill_tab(app);
+    if is_same {
+        scroll.contentView().scrollToPoint(place);
+        scroll.reflectScrolledClipView(&scroll.contentView());
+    }
+}
+
+/// Show a tab, for automation, and with `editor`, the colors of the custom theme.
+#[cfg(feature = "automation")]
+pub fn show_tab_for_test(app: &App, tab: usize, editor: bool) {
+    IS_EDITING_THEME.set(editor);
+    rebuild(app, tab.min(TABS.len() - 1));
+}
+
+fn text(view: &LayoutView, text: &str, top: f64) {
+    let label = ui::label(text, 12.0, view.mtm());
+    label.setTextColor(Some(&crate::theme::secondary()));
+    label.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 16.0));
+    view.addSubview(&label);
+}
+
+fn name(view: &LayoutView, text: &str, top: f64) {
+    let label = ui::label(text, 13.0, view.mtm());
+    label.setTextColor(Some(&crate::theme::foreground()));
+    label.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 18.0));
+    view.addSubview(&label);
+}
+
+/// A checkbox for a setting. Returns where the next line goes.
+fn switch(
+    view: &LayoutView,
+    title: &str,
+    is_on: bool,
+    top: f64,
+    change: fn(&mut Settings, bool),
+) -> f64 {
+    let button = ui::text_button(title, view.mtm(), move |sender| {
+        let is_on = sender
+            .downcast_ref::<NSButton>()
+            .is_some_and(|button| button.state() == NSControlStateValueOn);
+        defer(move |app| app.change_settings(|settings| change(settings, is_on)));
+    });
+    button.setButtonType(NSButtonType::Switch);
+    if is_on {
+        button.setState(NSControlStateValueOn);
+    }
+    button.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 20.0));
+    view.addSubview(&button);
+    top + 30.0
+}
+
+fn general(app: &App) -> Page {
     let mtm = app.mtm;
     let settings = app.settings();
-    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
-    // SAFETY: The window is not released when it closes.
-    let window = unsafe {
-        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            rect(0.0, 0.0, WIDTH, HEIGHT + 60.0),
-            style,
-            NSBackingStoreType::Buffered,
-            false,
-        );
-        window.setReleasedWhenClosed(false);
-        window
-    };
-    window.setTitle(ns_string!("Settings"));
-
-    let text = |view: &LayoutView, text: &str, top: f64| {
-        let label = ui::label(text, 12.0, mtm);
-        label.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        label.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 16.0));
-        view.addSubview(&label);
-    };
-    let name = |view: &LayoutView, text: &str, top: f64| {
-        let label = ui::label(text, 13.0, mtm);
-        label.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 18.0));
-        view.addSubview(&label);
-    };
-
-    // General
-    let general = LayoutView::new(mtm);
-    let mut top = 20.0;
-    name(&general, "Search with", top + 4.0);
+    let view = LayoutView::new(mtm);
+    let mut top = 12.0;
+    name(&view, "Search with", top + 4.0);
     let engines = NSPopUpButton::new(mtm);
     for engine in SEARCH_ENGINES {
         engines.addItemWithTitle(&ui::string(engine.name));
@@ -184,10 +359,10 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         }
     });
     engines.setFrame(rect(INNER - LEFT - 180.0, top, 180.0, 26.0));
-    general.addSubview(&engines);
+    view.addSubview(&engines);
     top += 34.0;
 
-    name(&general, "Pages that stay loaded", top + 4.0);
+    name(&view, "Pages that stay loaded", top + 4.0);
     let awake = NSPopUpButton::new(mtm);
     for count in [2, 4, 8, 16, 32] {
         awake.addItemWithTitle(&ui::string(&count.to_string()));
@@ -205,9 +380,9 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         }
     });
     awake.setFrame(rect(INNER - LEFT - 180.0, top, 80.0, 26.0));
-    general.addSubview(&awake);
+    view.addSubview(&awake);
     text(
-        &general,
+        &view,
         "Other pages sleep to save memory until you select them.",
         top + 32.0,
     );
@@ -224,7 +399,7 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         title_bar.setState(NSControlStateValueOn);
     }
     title_bar.setFrame(rect(LEFT, top, 200.0, 20.0));
-    general.addSubview(&title_bar);
+    view.addSubview(&title_bar);
     top += 30.0;
 
     let bookmarks = ui::text_button("Show Bookmarks in the sidebar", mtm, |sender| {
@@ -238,7 +413,7 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         bookmarks.setState(NSControlStateValueOn);
     }
     bookmarks.setFrame(rect(LEFT, top, 300.0, 20.0));
-    general.addSubview(&bookmarks);
+    view.addSubview(&bookmarks);
     top += 30.0;
 
     let visualizer = ui::text_button("Show a visualizer in the player", mtm, |sender| {
@@ -252,11 +427,24 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         visualizer.setState(NSControlStateValueOn);
     }
     visualizer.setFrame(rect(LEFT, top, 320.0, 20.0));
-    general.addSubview(&visualizer);
-    top += 44.0;
+    view.addSubview(&visualizer);
+    top += 30.0;
+    top = switch(
+        &view,
+        "Copy text as soon as it is selected",
+        settings.copy_selection,
+        top,
+        |settings, is_on| settings.copy_selection = is_on,
+    );
+    text(
+        &view,
+        "On websites and in notes. Never from passwords or boxes that are typed into.",
+        top - 6.0,
+    );
+    top += 30.0;
 
-    name(&general, "New windows open", top + 4.0);
-    let page = objc2_app_kit::NSTextField::new(mtm);
+    name(&view, "New windows open", top + 4.0);
+    let page = NSTextField::new(mtm);
     page.setStringValue(&ui::string(&settings.new_window_page));
     page.setPlaceholderString(Some(&ui::string("The start page")));
     page.setFont(Some(&ui::font(13.0, 0.0)));
@@ -265,7 +453,7 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     }
     ui::on_action(&page, |sender| {
         let text = sender
-            .downcast_ref::<objc2_app_kit::NSTextField>()
+            .downcast_ref::<NSTextField>()
             .map(|field| field.stringValue().to_string())
             .unwrap_or_default();
         defer(move |app| {
@@ -281,132 +469,330 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         });
     });
     page.setFrame(rect(INNER - LEFT - 260.0, top, 260.0, 24.0));
-    general.addSubview(&page);
+    view.addSubview(&page);
     text(
-        &general,
+        &view,
         "An address, or nothing for the start page with your bookmarks and history.",
         top + 32.0,
     );
     top += 74.0;
 
     name(
-        &general,
+        &view,
         &format!("T-Shirt {}", crate::updater::version()),
         top + 4.0,
     );
     let check = ui::text_button("Check for Updates…", mtm, |_| crate::updater::check(true));
     check.setFrame(rect(INNER - LEFT - 186.0, top - 2.0, 186.0, 28.0));
-    general.addSubview(&check);
+    view.addSubview(&check);
     text(
-        &general,
+        &view,
         "T-Shirt also looks for a new version every time it starts.",
         top + 32.0,
     );
-
-    // Appearance
-    let appearance = LayoutView::new(mtm);
-    name(&appearance, "Theme", 24.0);
-    let themes = NSPopUpButton::new(mtm);
-    let names = std::iter::once(DEFAULT_THEME)
-        .chain(THEMES.iter().map(|(name, _)| *name))
-        .chain([CUSTOM_THEME]);
-    for (index, name) in names.enumerate() {
-        themes.addItemWithTitle(&ui::string(name));
-        let colors = match name {
-            DEFAULT_THEME => None,
-            CUSTOM_THEME => Some(settings.custom_theme.colors()),
-            name => Some(Colors::named(name)),
-        };
-        if let Some(item) = themes.itemAtIndex(index as isize) {
-            item.setImage(Some(&swatch(colors.flatten(), name == CUSTOM_THEME)));
-        }
+    Page {
+        view,
+        height: top + 60.0,
     }
+}
+
+fn appearance(app: &App) -> Page {
+    match IS_EDITING_THEME.get() {
+        true => theme_editor(app),
+        false => theme_list(app),
+    }
+}
+
+/// How windows look with a theme and the settings.
+fn look(colors: Option<Colors>, settings: &Settings) -> Look {
+    // The system's own look does not change with the setting, except behind notes.
+    let opacity = match colors {
+        Some(_) => settings.opacity(),
+        None => 1.0,
+    };
+    Look {
+        colors,
+        opacity,
+        is_page_see_through: settings.see_through_pages,
+    }
+}
+
+/// The slider of the window's transparency. `follow` hears about it while it is dragged.
+fn transparency(
+    view: &LayoutView,
+    settings: &Settings,
+    top: f64,
+    follow: impl Fn(u8) + 'static,
+) {
+    let mtm = view.mtm();
+    name(view, "Transparency", top);
+    let amount = ui::label(&format!("{}%", settings.transparency), 13.0, mtm);
+    amount.setTextColor(Some(&crate::theme::secondary()));
+    amount.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+    amount.setFrame(rect(INNER - LEFT - 44.0, top, 44.0, 18.0));
+    view.addSubview(&amount);
+    let slider = NSSlider::new(mtm);
+    slider.setMinValue(0.0);
+    slider.setMaxValue(f64::from(MOST_TRANSPARENT));
+    slider.setDoubleValue(f64::from(settings.transparency));
+    slider.setContinuous(true);
+    // SAFETY: Every view has this property.
+    let _: () = unsafe { msg_send![&*slider, setAccessibilityLabel: ns_string!("Transparency")] };
+    ui::on_action(&slider, move |sender| {
+        let Some(slider) = sender.downcast_ref::<NSSlider>() else {
+            return;
+        };
+        let percent = slider.doubleValue().round() as u8;
+        amount.setStringValue(&ui::string(&format!("{percent}%")));
+        follow(percent);
+        // The windows follow the slider at once. It is saved when it is let go.
+        let is_dragging = NSApplication::sharedApplication(slider.mtm())
+            .currentEvent()
+            .is_some_and(|event| {
+                matches!(
+                    event.r#type(),
+                    NSEventType::LeftMouseDown | NSEventType::LeftMouseDragged
+                )
+            });
+        defer(move |app| match is_dragging {
+            true => {
+                let mut settings = app.settings();
+                settings.transparency = percent;
+                for window in app.windows() {
+                    window.set_transparency(&settings);
+                }
+            },
+            false => app.change_settings(|settings| settings.transparency = percent),
+        });
+    });
+    slider.setFrame(rect(INNER - LEFT - 260.0, top - 2.0, 206.0, 22.0));
+    view.addSubview(&slider);
+}
+
+/// How many themes are next to each other.
+const COLUMNS: usize = 5;
+const TILE_ROW: f64 = 96.0;
+
+/// The themes to choose from, as small windows, and how see-through the window is.
+fn theme_list(app: &App) -> Page {
+    let mtm = app.mtm;
+    let settings = app.settings();
+    let view = LayoutView::new(mtm);
+    let custom = settings.custom_theme.colors();
     let chosen = match settings.theme_colors() {
         Some(_) => settings.theme.as_str(),
         None => DEFAULT_THEME,
     };
-    themes.selectItemWithTitle(&ui::string(chosen));
-    themes.setFrame(rect(INNER - LEFT - 220.0, 20.0, 220.0, 26.0));
-    appearance.addSubview(&themes);
-    text(
-        &appearance,
-        "Colors the sidebar and notes. Sites keep their own colors.",
-        54.0,
-    );
-    let wells = [(); 3].map(|()| NSColorWell::new(mtm));
-    let shown = settings
-        .theme_colors()
-        .or_else(|| settings.custom_theme.colors());
-    show_theme_colors(&wells, shown);
-    for (index, (title, well)) in ["Background", "Foreground", "Accent"]
-        .iter()
-        .zip(&wells)
-        .enumerate()
-    {
-        let top = 96.0 + 40.0 * index as f64;
-        name(&appearance, title, top + 4.0);
-        well.setFrame(rect(INNER - LEFT - 60.0, top, 60.0, 26.0));
-        appearance.addSubview(well);
-    }
-    text(
-        &appearance,
-        "Changing a color makes the theme your own, as Custom.",
-        96.0 + 40.0 * 3.0 + 4.0,
-    );
-    {
-        let wells = wells.clone();
-        ui::on_action(&themes, move |sender| {
-            let Some(name) = sender
-                .downcast_ref::<NSPopUpButton>()
-                .and_then(|button| button.titleOfSelectedItem())
-                .map(|name| name.to_string())
-            else {
-                return;
-            };
-            let wells = wells.clone();
+    let themes = std::iter::once((DEFAULT_THEME, None))
+        .chain(THEMES.iter().map(|(name, _)| (*name, Colors::named(name))))
+        .chain([(CUSTOM_THEME, custom.or_else(|| settings.theme_colors()))]);
+    let space = (INNER - 2.0 * LEFT - TILE.width) / (COLUMNS - 1) as f64;
+    let mut count = 0;
+    for (index, (name, colors)) in themes.enumerate() {
+        count = index + 1;
+        let is_custom = name == CUSTOM_THEME;
+        let button = NSButton::new(mtm);
+        button.setBordered(false);
+        button.setImage(Some(&crate::theme_preview::tile(
+            look(colors, &settings),
+            name == chosen,
+        )));
+        button.setImagePosition(NSCellImagePosition::ImageAbove);
+        let title = if is_custom { "Custom…" } else { name };
+        let (weight, color) = match name == chosen {
+            true => (0.23, crate::theme::foreground()),
+            false => (0.0, crate::theme::secondary()),
+        };
+        button.setAttributedTitle(&crate::start_view::styled(
+            title,
+            &ui::font(11.0, weight),
+            &color,
+            0.0,
+        ));
+        ui::on_action(&button, move |_| {
             defer(move |app| {
                 app.change_settings(|settings| {
-                    if name == CUSTOM_THEME && settings.custom_theme.colors().is_none() {
-                        let from = settings.theme_colors().or_else(|| well_colors(&wells));
-                        settings.custom_theme = from.map(CustomTheme::new).unwrap_or_default();
+                    if is_custom && settings.custom_theme.colors().is_none() {
+                        settings.custom_theme = CustomTheme::new(
+                            settings.theme_colors().unwrap_or(FIRST_CUSTOM),
+                        );
                     }
-                    settings.theme = name;
+                    settings.theme = name.to_owned();
                 });
-                let settings = app.settings();
-                show_theme_colors(
-                    &wells,
-                    settings
-                        .theme_colors()
-                        .or_else(|| settings.custom_theme.colors()),
-                );
+                IS_EDITING_THEME.set(is_custom);
+                rebuild(app, APPEARANCE);
             });
         });
+        let left = LEFT + space * (index % COLUMNS) as f64;
+        let top = 8.0 + TILE_ROW * (index / COLUMNS) as f64;
+        button.setFrame(rect(left.round(), top, TILE.width, TILE_ROW - 6.0));
+        view.addSubview(&button);
     }
-    for well in &wells {
-        let wells = wells.clone();
-        let themes = themes.clone();
-        ui::on_action(well, move |_| {
-            let Some(colors) = well_colors(&wells) else {
-                return;
-            };
-            themes.selectItemWithTitle(&ui::string(CUSTOM_THEME));
-            if let Some(item) = themes.selectedItem() {
-                item.setImage(Some(&swatch(Some(colors), true)));
+    let mut top = 8.0 + TILE_ROW * count.div_ceil(COLUMNS) as f64 + 14.0;
+    transparency(&view, &settings, top, |_| {});
+    text(
+        &view,
+        "With a theme, the desktop shows through the window. Websites stay solid.",
+        top + 24.0,
+    );
+    top += 56.0;
+    top = switch(
+        &view,
+        "See-through notes, projects and start page",
+        settings.see_through_pages,
+        top,
+        |settings, is_on| settings.see_through_pages = is_on,
+    );
+    Page {
+        view,
+        height: top + 10.0,
+    }
+}
+
+/// What a custom theme starts from when no theme is chosen.
+const FIRST_CUSTOM: Colors = Colors {
+    background: Rgb(0x23, 0x38, 0x4a),
+    foreground: Rgb(0xf3, 0xe9, 0xdc),
+    accent: Rgb(0xff, 0x9f, 0x6b),
+};
+
+/// What the editor says about how well the text can be read.
+fn legibility(colors: &Colors) -> String {
+    let contrast = colors.foreground.contrast(colors.background);
+    match contrast >= LEGIBLE {
+        true => format!("Text is easy to read on this background ({contrast:.1}:1)."),
+        false => format!(
+            "Text is close to the background ({contrast:.1}:1), so T-Shirt adjusts it to stay \
+             readable."
+        ),
+    }
+}
+
+/// The colors of the custom theme, with a window that follows them.
+fn theme_editor(app: &App) -> Page {
+    let mtm = app.mtm;
+    let settings = app.settings();
+    let view = LayoutView::new(mtm);
+    let back = ui::icon_button("chevron.left", "Back to Themes", mtm, |_| {
+        defer(|app| {
+            IS_EDITING_THEME.set(false);
+            rebuild(app, APPEARANCE);
+        });
+    });
+    back.setFrame(rect(LEFT - 6.0, 6.0, 24.0, 24.0));
+    view.addSubview(&back);
+    let title = ui::label("Custom Theme", 15.0, mtm);
+    title.setFont(Some(&ui::bold_font(15.0)));
+    title.setTextColor(Some(&crate::theme::foreground()));
+    title.setFrame(rect(LEFT + 24.0, 8.0, 300.0, 20.0));
+    view.addSubview(&title);
+
+    let colors = settings.custom_theme.colors().unwrap_or(FIRST_CUSTOM);
+    let width = INNER - 2.0 * LEFT;
+    let preview = WindowPreview::new(look(Some(colors), &settings), mtm);
+    preview.setFrame(rect(LEFT, 42.0, width, 236.0));
+    view.addSubview(&preview);
+    let reading = ui::label(&legibility(&colors), 12.0, mtm);
+    reading.setTextColor(Some(&crate::theme::secondary()));
+    reading.setFrame(rect(LEFT, 288.0, width, 16.0));
+    view.addSubview(&reading);
+
+    let wells = [(); 3].map(|()| NSColorWell::new(mtm));
+    show_theme_colors(&wells, Some(colors));
+    let fields = [(); 3].map(|()| NSTextField::new(mtm));
+    // What follows a color that changed.
+    let changed: Rc<dyn Fn(Colors)> = {
+        let (preview, fields, wells) = (preview.clone(), fields.clone(), wells.clone());
+        Rc::new(move |colors: Colors| {
+            let all = [colors.background, colors.foreground, colors.accent];
+            for (field, color) in fields.iter().zip(all) {
+                field.setStringValue(&ui::string(&color.hex()));
             }
+            show_theme_colors(&wells, Some(colors));
+            preview.change(|look| look.colors = Some(colors));
+            reading.setStringValue(&ui::string(&legibility(&colors)));
             defer(move |app| {
                 app.change_settings(|settings| {
                     settings.theme = CUSTOM_THEME.to_owned();
                     settings.custom_theme = CustomTheme::new(colors);
                 });
             });
+        })
+    };
+    let mut top = 328.0;
+    let parts = ["Background", "Text", "Accent"];
+    let hexes = [colors.background, colors.foreground, colors.accent].map(Rgb::hex);
+    for (index, title) in parts.into_iter().enumerate() {
+        name(&view, title, top + 4.0);
+        let (well, field) = (&wells[index], &fields[index]);
+        field.setStringValue(&ui::string(&hexes[index]));
+        field.setFont(Some(&ui::font(12.0, 0.0)));
+        // SAFETY: Every view has this property.
+        let _: () = unsafe {
+            msg_send![&**field, setAccessibilityLabel: &*ui::string(&format!("{title}, in hex"))]
+        };
+        if let Some(cell) = field.cell() {
+            cell.setSendsActionOnEndEditing(true);
+        }
+        well.setFrame(rect(INNER - LEFT - 150.0, top, 50.0, 26.0));
+        field.setFrame(rect(INNER - LEFT - 90.0, top + 1.0, 90.0, 24.0));
+        view.addSubview(well);
+        view.addSubview(field);
+        {
+            let (wells, changed) = (wells.clone(), changed.clone());
+            ui::on_action(well, move |_| {
+                if let Some(colors) = well_colors(&wells) {
+                    changed(colors);
+                }
+            });
+        }
+        let (wells, changed) = (wells.clone(), changed.clone());
+        ui::on_action(field, move |sender| {
+            let typed = sender
+                .downcast_ref::<NSTextField>()
+                .and_then(|field| Rgb::parse(&field.stringValue().to_string()));
+            let Some(mut colors) = well_colors(&wells) else {
+                return;
+            };
+            let part = match index {
+                0 => &mut colors.background,
+                1 => &mut colors.foreground,
+                _ => &mut colors.accent,
+            };
+            // What is not a color gives way to the one from before.
+            let before = *part;
+            *part = typed.unwrap_or(before);
+            changed(colors);
         });
+        top += 38.0;
     }
+    top += 10.0;
+    transparency(&view, &settings, top, move |percent| {
+        let opacity = 1.0 - f64::from(percent) / 100.0;
+        preview.change(|look| look.opacity = opacity);
+    });
+    top += 40.0;
+    let done = ui::text_button("Done", mtm, |_| {
+        defer(|app| {
+            IS_EDITING_THEME.set(false);
+            rebuild(app, APPEARANCE);
+        });
+    });
+    done.setFrame(rect(INNER - LEFT - 90.0, top, 90.0, 30.0));
+    view.addSubview(&done);
+    Page {
+        view,
+        height: top + 40.0,
+    }
+}
 
-    // Links
-    let links = LayoutView::new(mtm);
-    name(&links, "Sites that open links in the same Tee", 20.0);
+fn links(app: &App) -> Page {
+    let mtm = app.mtm;
+    let settings = app.settings();
+    let view = LayoutView::new(mtm);
+    name(&view, "Sites that open links in the same Tee", 20.0);
     text(
-        &links,
+        &view,
         "One per line. Use *.example.com to include everything under a site.",
         42.0,
     );
@@ -423,17 +809,26 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     // SAFETY: This is the right signature for `init`.
     let controller: Retained<SettingsController> = unsafe { msg_send![super(controller), init] };
     sites.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
+    // The text view does not keep its delegate.
+    ui::attach(&sites, &controller);
     scroll.setFrame(rect(LEFT, 66.0, INNER - 2.0 * LEFT, HEIGHT - 66.0 - 40.0));
-    links.addSubview(&scroll);
+    view.addSubview(&scroll);
+    Page {
+        view,
+        height: HEIGHT,
+    }
+}
 
-    // Extensions
-    let extensions = LayoutView::new(mtm);
+fn extensions(app: &App) -> Page {
+    let mtm = app.mtm;
+    let settings = app.settings();
+    let view = LayoutView::new(mtm);
     let heading = ui::label("Ad Blocker", 13.0, mtm);
     heading.setFont(Some(&crate::ui::bold_font(13.0)));
     heading.setFrame(rect(LEFT, 20.0, INNER - 2.0 * LEFT, 18.0));
-    extensions.addSubview(&heading);
+    view.addSubview(&heading);
     text(
-        &extensions,
+        &view,
         "Leaves out ads and trackers, with EasyList and EasyPrivacy.",
         42.0,
     );
@@ -448,20 +843,20 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         switch.setState(NSControlStateValueOn);
     }
     switch.setFrame(rect(LEFT, 70.0, 260.0, 20.0));
-    extensions.addSubview(&switch);
+    view.addSubview(&switch);
     let status = ui::label(&crate::ad_blocker::status(), 12.0, mtm);
-    status.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    status.setTextColor(Some(&crate::theme::secondary()));
     status.setFrame(rect(LEFT, 104.0, INNER - 2.0 * LEFT - 150.0, 16.0));
-    extensions.addSubview(&status);
+    view.addSubview(&status);
     FILTER_STATUS.with_borrow_mut(|cell| *cell = Some(status));
     let update = ui::text_button("Update Lists", mtm, |_| {
         defer(crate::ad_blocker::update_lists);
     });
     update.setFrame(rect(INNER - LEFT - 132.0, 98.0, 132.0, 28.0));
-    extensions.addSubview(&update);
-    name(&extensions, "Sites where the ad blocker is off", 146.0);
+    view.addSubview(&update);
+    name(&view, "Sites where the ad blocker is off", 146.0);
     text(
-        &extensions,
+        &view,
         "One per line. The shield in the sidebar adds and removes them.",
         168.0,
     );
@@ -480,11 +875,20 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     let blocker_controller: Retained<SettingsController> =
         unsafe { msg_send![super(blocker_controller), init] };
     off_sites.setDelegate(Some(ProtocolObject::from_ref(&*blocker_controller)));
+    // The text view does not keep its delegate.
+    ui::attach(&off_sites, &blocker_controller);
     scroll.setFrame(rect(LEFT, 192.0, INNER - 2.0 * LEFT, HEIGHT - 192.0 - 40.0));
-    extensions.addSubview(&scroll);
+    view.addSubview(&scroll);
+    Page {
+        view,
+        height: HEIGHT,
+    }
+}
 
-    // Passwords
-    let passwords = LayoutView::new(mtm);
+fn passwords(app: &App) -> Page {
+    let mtm = app.mtm;
+    let settings = app.settings();
+    let view = LayoutView::new(mtm);
     let offer = ui::text_button("Offer to save passwords, and fill them in", mtm, |sender| {
         let is_on = sender
             .downcast_ref::<NSButton>()
@@ -496,13 +900,13 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         offer.setState(NSControlStateValueOn);
     }
     offer.setFrame(rect(LEFT, 20.0, INNER - 2.0 * LEFT, 20.0));
-    passwords.addSubview(&offer);
+    view.addSubview(&offer);
     text(
-        &passwords,
+        &view,
         "They are kept in your keychain, on secure sites only.",
         44.0,
     );
-    name(&passwords, "Saved passwords", 76.0);
+    name(&view, "Saved passwords", 76.0);
     let import = ui::text_button("Import from Passwords…", mtm, |sender| {
         let window = sender
             .downcast_ref::<objc2_app_kit::NSView>()
@@ -512,10 +916,10 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
         }
     });
     import.setFrame(rect(INNER - LEFT - 200.0, 68.0, 200.0, 28.0));
-    passwords.addSubview(&import);
+    view.addSubview(&import);
     let count = crate::passwords::saved(app).len();
     text(
-        &passwords,
+        &view,
         &match count {
             0 => "None yet.".to_owned(),
             1 => "1 saved password, locked with Touch ID or your Mac's password.".to_owned(),
@@ -528,9 +932,9 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     let manage = ui::text_button("Show Passwords…", mtm, |_| {
         defer(crate::password_manager::show);
     });
-    manage.setFrame(rect(LEFT - 6.0, 124.0, 180.0, 28.0));
-    passwords.addSubview(&manage);
-    name(&passwords, "Sites whose passwords are never saved", 286.0);
+    manage.setFrame(rect(LEFT, 124.0, 180.0, 28.0));
+    view.addSubview(&manage);
+    name(&view, "Sites whose passwords are never saved", 176.0);
     let scroll = NSTextView::scrollableTextView(mtm);
     let never = scroll
         .documentView()
@@ -546,26 +950,33 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     let password_controller: Retained<SettingsController> =
         unsafe { msg_send![super(password_controller), init] };
     never.setDelegate(Some(ProtocolObject::from_ref(&*password_controller)));
-    scroll.setFrame(rect(LEFT, 310.0, INNER - 2.0 * LEFT, HEIGHT - 310.0 - 40.0));
-    passwords.addSubview(&scroll);
+    // The text view does not keep its delegate.
+    ui::attach(&never, &password_controller);
+    scroll.setFrame(rect(LEFT, 202.0, INNER - 2.0 * LEFT, HEIGHT - 202.0 - 40.0));
+    view.addSubview(&scroll);
+    Page {
+        view,
+        height: HEIGHT,
+    }
+}
 
-    // Shortcuts
-    let keys = LayoutView::new(mtm);
+fn shortcuts(app: &App) -> Page {
+    let mtm = app.mtm;
+    let settings = app.settings();
+    let view = LayoutView::new(mtm);
     text(
-        &keys,
+        &view,
         "Click a shortcut, then press the new keys. Delete removes it.",
         20.0,
     );
-    let reset = ui::text_button("Use Defaults", mtm, move |_| {
-        // The text view does not keep its delegate, so this closure does.
-        let _ = (&controller, &blocker_controller, &password_controller);
+    let reset = ui::text_button("Use Defaults", mtm, |_| {
         defer(|app| {
             app.change_settings(|settings| settings.shortcuts.clear());
             rebuild(app, SHORTCUTS);
         });
     });
     reset.setFrame(rect(INNER - LEFT - 124.0, HEIGHT - 52.0, 124.0, 28.0));
-    keys.addSubview(&reset);
+    view.addSubview(&reset);
 
     let list = LayoutView::new(mtm);
     let shortcuts = Shortcuts(&settings);
@@ -591,31 +1002,14 @@ fn create(app: &App, tab: usize) -> Retained<NSWindow> {
     list.setFrame(rect(0.0, 0.0, INNER - 2.0 * LEFT - 16.0, row + 4.0));
     let scroll = NSScrollView::new(mtm);
     scroll.setHasVerticalScroller(true);
+    scroll.setDrawsBackground(false);
     scroll.setDocumentView(Some(&list));
     scroll.setFrame(rect(LEFT, 44.0, INNER - 2.0 * LEFT, HEIGHT - 44.0 - 64.0));
-    keys.addSubview(&scroll);
-
-    let tabs = NSTabView::new(mtm);
-    let tabs_and_views = [
-        ("General", general),
-        ("Appearance", appearance),
-        ("Links", links),
-        ("Extensions", extensions),
-        ("Passwords", passwords),
-        ("Shortcuts", keys),
-    ];
-    for (label, view) in tabs_and_views {
-        let item = NSTabViewItem::new();
-        item.setLabel(&ui::string(label));
-        item.setView(Some(&view));
-        tabs.addTabViewItem(&item);
+    view.addSubview(&scroll);
+    Page {
+        view,
+        height: HEIGHT,
     }
-    tabs.selectTabViewItemAtIndex(tab as isize);
-    tabs.setFrame(rect(12.0, 12.0, WIDTH - 24.0, HEIGHT + 36.0));
-    let content = LayoutView::new(mtm);
-    content.addSubview(&tabs);
-    window.setContentView(Some(&content));
-    window
 }
 
 /// A picture of a theme's colors for the list of themes: its background, foreground and accent
@@ -684,22 +1078,6 @@ pub fn well_colors(wells: &[Retained<NSColorWell>; 3]) -> Option<Colors> {
         foreground: rgb(&wells[1])?,
         accent: rgb(&wells[2])?,
     })
-}
-
-/// Show the settings again after something changed all of them.
-fn rebuild(app: &App, tab: usize) {
-    let mut panels = app.panels.borrow_mut();
-    let Some(index) = panels.iter().position(|(name, _)| *name == "settings") else {
-        return;
-    };
-    let (_, old) = panels.remove(index);
-    drop(panels);
-    let frame = old.frame();
-    old.close();
-    let window = create(app, tab);
-    window.setFrame_display(frame, true);
-    app.panels.borrow_mut().push(("settings", window.clone()));
-    window.makeKeyAndOrderFront(None);
 }
 
 fn shortcut_title(shortcut: Option<&Shortcut>) -> String {

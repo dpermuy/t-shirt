@@ -34,6 +34,12 @@ pub struct Settings {
     pub theme: String,
     /// The colors of [`crate::theme::CUSTOM_THEME`].
     pub custom_theme: crate::theme::CustomTheme,
+    /// How see-through the window is with a theme, in percent, up to [`MOST_TRANSPARENT`].
+    pub transparency: u8,
+    /// Whether notes, projects and the start page are see-through like the rest of the window.
+    pub see_through_pages: bool,
+    /// Whether text is copied as soon as it is selected.
+    pub copy_selection: bool,
     /// Whether the folder of bookmarks is a row of the sidebar.
     pub show_bookmarks: bool,
     /// The address that new windows open, or nothing for the start page.
@@ -43,6 +49,9 @@ pub struct Settings {
     /// Whether the walkthrough of the first start was done or skipped.
     pub welcomed: bool,
 }
+
+/// The most see-through that a window can be, in percent, so that its text stays readable.
+pub const MOST_TRANSPARENT: u8 = 60;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -67,6 +76,9 @@ impl Default for Settings {
             never_save_passwords: Vec::new(),
             theme: crate::theme::DEFAULT_THEME.to_owned(),
             custom_theme: crate::theme::CustomTheme::default(),
+            transparency: 0,
+            see_through_pages: true,
+            copy_selection: true,
             show_bookmarks: true,
             new_window_page: String::new(),
             show_visualizer: true,
@@ -76,6 +88,19 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// How opaque the window is, from 0 to 1.
+    pub fn opacity(&self) -> f64 {
+        1.0 - f64::from(self.transparency.min(MOST_TRANSPARENT)) / 100.0
+    }
+
+    /// How opaque what is behind notes, projects and the start page is, from 0 to 1.
+    pub fn page_opacity(&self) -> f64 {
+        match self.see_through_pages {
+            true => self.opacity(),
+            false => 1.0,
+        }
+    }
+
     /// The colors of the chosen theme, or none for the system's.
     pub fn theme_colors(&self) -> Option<crate::theme::Colors> {
         match self.theme.as_str() {
@@ -244,5 +269,18 @@ mod tests {
         assert!(settings.ad_blocker_off_sites.is_empty());
         settings.ad_blocker = false;
         assert!(!settings.blocks_ads_on("news.example.com"));
+    }
+
+    #[test]
+    fn windows_are_opaque_unless_told_otherwise() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!((settings.opacity(), settings.page_opacity()), (1.0, 1.0));
+        settings.transparency = 25;
+        assert_eq!((settings.opacity(), settings.page_opacity()), (0.75, 0.75));
+        settings.see_through_pages = false;
+        assert_eq!(settings.page_opacity(), 1.0);
+        // Never so far that text cannot be read.
+        settings.transparency = 100;
+        assert_eq!(settings.opacity(), 0.4);
     }
 }

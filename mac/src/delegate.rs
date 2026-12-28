@@ -198,6 +198,12 @@ pub fn event(id: WebViewId, event: Event) {
             }
             crate::player::update(app);
         }),
+        Event::TextSelected(text) => with_page(id, move |app, window, node, _| {
+            // Only the page that somebody is looking at.
+            if window.selected_id() == Some(node) && window.tool_kind().is_none() {
+                window.copy_selected(app, &text);
+            }
+        }),
         Event::LoginReported(message) => with_page(id, move |app, window, _, page| {
             if let Some(place) = linktree::logins::FieldPlace::from_message(&message) {
                 crate::passwords::suggest(app, page, place);
@@ -233,6 +239,7 @@ pub fn prepare_page(app: &App, webview: &WebView, url: &Url) {
     // SAFETY: Taking the scripts away is always fine.
     unsafe { controller.removeAllUserScripts() };
     crate::engine::add_script(&controller, MEDIA_SCRIPT, true, true, true);
+    crate::engine::add_script(&controller, SELECTION_SCRIPT, true, true, true);
     crate::engine::add_script(&controller, MEDIA_PAGE_SCRIPT, true, false, true);
     crate::engine::add_script(&controller, BROWSER_PRINT_SCRIPT, true, false, true);
     crate::passwords::prepare_page(webview);
@@ -241,6 +248,7 @@ pub fn prepare_page(app: &App, webview: &WebView, url: &Url) {
 
 /// The script that says whether a page plays something, and what.
 const MEDIA_SCRIPT: &str = include_str!("media.js");
+const SELECTION_SCRIPT: &str = include_str!("selection.js");
 
 /// The script in the page's own world that goes to the previous or next track.
 const MEDIA_PAGE_SCRIPT: &str = include_str!("media_page.js");

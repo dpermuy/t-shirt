@@ -19,7 +19,7 @@ pub mod note;
 pub mod plain_text;
 mod navigation;
 mod outline;
-mod settings;
+pub mod settings;
 mod shortcuts;
 pub mod spectrum;
 pub mod start;

@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! The window of saved passwords: a list to search on the left, the chosen login on the right.
+//! The page of saved passwords: a list to search on the left, the chosen login on the right.
 //! It only opens once the person at the Mac proved they own it, every time, and forgets the
 //! passwords that it read when it closes.
 
@@ -10,18 +10,19 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use linktree::logins::{SavedLogin, is_weak, reused};
+use objc2::MainThreadOnly;
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBox, NSBoxType, NSColor, NSScrollView, NSSearchField, NSSecureTextField,
-    NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSBox, NSBoxType, NSColor, NSScrollView, NSSearchField, NSSecureTextField,
+    NSTextField, NSView, NSWindow,
 };
-use objc2_foundation::{NSNotification, NSSize, ns_string};
+use objc2_foundation::{NSSize, ns_string};
 
 use crate::app::App;
 use crate::run_loop::defer;
 use crate::ui::{self, LayoutView, rect};
+use crate::window::BrowserWindow;
+use crate::window::tools::{self, Tool, ToolKind};
 
 /// The width of the list.
 const LIST_WIDTH: f64 = 300.0;
@@ -46,8 +47,8 @@ enum Mode {
 }
 
 struct Manager {
+    /// The browser window whose page area shows the passwords.
     window: Retained<NSWindow>,
-    _delegate: Retained<ManagerDelegate>,
     search: Retained<NSSearchField>,
     list: Retained<LayoutView>,
     detail: Retained<LayoutView>,
@@ -72,56 +73,31 @@ fn manager() -> Option<Rc<Manager>> {
     MANAGER.with(|manager| manager.borrow().clone())
 }
 
-define_class!(
-    /// Forgets the passwords when the window closes.
-    // SAFETY: NSObject has no subclassing requirements, and this does not implement `Drop`.
-    #[unsafe(super = NSObject)]
-    #[thread_kind = MainThreadOnly]
-    #[name = "TSPasswordManagerDelegate"]
-    struct ManagerDelegate;
-
-    // SAFETY: There are no requirements.
-    unsafe impl NSObjectProtocol for ManagerDelegate {}
-
-    // SAFETY: The method has the right signature.
-    unsafe impl NSWindowDelegate for ManagerDelegate {
-        #[unsafe(method(windowWillClose:))]
-        fn window_will_close(&self, _: &NSNotification) {
-            // Not while the window is still closing.
-            defer(|_| {
-                MANAGER.with(|manager| manager.borrow_mut().take());
-            });
-        }
-    }
-);
-
-impl ManagerDelegate {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(());
-        // SAFETY: This is the right signature for `init`.
-        unsafe { msg_send![super(this), init] }
-    }
+/// The page of passwords was closed: forget them.
+pub fn closed() {
+    MANAGER.with(|manager| manager.borrow_mut().take());
 }
 
-/// Open the window of saved passwords, once the person at the Mac proves they own it.
+/// Open the page of saved passwords, once the person at the Mac proves they own it.
 pub fn show(app: &App) {
     if let Some(manager) = manager() {
         manager.window.makeKeyAndOrderFront(None);
-        return;
+        if app.front_window().is_some_and(|window| std::ptr::eq(&*window.ns, &*manager.window)) {
+            return;
+        }
     }
-    let _ = app;
     if IS_ASKING.replace(true) {
         return;
     }
     crate::auth::authenticate("show your saved passwords", |is_owner| {
         IS_ASKING.set(false);
         if is_owner {
-            defer(open);
+            defer(|app| tools::show(app, ToolKind::Passwords, open));
         }
     });
 }
 
-/// Read the passwords again, if the window is open, after they changed.
+/// Read the passwords again, if the page is open, after they changed.
 pub fn refresh(app: &App) {
     if let Some(manager) = manager() {
         manager.load(app);
@@ -130,29 +106,8 @@ pub fn refresh(app: &App) {
     }
 }
 
-fn open(app: &App) {
+fn open(app: &App, browser: &Rc<BrowserWindow>) -> Tool {
     let mtm = app.mtm;
-    let style = NSWindowStyleMask::Titled
-        | NSWindowStyleMask::Closable
-        | NSWindowStyleMask::Resizable
-        | NSWindowStyleMask::Miniaturizable;
-    // SAFETY: The window is not released when it closes; the manager keeps it until then.
-    let window = unsafe {
-        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            rect(0.0, 0.0, 860.0, 560.0),
-            style,
-            NSBackingStoreType::Buffered,
-            false,
-        );
-        window.setReleasedWhenClosed(false);
-        window
-    };
-    window.setTitle(ns_string!("Passwords"));
-    window.setMinSize(NSSize::new(680.0, 420.0));
-    let delegate = ManagerDelegate::new(mtm);
-    window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-
     let search = NSSearchField::new(mtm);
     search.setPlaceholderString(Some(ns_string!("Search sites and usernames")));
     search.setSendsSearchStringImmediately(true);
@@ -167,7 +122,7 @@ fn open(app: &App) {
     scroll.setDrawsBackground(false);
     scroll.setDocumentView(Some(&list));
     let count = ui::label("", 12.0, mtm);
-    count.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    count.setTextColor(Some(&crate::theme::secondary()));
     let add = ui::text_button("New Login", mtm, |_| {
         if let Some(manager) = manager() {
             manager.is_revealed.set(false);
@@ -186,7 +141,7 @@ fn open(app: &App) {
     let line = NSBox::new(mtm);
     line.setBoxType(NSBoxType::Custom);
     line.setBorderWidth(0.0);
-    line.setFillColor(&NSColor::separatorColor());
+    line.setFillColor(&crate::theme::separator());
     let detail = LayoutView::new(mtm);
     // What the right side shows follows its width, except while something is typed into it.
     detail.set_layout(|_| {
@@ -236,11 +191,9 @@ fn open(app: &App) {
             ));
         });
     }
-    window.setContentView(Some(&content));
 
     let manager = Rc::new(Manager {
-        window: window.clone(),
-        _delegate: delegate,
+        window: browser.ns.clone(),
         search,
         list,
         detail,
@@ -257,15 +210,19 @@ fn open(app: &App) {
     manager.show_list();
     manager.show_detail();
     MANAGER.with(|slot| *slot.borrow_mut() = Some(manager.clone()));
-    window.center();
-    window.makeKeyAndOrderFront(None);
-    window.makeFirstResponder(Some(&manager.search));
     if !manager.missing.borrow().is_empty() {
         defer(|_| {
             if let Some(manager) = self::manager() {
                 manager.ask_to_import();
             }
         });
+    }
+    Tool {
+        body: content,
+        column: None,
+        focus: Some(Retained::into_super(Retained::into_super(Retained::into_super(
+            manager.search.clone(),
+        )))),
     }
 }
 
@@ -367,7 +324,7 @@ impl Manager {
                 fill.setBoxType(NSBoxType::Custom);
                 fill.setBorderWidth(0.0);
                 fill.setCornerRadius(6.0);
-                fill.setFillColor(&NSColor::controlAccentColor().colorWithAlphaComponent(0.22));
+                fill.setFillColor(&crate::theme::selection());
                 fill.setFrame(rect(8.0, top + 2.0, LIST_WIDTH - 16.0, ROW_HEIGHT - 4.0));
                 self.list.addSubview(&fill);
             }
@@ -380,7 +337,7 @@ impl Manager {
                 username => username,
             };
             let username = ui::label(username, 12.0, mtm);
-            username.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            username.setTextColor(Some(&crate::theme::secondary()));
             username.setFrame(rect(20.0, top + 27.0, LIST_WIDTH - 60.0, 16.0));
             self.list.addSubview(&username);
             if entry.is_weak || entry.is_reused {
@@ -430,7 +387,7 @@ impl Manager {
             .and_then(|selected| entries.iter().find(|entry| entry.login == *selected));
         let caption = |text: &str, top: f64| {
             let label = ui::label(text, 12.0, mtm);
-            label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            label.setTextColor(Some(&crate::theme::secondary()));
             label.setFrame(rect(PADDING, top, inner, 16.0));
             self.detail.addSubview(&label);
         };
@@ -504,7 +461,7 @@ impl Manager {
                 15.0,
                 mtm,
             );
-            empty.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            empty.setTextColor(Some(&crate::theme::secondary()));
             empty.setFrame(rect(PADDING, PADDING + 8.0, inner, 20.0));
             self.detail.addSubview(&empty);
             return;
@@ -596,7 +553,7 @@ impl Manager {
                 mtm,
             );
             label.setFont(Some(&ui::font(13.0, 0.0)));
-            label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            label.setTextColor(Some(&crate::theme::secondary()));
             let height = label.sizeThatFits(NSSize::new(inner - 110.0, 200.0)).height;
             label.setFrame(rect(PADDING, top + 20.0, inner - 110.0, height));
             self.detail.addSubview(&label);
@@ -912,7 +869,12 @@ pub fn window_for_test() -> Option<Retained<NSWindow>> {
 #[cfg(feature = "automation")]
 pub fn close_for_test() {
     if let Some(manager) = manager() {
-        manager.window.close();
+        let window = manager.window.clone();
+        defer(move |app| {
+            if let Some(window) = app.window_for(&window) {
+                window.close_tool(app);
+            }
+        });
     }
 }
 

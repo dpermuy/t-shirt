@@ -419,8 +419,25 @@ fn run(app: &App, line: &str) {
         },
         ("pageclick", [x, y]) => {
             if let Some(window) = app.front_window() {
-                window.click_page_for_test(*x, *y);
+                window.click_page_for_test(*x, *y, 1);
             }
+        },
+        ("pagedoubleclick", [x, y]) => {
+            // Selects a word, like a double-click.
+            if let Some(window) = app.front_window() {
+                window.click_page_for_test(*x, *y, 1);
+                window.click_page_for_test(*x, *y, 2);
+            }
+        },
+        ("front", _) => {
+            // Full screen only works for an app in front.
+            ns_app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
+            #[allow(deprecated)] // The replacement waits for the app in front to give way.
+            ns_app.activateIgnoringOtherApps(true);
+            ns_window.makeKeyAndOrderFront(None);
+        },
+        ("transparency", [percent]) => {
+            app.change_settings(|settings| settings.transparency = *percent as u8);
         },
         ("welcomestep", [step]) => {
             if let Some(window) = app.front_window() {
@@ -598,21 +615,13 @@ fn run(app: &App, line: &str) {
                 _ => settings.theme = rest,
             });
         },
-        ("settingstab", [index]) => {
-            let panel = app.panels.borrow().last().map(|(_, window)| window.clone());
-            let tabs = panel
-                .and_then(|window| window.contentView())
-                .and_then(|view| view.subviews().firstObject())
-                .and_then(|view| view.downcast::<objc2_app_kit::NSTabView>().ok());
-            if let Some(tabs) = tabs {
-                tabs.selectTabViewItemAtIndex(*index as isize);
-            }
+        ("settingstab", [index, ..]) => {
+            crate::settings::show_tab_for_test(app, *index as usize, rest.ends_with("editor"));
         },
         ("panelshot", _) => {
-            // The settings or import window, or a dialog.
+            // A dialog, or else the window.
             let sheet = ns_window.attachedSheet();
-            let panel = app.panels.borrow().last().map(|(_, window)| window.clone());
-            let window = sheet.or(panel).unwrap_or(ns_window);
+            let window = sheet.unwrap_or(ns_window);
             println!("shot {}", take_picture(&window, rest));
         },
         ("menu", _) => {

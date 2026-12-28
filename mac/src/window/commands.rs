@@ -78,7 +78,10 @@ impl BrowserWindow {
         let library = self.library.borrow();
         let node = self.selected.get().and_then(|id| library.tree().get(id));
         let is_page = node.is_some_and(|node| node.kind == NodeKind::Page);
+        let shows_page = self.current_page().is_some() && self.tool_kind().is_none();
         match command {
+            // This closes a page of the app, such as the settings.
+            Command::Delete if self.tool_kind().is_some() => true,
             Command::NewSubtee |
             Command::NewSideTee |
             Command::Duplicate |
@@ -94,7 +97,8 @@ impl BrowserWindow {
             Command::MoveRight |
             Command::MoveUp |
             Command::MoveDown => node.is_some(),
-            Command::CopyLink | Command::EditLink | Command::ToggleLinks => is_page,
+            Command::EditLink => is_page || self.uses_address_bar(),
+            Command::CopyLink | Command::ToggleLinks => is_page,
             Command::Reload |
             Command::ForceReload |
             Command::Print |
@@ -103,7 +107,7 @@ impl BrowserWindow {
             Command::FindPrevious |
             Command::ActualSize |
             Command::ZoomIn |
-            Command::ZoomOut => self.current_page().is_some(),
+            Command::ZoomOut => shows_page,
             Command::Back => self.can_traverse(app).0,
             Command::Forward => self.can_traverse(app).1,
             _ => true,
@@ -123,7 +127,7 @@ impl BrowserWindow {
             Command::ToggleHistory => is_open(PanelKind::History),
             Command::ToggleDownloads => is_open(PanelKind::Downloads),
             Command::ToggleFind => is_open(PanelKind::Find),
-            Command::ToggleSidebar => !self.sidebar_collapsed.get(),
+            Command::ToggleSidebar => self.sidebar_place() == super::layout::SidebarPlace::Wide,
             Command::BlockAdsOnSite => self.current_page().is_some_and(|page| {
                 crate::ad_blocker::host_of(&page.webview)
                     .is_some_and(|host| crate::ad_blocker::is_on_for(app, &host))
@@ -228,6 +232,7 @@ impl BrowserWindow {
                 let library = self.library.borrow();
                 ui::copy_text(&markdown::export(library.tree(), &self.targets()));
             },
+            Command::EditLink if self.uses_address_bar() => self.open_address_bar(app),
             Command::EditLink | Command::EditName => {
                 if let Some(id) = selected {
                     self.need_sidebar(app);

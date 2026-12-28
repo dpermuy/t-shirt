@@ -40,8 +40,6 @@ pub struct App {
     pub data_directory: PathBuf,
     /// Goes up whenever a page is shown, to find the one that was used the longest ago.
     clock: Cell<u64>,
-    /// Windows that belong to the app instead of showing the tree: settings and import.
-    pub panels: RefCell<Vec<(&'static str, Retained<NSWindow>)>>,
 }
 
 impl App {
@@ -123,6 +121,7 @@ impl App {
     }
 
     pub fn window_closed(&self, window: &BrowserWindow) {
+        window.drop_tool();
         window.save_note(self);
         // The last window is what the app opens with the next time.
         self.save_windows();
@@ -238,7 +237,7 @@ impl App {
         window.ns.makeKeyAndOrderFront(None);
     }
 
-    /// ⌘W closes the settings and import windows, as they have no Tees to delete.
+    /// ⌘W closes the app's own pages, such as the settings, and windows without Tees.
     pub fn close_panel_window(&self) -> bool {
         let key_window = NSApplication::sharedApplication(self.mtm).keyWindow();
         match key_window.filter(|window| self.window_for(window).is_none()) {
@@ -246,29 +245,10 @@ impl App {
                 window.performClose(None);
                 true
             },
-            None => false,
+            None => self
+                .front_window()
+                .is_some_and(|window| window.close_tool(self)),
         }
-    }
-
-    /// Show the settings or import window, which is made the first time.
-    pub fn show_panel_window(
-        &self,
-        name: &'static str,
-        create: impl FnOnce() -> Retained<NSWindow>,
-    ) {
-        let existing = self
-            .panels
-            .borrow()
-            .iter()
-            .find(|(other, _)| *other == name)
-            .map(|(_, window)| window.clone());
-        let window = existing.unwrap_or_else(|| {
-            let window = create();
-            window.center();
-            self.panels.borrow_mut().push((name, window.clone()));
-            window
-        });
-        window.makeKeyAndOrderFront(None);
     }
 
     fn saved_windows(&self) -> Vec<WindowState> {
@@ -463,7 +443,6 @@ fn start(mtm: MainThreadMarker) {
         configuration: OnceCell::new(),
         data_directory: directory,
         clock: Cell::default(),
-        panels: RefCell::default(),
     });
     let _ = APP.with(|cell| cell.set(app.clone()));
     menu::install(&app);

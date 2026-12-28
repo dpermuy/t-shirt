@@ -9,14 +9,15 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSButton, NSColor, NSModalResponseOK, NSOpenPanel, NSScrollView,
-    NSTextDelegate, NSTextView, NSTextViewDelegate, NSWindow, NSWindowStyleMask,
+    NSButton, NSColor, NSModalResponseOK, NSOpenPanel, NSScrollView,
+    NSTextDelegate, NSTextView, NSTextViewDelegate,
 };
 use objc2_foundation::{NSNotification, NSObject, NSSize, ns_string};
 
 use crate::app::App;
 use crate::run_loop::defer;
 use crate::ui::{self, LayoutView, rect};
+use crate::window::tools::{self, Tool, ToolKind};
 
 const HELP: &str = "\
 # Project
@@ -106,28 +107,10 @@ fn text_view(
 }
 
 pub fn show(app: &App) {
-    let mtm = app.mtm;
-    app.show_panel_window("import", || create(mtm));
+    tools::show(app, ToolKind::Import, |app, _| create(app.mtm));
 }
 
-fn create(mtm: MainThreadMarker) -> Retained<NSWindow> {
-    let style =
-        NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable;
-    // SAFETY: The window is not released when it closes.
-    let window = unsafe {
-        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            rect(0.0, 0.0, 860.0, 560.0),
-            style,
-            NSBackingStoreType::Buffered,
-            false,
-        );
-        window.setReleasedWhenClosed(false);
-        window
-    };
-    window.setTitle(ns_string!("Import Tees"));
-    window.setMinSize(NSSize::new(560.0, 320.0));
-
+fn create(mtm: MainThreadMarker) -> Tool {
     let (source_scroll, source) = text_view(true, mtm);
     source.setFont(Some(&crate::ui::font(12.0, 0.0)));
     let (preview_scroll, preview) = text_view(false, mtm);
@@ -137,12 +120,12 @@ fn create(mtm: MainThreadMarker) -> Retained<NSWindow> {
         12.0,
         mtm,
     );
-    hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    hint.setTextColor(Some(&crate::theme::secondary()));
 
     let text = source.clone();
     let import = ui::text_button("Import", mtm, move |sender| {
         let entries = markdown::parse(&text.string().to_string());
-        let sheet = sender
+        let browser = sender
             .downcast_ref::<objc2_app_kit::NSView>()
             .and_then(|view| view.window());
         defer(move |app| {
@@ -151,8 +134,8 @@ fn create(mtm: MainThreadMarker) -> Retained<NSWindow> {
                 index: 0,
             };
             let added = app.edit(|library| library.add_all(entries, top));
-            if let Some(sheet) = sheet {
-                sheet.close();
+            if let Some(window) = browser.and_then(|browser| app.window_for(&browser)) {
+                window.close_tool(app);
             }
             if let (Ok(ids), Some(window)) = (added, app.front_window()) &&
                 let Some(id) = ids.first()
@@ -161,7 +144,6 @@ fn create(mtm: MainThreadMarker) -> Retained<NSWindow> {
             }
         });
     });
-    import.setKeyEquivalent(ns_string!("\r"));
 
     let controller = ImportController::alloc(mtm).set_ivars(Views {
         source: source.clone(),
@@ -222,17 +204,19 @@ fn create(mtm: MainThreadMarker) -> Retained<NSWindow> {
     view.addSubview(&import);
     view.set_layout(move |view| {
         let size = view.frame().size;
-        let half = (size.width - 48.0) / 2.0;
-        let height = size.height - 108.0;
-        hint.setFrame(rect(16.0, 14.0, size.width - 32.0, 18.0));
-        source_scroll.setFrame(rect(16.0, 42.0, half, height));
-        preview_scroll.setFrame(rect(32.0 + half, 42.0, half, height));
+        let half = (size.width - 80.0) / 2.0;
+        let height = size.height - 90.0;
+        hint.setFrame(rect(32.0, 0.0, size.width - 32.0, 18.0));
+        source_scroll.setFrame(rect(32.0, 28.0, half, height));
+        preview_scroll.setFrame(rect(48.0 + half, 28.0, half, height));
         let bottom = size.height - 46.0;
-        open.setFrame(rect(12.0, bottom, 110.0, 32.0));
-        help.setFrame(rect(122.0, bottom, 130.0, 32.0));
-        import.setFrame(rect(size.width - 172.0, bottom, 160.0, 32.0));
+        open.setFrame(rect(26.0, bottom, 110.0, 32.0));
+        help.setFrame(rect(136.0, bottom, 130.0, 32.0));
+        import.setFrame(rect(size.width - 186.0, bottom, 160.0, 32.0));
     });
-    window.setContentView(Some(&view));
-    window.makeFirstResponder(Some(&source));
-    window
+    Tool {
+        body: view,
+        column: None,
+        focus: Some(Retained::into_super(Retained::into_super(source))),
+    }
 }
