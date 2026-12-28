@@ -689,10 +689,25 @@ impl Sidebar {
         let is_in_project = tree
             .get(tree.root_of(row.id))
             .is_some_and(|root| root.kind == NodeKind::Project);
+        let indent = row.depth.saturating_sub(usize::from(is_in_project));
+        let mut goes_on = Vec::with_capacity(indent);
+        let mut inner = node;
+        while goes_on.len() < indent &&
+            let Some(outer) = inner.parent.and_then(|parent| tree.get(parent))
+        {
+            goes_on.push(tree.children(Some(outer.id)).last() != Some(&inner.id));
+            inner = outer;
+        }
+        goes_on.reverse();
         let content = RowContent {
             node,
-            indent: row.depth.saturating_sub(usize::from(is_in_project)),
+            indent,
+            goes_on,
             has_children: row.has_children,
+            folded: match row.has_children && !row.is_expanded {
+                true => tree.children(Some(row.id)).len(),
+                false => 0,
+            },
             is_expanded: row.is_expanded,
             is_awake: page.is_some(),
             is_loading: page.as_ref().is_some_and(|page| page.is_loading.get()),

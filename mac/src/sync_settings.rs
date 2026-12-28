@@ -546,6 +546,7 @@ impl Builder {
                 defer(move |app| change(app, category, is_on));
             });
             button.setButtonType(NSButtonType::Switch);
+            button.setFont(Some(&ui::font(13.0, 0.0)));
             button.setState(match choices.has(category) {
                 true => NSControlStateValueOn,
                 false => NSControlStateValueOff,
@@ -602,6 +603,7 @@ impl Builder {
                 status,
             });
         });
+        settings::tray(&self.view, 0.0, self.top + 6.0);
         Page {
             view: self.view,
             height: self.top.max(settings::HEIGHT),

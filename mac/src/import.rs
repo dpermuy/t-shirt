@@ -210,9 +210,9 @@ fn create(mtm: MainThreadMarker) -> Tool {
         source_scroll.setFrame(rect(32.0, 28.0, half, height));
         preview_scroll.setFrame(rect(48.0 + half, 28.0, half, height));
         let bottom = size.height - 46.0;
-        open.setFrame(rect(26.0, bottom, 110.0, 32.0));
-        help.setFrame(rect(136.0, bottom, 130.0, 32.0));
-        import.setFrame(rect(size.width - 186.0, bottom, 160.0, 32.0));
+        open.setFrame(rect(32.0, bottom, 110.0, 32.0));
+        help.setFrame(rect(150.0, bottom, 130.0, 32.0));
+        import.setFrame(rect(size.width - 192.0, bottom, 160.0, 32.0));
     });
     Tool {
         body: view,

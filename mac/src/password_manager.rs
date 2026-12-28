@@ -25,7 +25,9 @@ use crate::window::BrowserWindow;
 use crate::window::tools::{self, Tool, ToolKind};
 
 /// The width of the list.
-const LIST_WIDTH: f64 = 300.0;
+const LIST_WIDTH: f64 = 330.0;
+/// Where the list begins, in line with the title of the page.
+const MARGIN: f64 = 32.0;
 const ROW_HEIGHT: f64 = 52.0;
 /// Room around what the right side shows.
 const PADDING: f64 = 32.0;
@@ -176,11 +178,16 @@ fn open(app: &App, browser: &Rc<BrowserWindow>) -> Tool {
         );
         content.set_layout(move |view| {
             let NSSize { width, height } = view.frame().size;
-            search.setFrame(rect(12.0, 12.0, LIST_WIDTH - 24.0, 28.0));
+            search.setFrame(rect(MARGIN, 12.0, LIST_WIDTH - 2.0 * MARGIN, 28.0));
             scroll.setFrame(rect(0.0, 50.0, LIST_WIDTH, height - 50.0 - 44.0));
-            add.setFrame(rect(8.0, height - 38.0, 110.0, 30.0));
-            import.setFrame(rect(118.0, height - 38.0, 90.0, 30.0));
-            count.setFrame(rect(210.0, height - 31.0, LIST_WIDTH - 222.0, 16.0));
+            add.setFrame(rect(MARGIN, height - 40.0, 96.0, 28.0));
+            import.setFrame(rect(MARGIN + 100.0, height - 40.0, 84.0, 28.0));
+            count.setFrame(rect(
+                MARGIN + 188.0,
+                height - 34.0,
+                LIST_WIDTH - 2.0 * MARGIN - 188.0,
+                16.0,
+            ));
             count.setAlignment(objc2_app_kit::NSTextAlignment::Right);
             line.setFrame(rect(LIST_WIDTH, 0.0, 1.0, height));
             detail.setFrame(rect(
@@ -323,14 +330,19 @@ impl Manager {
                 let fill = NSBox::new(mtm);
                 fill.setBoxType(NSBoxType::Custom);
                 fill.setBorderWidth(0.0);
-                fill.setCornerRadius(6.0);
+                fill.setCornerRadius(ui::ROW_RADIUS);
                 fill.setFillColor(&crate::theme::selection());
-                fill.setFrame(rect(8.0, top + 2.0, LIST_WIDTH - 16.0, ROW_HEIGHT - 4.0));
+                fill.setFrame(rect(
+                    MARGIN - 12.0,
+                    top + 2.0,
+                    LIST_WIDTH - 2.0 * (MARGIN - 12.0),
+                    ROW_HEIGHT - 4.0,
+                ));
                 self.list.addSubview(&fill);
             }
             let host = ui::label(&login.host, 13.0, mtm);
             host.setFont(Some(&ui::bold_font(13.0)));
-            host.setFrame(rect(20.0, top + 8.0, LIST_WIDTH - 60.0, 18.0));
+            host.setFrame(rect(MARGIN, top + 8.0, LIST_WIDTH - 2.0 * MARGIN - 20.0, 18.0));
             self.list.addSubview(&host);
             let username = match login.username.as_str() {
                 "" => "No username",
@@ -338,7 +350,12 @@ impl Manager {
             };
             let username = ui::label(username, 12.0, mtm);
             username.setTextColor(Some(&crate::theme::secondary()));
-            username.setFrame(rect(20.0, top + 27.0, LIST_WIDTH - 60.0, 16.0));
+            username.setFrame(rect(
+                MARGIN,
+                top + 27.0,
+                LIST_WIDTH - 2.0 * MARGIN - 20.0,
+                16.0,
+            ));
             self.list.addSubview(&username);
             if entry.is_weak || entry.is_reused {
                 let warning = ui::label("!", 13.0, mtm);
@@ -439,8 +456,8 @@ impl Manager {
             top += 64.0;
             let password = make("Password", password, true, top, true);
             top += 76.0;
-            button("Save", PADDING - 6.0, top, 90.0, Manager::save);
-            button("Cancel", PADDING + 88.0, top, 90.0, |manager| {
+            button("Save", PADDING, top, 90.0, Manager::save);
+            button("Cancel", PADDING + 98.0, top, 90.0, |manager| {
                 manager.mode.set(Mode::Viewing);
                 manager.show_detail();
             });
@@ -472,7 +489,7 @@ impl Manager {
         self.detail.addSubview(&heading);
         button(
             "Open Site",
-            PADDING - 6.0,
+            PADDING,
             PADDING + 38.0,
             100.0,
             |manager| {
@@ -567,11 +584,11 @@ impl Manager {
                 );
             }
             top += 44.0 + height.max(30.0);
-            button("Edit", PADDING - 6.0, top, 90.0, |manager| {
+            button("Edit", PADDING, top, 90.0, |manager| {
                 manager.mode.set(Mode::Editing);
                 manager.show_detail();
             });
-            button("Delete", PADDING + 88.0, top, 90.0, Manager::confirm_delete);
+            button("Delete", PADDING + 98.0, top, 90.0, Manager::confirm_delete);
             return;
         };
         let shown = match self.is_revealed.get() {
@@ -615,11 +632,11 @@ impl Manager {
         note.setFrame(rect(PADDING, top, inner, 14.0));
         self.detail.addSubview(&note);
         top += 40.0;
-        button("Edit", PADDING - 6.0, top, 90.0, |manager| {
+        button("Edit", PADDING, top, 90.0, |manager| {
             manager.mode.set(Mode::Editing);
             manager.show_detail();
         });
-        button("Delete", PADDING + 88.0, top, 90.0, Manager::confirm_delete);
+        button("Delete", PADDING + 98.0, top, 90.0, Manager::confirm_delete);
     }
 
     fn selected_password(&self) -> Option<String> {

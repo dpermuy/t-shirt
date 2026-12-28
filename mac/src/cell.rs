@@ -56,7 +56,7 @@ define_class!(
             let top = (size.height - ROW_HEIGHT).max(0.0);
             let shape = rect(8.0, top + 1.0, size.width - 16.0, ROW_HEIGHT - 2.0);
             crate::theme::selection().setFill();
-            let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, 6.0, 6.0);
+            let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, ui::ROW_RADIUS, ui::ROW_RADIUS);
             path.fill();
             // In a collapsed sidebar, the current row is outlined too, to tell it from the row
             // the pointer is on.
@@ -85,7 +85,12 @@ impl RowBackground {
 pub struct RowContent<'a> {
     pub node: &'a Node,
     pub indent: usize,
+    /// For the row and each row it is within, from the outermost, whether another follows it at
+    /// the same level: where the lines that join sub-Tees go on.
+    pub goes_on: Vec<bool>,
     pub has_children: bool,
+    /// How many rows are right within it and out of sight, as it is folded.
+    pub folded: usize,
     pub is_expanded: bool,
     pub is_awake: bool,
     pub is_loading: bool,
@@ -99,6 +104,7 @@ pub struct RowContent<'a> {
 pub struct Parts {
     node: Cell<Option<NodeId>>,
     indent: Cell<f64>,
+    goes_on: RefCell<Vec<bool>>,
     has_arrow: Cell<bool>,
     is_project: Cell<bool>,
     is_hovered: Cell<bool>,
@@ -111,6 +117,8 @@ pub struct Parts {
     icon: Retained<NSButton>,
     spinner: Retained<NSProgressIndicator>,
     label: Retained<NSTextField>,
+    /// How many rows are folded away in this one.
+    count: Retained<NSTextField>,
     /// Shows that the page plays sound or video, and pauses or plays it.
     media: Retained<NSButton>,
     lock: Retained<NSButton>,
@@ -180,6 +188,7 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _: NSRect) {
+            self.draw_branches();
             // The row the pointer is on, unless it is selected and shows that instead.
             let is_selected = unsafe { self.superview() }
                 .and_then(|view| view.downcast::<NSTableRowView>().ok())
@@ -189,7 +198,7 @@ define_class!(
                 let top = (size.height - ROW_HEIGHT).max(0.0);
                 let shape = rect(0.0, top + 1.0, size.width, ROW_HEIGHT - 2.0);
                 crate::theme::hover().setFill();
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, 6.0, 6.0).fill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(shape, ui::ROW_RADIUS, ui::ROW_RADIUS).fill();
             }
         }
 
@@ -248,6 +257,7 @@ impl RowCell {
         let this = Self::alloc(mtm).set_ivars(Parts {
             node: Cell::default(),
             indent: Cell::default(),
+            goes_on: RefCell::default(),
             has_arrow: Cell::default(),
             is_project: Cell::default(),
             is_hovered: Cell::default(),
@@ -259,6 +269,12 @@ impl RowCell {
             icon,
             spinner,
             label: ui::label("", 13.0, mtm),
+            count: {
+                let count = ui::label("", 11.0, mtm);
+                count.setTextColor(Some(&crate::theme::secondary()));
+                count.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+                count
+            },
             media,
             lock: cell_button("lock.fill", "Locked", CellAction::Lock, mtm),
             add: cell_button("plus", "New Subtee", CellAction::Add, mtm),
@@ -288,6 +304,7 @@ impl RowCell {
         this.addSubview(&parts.icon);
         this.addSubview(&parts.spinner);
         this.addSubview(&parts.label);
+        this.addSubview(&parts.count);
         this.addSubview(&parts.media);
         this.addSubview(&parts.divider);
         for button in [&parts.lock, &parts.add, &parts.more, &parts.close] {
@@ -306,7 +323,13 @@ impl RowCell {
         let is_project = node.kind == NodeKind::Project;
         parts.node.set(Some(node.id));
         parts.indent.set(8.0 + content.indent as f64 * INDENT);
+        parts.goes_on.replace(content.goes_on.clone());
         parts.has_arrow.set(content.has_children);
+        parts.count.setStringValue(&ui::string(&match content.folded {
+            0 => String::new(),
+            count => count.to_string(),
+        }));
+        self.setNeedsDisplay(true);
         parts.is_project.set(is_project);
         parts.has_lock.set(node.is_locked());
         parts
@@ -316,16 +339,11 @@ impl RowCell {
         parts.is_compact.set(content.is_compact);
         self.show_compact_look();
 
-        let (symbol, help) = match (content.has_children, content.is_expanded) {
-            (true, true) => ("chevron.down", "Collapse"),
-            (true, false) => ("chevron.right", "Expand"),
-            (false, _) => ("circle.fill", ""),
+        let (symbol, help) = match content.is_expanded {
+            true => ("chevron.down", "Collapse"),
+            false => ("chevron.right", "Expand"),
         };
-        let size = match content.has_children {
-            true => 9.0,
-            false => 3.0,
-        };
-        parts.arrow.setImage(ui::symbol(symbol, size).as_deref());
+        parts.arrow.setImage(ui::symbol(symbol, 9.0).as_deref());
         parts.arrow.setToolTip(Some(&ui::string(help)));
         parts.arrow.setEnabled(content.has_children);
 
@@ -359,9 +377,9 @@ impl RowCell {
             true => unsafe { parts.spinner.startAnimation(None) },
             false => unsafe { parts.spinner.stopAnimation(None) },
         }
-        parts.icon.setHidden(
-            content.is_loading || (content.is_compact && is_project && node.emoji.is_empty()),
-        );
+        parts
+            .icon
+            .setHidden(content.is_loading || parts.is_bare_project.get());
 
         parts
             .label
@@ -431,10 +449,6 @@ impl RowCell {
         parts
             .divider
             .setHidden(!is_compact || !parts.is_bare_project.get());
-        // A project without an icon of its own is a line in a collapsed sidebar.
-        if parts.is_bare_project.get() {
-            parts.icon.setHidden(is_compact);
-        }
         parts.lock.setHidden(!parts.has_lock.get() || is_compact);
     }
 
@@ -459,6 +473,7 @@ impl RowCell {
                 .close
                 .setFrame(rect(center + 7.0, middle(20.0) - 3.0, 12.0, 12.0));
             parts.label.setHidden(true);
+            parts.count.setHidden(true);
             parts
                 .icon
                 .setFrame(rect(center - 10.0, middle(20.0), 20.0, 20.0));
@@ -476,14 +491,15 @@ impl RowCell {
             }
             return;
         }
-        parts.arrow.setHidden(false);
+        parts.arrow.setHidden(!parts.has_arrow.get());
         if let Some(editor) = &*parts.editor.borrow() {
             editor.setHidden(false);
         }
         let mut left = parts.indent.get() + 6.0;
         parts.arrow.setFrame(rect(left, middle(18.0), 16.0, 18.0));
         left += 20.0;
-        {
+        // A project is the heading of its Tees: only its name, unless it was given an icon.
+        if !parts.is_bare_project.get() {
             parts.icon.setFrame(rect(left, middle(20.0), 20.0, 20.0));
             parts
                 .spinner
@@ -508,6 +524,18 @@ impl RowCell {
                 button.setFrame(rect(right, middle(20.0), 20.0, 20.0));
             }
         }
+        // The count makes way for the buttons.
+        // With room to spare, as a label cuts off what only just fits.
+        let count_width = parts.count.intrinsicContentSize().width.ceil() + 4.0;
+        let shows_count = !shows_buttons && !is_editing && parts.count.stringValue().length() > 0;
+        parts.count.setHidden(!shows_count);
+        if shows_count {
+            right -= count_width;
+            parts
+                .count
+                .setFrame(rect(right, middle(14.0), count_width, 14.0));
+            right -= 4.0;
+        }
         if !parts.lock.isHidden() {
             right -= 20.0;
             parts.lock.setFrame(rect(right, middle(20.0), 20.0, 20.0));
@@ -524,6 +552,43 @@ impl RowCell {
                 22.0,
             ));
         }
+    }
+
+    /// Draw the lines that join a sub-Tee to the row it is within: down from the arrow of that
+    /// row, with a round corner to this one, and on to the next.
+    fn draw_branches(&self) {
+        const CORNER: f64 = 6.0;
+        let parts = self.ivars();
+        let goes_on = parts.goes_on.borrow();
+        if parts.is_compact.get() || goes_on.is_empty() {
+            return;
+        }
+        let height = self.bounds().size.height;
+        let middle = height - ROW_HEIGHT / 2.0;
+        let path = NSBezierPath::bezierPath();
+        let point = objc2_foundation::NSPoint::new;
+        for (level, goes_on) in goes_on.iter().enumerate() {
+            // Under the arrow of the row that this level is within, on a whole pixel.
+            let x = 8.0 + level as f64 * INDENT + 14.0 + 0.5;
+            if level + 1 == parts.goes_on.borrow().len() {
+                let end = x + if parts.has_arrow.get() { 8.0 } else { 22.0 };
+                path.moveToPoint(point(x, 0.0));
+                path.lineToPoint(point(x, middle - CORNER));
+                path.curveToPoint_controlPoint1_controlPoint2(
+                    point(x + CORNER, middle),
+                    point(x, middle - CORNER / 2.0),
+                    point(x + CORNER / 2.0, middle),
+                );
+                path.lineToPoint(point(end, middle));
+            }
+            if *goes_on {
+                path.moveToPoint(point(x, 0.0));
+                path.lineToPoint(point(x, height));
+            }
+        }
+        path.setLineWidth(1.0);
+        crate::theme::separator().setStroke();
+        path.stroke();
     }
 
     pub fn set_hovered(&self, is_hovered: bool) {
@@ -596,11 +661,20 @@ fn styled(text: &str, font: &NSFont, color: &NSColor) -> Retained<NSAttributedSt
 fn row_text(node: &Node, is_awake: bool) -> Retained<NSAttributedString> {
     // SAFETY: The constants are always there.
     let medium = unsafe { NSFontWeightMedium };
-    let font = crate::ui::font(13.0, medium);
+    // The name of a project is a heading, quieter than the Tees below it.
+    let (size, weight) = match node.kind {
+        NodeKind::Project => (12.0, medium),
+        _ => (13.0, 0.0),
+    };
+    let font = crate::ui::font(size, weight);
     // Bookmarks are not pages that sleep.
-    let color = match is_awake || node.kind != NodeKind::Page {
-        true => crate::theme::foreground(),
-        false => crate::theme::secondary(),
+    let is_quiet = match node.kind {
+        NodeKind::Page => !is_awake,
+        kind => kind == NodeKind::Project,
+    };
+    let color = match is_quiet {
+        true => crate::theme::secondary(),
+        false => crate::theme::foreground(),
     };
     let result = NSMutableAttributedString::new();
     result.appendAttributedString(&styled(node.label(), &font, &color));

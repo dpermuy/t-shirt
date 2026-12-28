@@ -19,9 +19,12 @@ use objc2_app_kit::{
     NSApplication, NSBezierPath, NSBox, NSBoxType, NSButton, NSButtonType, NSCellImagePosition,
     NSColor, NSColorPanel, NSColorWell, NSControlStateValueOn, NSEvent, NSEventMask,
     NSEventModifierFlags, NSEventType, NSImage, NSPopUpButton, NSScrollView, NSSlider,
-    NSTextDelegate, NSTextField, NSTextView, NSTextViewDelegate, NSWindow,
+    NSTextDelegate, NSTextField, NSTextView, NSTextViewDelegate, NSWindow, NSWindowOrderingMode,
 };
-use objc2_foundation::{NSNotification, NSObject, NSPoint, NSRect, NSSize, ns_string};
+use objc2_foundation::{
+    NSMutableAttributedString, NSNotification, NSObject, NSPoint, NSRange, NSRect, NSSize,
+    ns_string,
+};
 
 use crate::app::App;
 use crate::run_loop::defer;
@@ -33,6 +36,10 @@ use crate::window::tools::{self, Tool, ToolKind};
 pub(crate) const INNER: f64 = 656.0;
 pub(crate) const LEFT: f64 = 24.0;
 const ROW: f64 = 30.0;
+/// Where the surfaces behind groups of settings begin, left of what is on them.
+const EDGE: f64 = 8.0;
+/// The space between two groups.
+const GROUP_GAP: f64 = 14.0;
 
 thread_local! {
     /// Set while the user is choosing a new shortcut.
@@ -262,7 +269,7 @@ pub fn show(app: &App) {
         let body = create(app);
         Tool {
             body,
-            column: Some(INNER - 2.0 * LEFT),
+            column: Some(INNER - 2.0 * EDGE),
             focus: None,
         }
     });
@@ -308,11 +315,13 @@ fn create(app: &App) -> Retained<LayoutView> {
             (title, button)
         })
         .collect();
-    let line = NSBox::new(mtm);
-    line.setBoxType(NSBoxType::Custom);
-    line.setBorderWidth(0.0);
-    line.setFillColor(&crate::theme::separator());
-    body.addSubview(&line);
+    // What is behind the chosen tab, and slides to the next one.
+    let pill = NSBox::new(mtm);
+    pill.setBoxType(NSBoxType::Custom);
+    pill.setBorderWidth(0.0);
+    pill.setCornerRadius(ui::ROW_RADIUS);
+    pill.setFillColor(&crate::theme::chosen());
+    body.addSubview_positioned_relativeTo(&pill, NSWindowOrderingMode::Below, None);
     let scroll = NSScrollView::new(mtm);
     scroll.setHasVerticalScroller(true);
     scroll.setAutohidesScrollers(true);
@@ -320,17 +329,24 @@ fn create(app: &App) -> Retained<LayoutView> {
     body.addSubview(&scroll);
     {
         let (tabs, scroll) = (tabs.clone(), scroll.clone());
+        let shown = Cell::new("");
         body.set_layout(move |body| {
             let NSSize { width, height } = body.frame().size;
-            let column = INNER - 2.0 * LEFT;
+            let column = INNER - 2.0 * EDGE;
             let left = ((width - column) / 2.0).round().max(32.0);
             let mut x = left;
-            for (_, tab) in &tabs {
-                let size = tab.intrinsicContentSize().width.ceil();
-                tab.setFrame(rect(x, 2.0, size, 24.0));
-                x += size + 22.0;
+            for (name, tab) in &tabs {
+                let size = tab.intrinsicContentSize().width.ceil() + 20.0;
+                let frame = rect(x, 0.0, size, 28.0);
+                tab.setFrame(frame);
+                if *name == TAB.get() {
+                    match shown.replace(name) {
+                        before if before.is_empty() || before == *name => pill.setFrame(frame),
+                        _ => ui::glide(0.25, || pill.setFrame(frame)),
+                    }
+                }
+                x += size + 2.0;
             }
-            line.setFrame(rect(left, TAB_BAR - 6.0, column.min(width - left), 1.0));
             scroll.setFrame(rect(0.0, TAB_BAR, width, (height - TAB_BAR).max(0.0)));
             place_page(&scroll);
         });
@@ -355,7 +371,7 @@ fn place_page(scroll: &NSScrollView) {
         document.frame().size.height,
     ));
     if let Some(page) = document.subviews().firstObject() {
-        let left = ((width - INNER) / 2.0).round().max(32.0 - LEFT);
+        let left = ((width - INNER) / 2.0).round().max(32.0 - EDGE);
         page.setFrameOrigin(NSPoint::new(left, 0.0));
     }
 }
@@ -378,15 +394,22 @@ fn fill_tab(app: &App) {
         };
         for (name, tab) in &open.tabs {
             let (weight, color) = match *name == chosen {
-                true => (0.23, crate::theme::accent_text()),
+                true => (0.23, crate::theme::foreground()),
                 false => (0.0, crate::theme::secondary()),
             };
-            tab.setAttributedTitle(&crate::start_view::styled(
-                name,
-                &ui::font(13.0, weight),
-                &color,
-                0.0,
-            ));
+            let title = crate::start_view::styled(name, &ui::font(13.0, weight), &color, 0.0);
+            let title = NSMutableAttributedString::from_attributed_nsstring(&title);
+            let middle = objc2_app_kit::NSMutableParagraphStyle::new();
+            middle.setAlignment(objc2_app_kit::NSTextAlignment::Center);
+            // SAFETY: The key takes a paragraph style, and the range is the whole title.
+            unsafe {
+                title.addAttribute_value_range(
+                    objc2_app_kit::NSParagraphStyleAttributeName,
+                    &middle,
+                    NSRange::new(0, title.length()),
+                );
+            }
+            tab.setAttributedTitle(&title);
         }
         let document = LayoutView::new(app.mtm);
         view.setFrame(rect(0.0, 0.0, INNER, height));
@@ -474,12 +497,36 @@ fn switch(
         defer(move |app| app.change_settings(|settings| change(settings, is_on)));
     });
     button.setButtonType(NSButtonType::Switch);
+    button.setFont(Some(&ui::font(13.0, 0.0)));
     if is_on {
         button.setState(NSControlStateValueOn);
     }
     button.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 20.0));
     view.addSubview(&button);
     top + 30.0
+}
+
+/// A quiet surface behind the lines that belong together. Its sides line up with the title and
+/// the tabs, and what is on it keeps some distance to them.
+pub(crate) fn tray(view: &LayoutView, top: f64, bottom: f64) {
+    let tray = NSBox::new(view.mtm());
+    tray.setBoxType(NSBoxType::Custom);
+    tray.setBorderWidth(1.0);
+    tray.setCornerRadius(ui::TRAY_RADIUS);
+    tray.setBorderColor(&crate::theme::separator().colorWithAlphaComponent(0.1));
+    tray.setFillColor(&crate::theme::tray());
+    tray.setFrame(rect(EDGE, top, INNER - 2.0 * EDGE, bottom - top));
+    view.addSubview_positioned_relativeTo(&tray, NSWindowOrderingMode::Below, None);
+}
+
+/// A thin line between two settings of a group.
+fn divider(view: &LayoutView, top: f64) {
+    let line = NSBox::new(view.mtm());
+    line.setBoxType(NSBoxType::Custom);
+    line.setBorderWidth(0.0);
+    line.setFillColor(&crate::theme::hover());
+    line.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 1.0));
+    view.addSubview(&line);
 }
 
 fn general(app: &App) -> Page {
@@ -505,7 +552,9 @@ fn general(app: &App) -> Page {
     });
     engines.setFrame(rect(INNER - LEFT - 180.0, top, 180.0, 26.0));
     view.addSubview(&engines);
-    top += 34.0;
+    top += 36.0;
+    divider(&view, top);
+    top += 10.0;
 
     name(&view, "Pages that stay loaded", top + 4.0);
     let awake = NSPopUpButton::new(mtm);
@@ -531,62 +580,9 @@ fn general(app: &App) -> Page {
         "Other pages sleep to save memory until you select them.",
         top + 32.0,
     );
-    top += 70.0;
-
-    let title_bar = ui::text_button("Show title bar", mtm, |sender| {
-        let is_on = sender
-            .downcast_ref::<NSButton>()
-            .is_some_and(|button| button.state() == NSControlStateValueOn);
-        defer(move |app| app.change_settings(|settings| settings.show_title_bar = is_on));
-    });
-    title_bar.setButtonType(NSButtonType::Switch);
-    if settings.show_title_bar {
-        title_bar.setState(NSControlStateValueOn);
-    }
-    title_bar.setFrame(rect(LEFT, top, 200.0, 20.0));
-    view.addSubview(&title_bar);
-    top += 30.0;
-
-    let bookmarks = ui::text_button("Show Bookmarks in the sidebar", mtm, |sender| {
-        let is_on = sender
-            .downcast_ref::<NSButton>()
-            .is_some_and(|button| button.state() == NSControlStateValueOn);
-        defer(move |app| app.change_settings(|settings| settings.show_bookmarks = is_on));
-    });
-    bookmarks.setButtonType(NSButtonType::Switch);
-    if settings.show_bookmarks {
-        bookmarks.setState(NSControlStateValueOn);
-    }
-    bookmarks.setFrame(rect(LEFT, top, 300.0, 20.0));
-    view.addSubview(&bookmarks);
-    top += 30.0;
-
-    let visualizer = ui::text_button("Show a visualizer in the player", mtm, |sender| {
-        let is_on = sender
-            .downcast_ref::<NSButton>()
-            .is_some_and(|button| button.state() == NSControlStateValueOn);
-        defer(move |app| app.change_settings(|settings| settings.show_visualizer = is_on));
-    });
-    visualizer.setButtonType(NSButtonType::Switch);
-    if settings.show_visualizer {
-        visualizer.setState(NSControlStateValueOn);
-    }
-    visualizer.setFrame(rect(LEFT, top, 320.0, 20.0));
-    view.addSubview(&visualizer);
-    top += 30.0;
-    top = switch(
-        &view,
-        "Copy text as soon as it is selected",
-        settings.copy_selection,
-        top,
-        |settings, is_on| settings.copy_selection = is_on,
-    );
-    text(
-        &view,
-        "On websites and in notes. Never from passwords or boxes that are typed into.",
-        top - 6.0,
-    );
-    top += 30.0;
+    top += 58.0;
+    divider(&view, top);
+    top += 10.0;
 
     name(&view, "New windows open", top + 4.0);
     let page = NSTextField::new(mtm);
@@ -620,7 +616,71 @@ fn general(app: &App) -> Page {
         "An address, or nothing for the start page with your bookmarks and history.",
         top + 32.0,
     );
-    top += 74.0;
+    top += 62.0;
+    tray(&view, 0.0, top);
+    let start = top + GROUP_GAP;
+    top = start + 14.0;
+
+    let title_bar = ui::text_button("Show title bar", mtm, |sender| {
+        let is_on = sender
+            .downcast_ref::<NSButton>()
+            .is_some_and(|button| button.state() == NSControlStateValueOn);
+        defer(move |app| app.change_settings(|settings| settings.show_title_bar = is_on));
+    });
+    title_bar.setButtonType(NSButtonType::Switch);
+    title_bar.setFont(Some(&ui::font(13.0, 0.0)));
+    if settings.show_title_bar {
+        title_bar.setState(NSControlStateValueOn);
+    }
+    title_bar.setFrame(rect(LEFT, top, 200.0, 20.0));
+    view.addSubview(&title_bar);
+    top += 30.0;
+
+    let bookmarks = ui::text_button("Show Bookmarks in the sidebar", mtm, |sender| {
+        let is_on = sender
+            .downcast_ref::<NSButton>()
+            .is_some_and(|button| button.state() == NSControlStateValueOn);
+        defer(move |app| app.change_settings(|settings| settings.show_bookmarks = is_on));
+    });
+    bookmarks.setButtonType(NSButtonType::Switch);
+    bookmarks.setFont(Some(&ui::font(13.0, 0.0)));
+    if settings.show_bookmarks {
+        bookmarks.setState(NSControlStateValueOn);
+    }
+    bookmarks.setFrame(rect(LEFT, top, 300.0, 20.0));
+    view.addSubview(&bookmarks);
+    top += 30.0;
+
+    let visualizer = ui::text_button("Show a visualizer in the player", mtm, |sender| {
+        let is_on = sender
+            .downcast_ref::<NSButton>()
+            .is_some_and(|button| button.state() == NSControlStateValueOn);
+        defer(move |app| app.change_settings(|settings| settings.show_visualizer = is_on));
+    });
+    visualizer.setButtonType(NSButtonType::Switch);
+    visualizer.setFont(Some(&ui::font(13.0, 0.0)));
+    if settings.show_visualizer {
+        visualizer.setState(NSControlStateValueOn);
+    }
+    visualizer.setFrame(rect(LEFT, top, 320.0, 20.0));
+    view.addSubview(&visualizer);
+    top += 30.0;
+    top = switch(
+        &view,
+        "Copy text as soon as it is selected",
+        settings.copy_selection,
+        top,
+        |settings, is_on| settings.copy_selection = is_on,
+    );
+    text(
+        &view,
+        "On websites and in notes. Never from passwords or boxes that are typed into.",
+        top - 6.0,
+    );
+    top += 24.0;
+    tray(&view, start, top);
+    let start = top + GROUP_GAP;
+    top = start + 14.0;
 
     name(
         &view,
@@ -635,9 +695,10 @@ fn general(app: &App) -> Page {
         "T-Shirt also looks for a new version every time it starts.",
         top + 32.0,
     );
+    tray(&view, start, top + 62.0);
     Page {
         view,
-        height: top + 60.0,
+        height: top + 70.0,
     }
 }
 
@@ -785,11 +846,14 @@ fn theme_list(app: &App) -> Page {
             });
         });
         let left = LEFT + space * (index % COLUMNS) as f64;
-        let top = 8.0 + TILE_ROW * (index / COLUMNS) as f64;
+        let top = 14.0 + TILE_ROW * (index / COLUMNS) as f64;
         button.setFrame(rect(left.round(), top, TILE.width, TILE_ROW - 6.0));
         view.addSubview(&button);
     }
-    let mut top = 8.0 + TILE_ROW * count.div_ceil(COLUMNS) as f64 + 14.0;
+    let mut top = 14.0 + TILE_ROW * count.div_ceil(COLUMNS) as f64 + 4.0;
+    tray(&view, 0.0, top);
+    let start = top + GROUP_GAP;
+    top = start + 18.0;
     if settings.saved_theme(chosen).is_some() {
         name(&view, &format!("Your theme “{chosen}”"), top);
         let edit = ui::text_button("Edit…", mtm, |_| {
@@ -819,6 +883,8 @@ fn theme_list(app: &App) -> Page {
         top,
         |settings, is_on| settings.see_through_pages = is_on,
     );
+    top += 4.0;
+    tray(&view, start, top);
     Page {
         view,
         height: top + 10.0,
@@ -1053,7 +1119,9 @@ fn theme_editor(app: &App, theme: String) -> Page {
         let opacity = 1.0 - f64::from(percent) / 100.0;
         preview.change(|look| look.opacity = opacity);
     });
-    top += 40.0;
+    top += 36.0;
+    tray(&view, 316.0, top);
+    top += GROUP_GAP;
     let done = match is_saved {
         true => {
             let delete = delete_button(theme, mtm);
@@ -1088,8 +1156,8 @@ fn theme_editor(app: &App, theme: String) -> Page {
     }
 }
 
-/// A box with a list of sites, down to the end of the page.
-fn site_list(app: &App, view: &LayoutView, list: SiteList, top: f64) {
+/// A box with a list of sites, down to the end of the page, on a surface that begins above it.
+fn site_list(app: &App, view: &LayoutView, list: SiteList, tray_top: f64, top: f64) {
     let mtm = app.mtm;
     let scroll = NSTextView::scrollableTextView(mtm);
     let text = scroll
@@ -1107,8 +1175,23 @@ fn site_list(app: &App, view: &LayoutView, list: SiteList, top: f64) {
     text.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
     // The text view does not keep its delegate.
     ui::attach(&text, &controller);
-    scroll.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, HEIGHT - top - 40.0));
+    // Its edges show where to type.
+    text.setDrawsBackground(false);
+    text.setTextColor(Some(&crate::theme::foreground()));
+    text.setTextContainerInset(NSSize::new(4.0, 6.0));
+    scroll.setDrawsBackground(false);
+    let frame = rect(LEFT, top, INNER - 2.0 * LEFT, HEIGHT - top - 40.0);
+    let outline = NSBox::new(mtm);
+    outline.setBoxType(NSBoxType::Custom);
+    outline.setBorderWidth(1.0);
+    outline.setCornerRadius(ui::ROW_RADIUS);
+    outline.setBorderColor(&crate::theme::separator());
+    outline.setFillColor(&crate::theme::background().colorWithAlphaComponent(0.5));
+    outline.setFrame(frame);
+    view.addSubview(&outline);
+    scroll.setFrame(objc2_foundation::NSInsetRect(frame, 1.0, 1.0));
     view.addSubview(&scroll);
+    tray(view, tray_top, HEIGHT - 24.0);
     SHOWN_LIST.set(Some(ShownList {
         text,
         list,
@@ -1125,7 +1208,7 @@ fn links(app: &App) -> Page {
         "One per line. Use *.example.com to include everything under a site.",
         42.0,
     );
-    site_list(app, &view, SiteList::Links, 66.0);
+    site_list(app, &view, SiteList::Links, 0.0, 66.0);
     Page {
         view,
         height: HEIGHT,
@@ -1152,6 +1235,7 @@ fn extensions(app: &App) -> Page {
         defer(move |app| app.change_settings(|settings| settings.ad_blocker = is_on));
     });
     switch.setButtonType(NSButtonType::Switch);
+    switch.setFont(Some(&ui::font(13.0, 0.0)));
     if settings.ad_blocker {
         switch.setState(NSControlStateValueOn);
     }
@@ -1167,13 +1251,14 @@ fn extensions(app: &App) -> Page {
     });
     update.setFrame(rect(INNER - LEFT - 132.0, 98.0, 132.0, 28.0));
     view.addSubview(&update);
-    name(&view, "Sites where the ad blocker is off", 146.0);
+    tray(&view, 0.0, 142.0);
+    name(&view, "Sites where the ad blocker is off", 170.0);
     text(
         &view,
         "One per line. The shield in the sidebar adds and removes them.",
-        168.0,
+        192.0,
     );
-    site_list(app, &view, SiteList::AdBlockerOff, 192.0);
+    site_list(app, &view, SiteList::AdBlockerOff, 156.0, 216.0);
     Page {
         view,
         height: HEIGHT,
@@ -1191,6 +1276,7 @@ fn passwords(app: &App) -> Page {
         defer(move |app| app.change_settings(|settings| settings.save_passwords = is_on));
     });
     offer.setButtonType(NSButtonType::Switch);
+    offer.setFont(Some(&ui::font(13.0, 0.0)));
     if settings.save_passwords {
         offer.setState(NSControlStateValueOn);
     }
@@ -1201,7 +1287,8 @@ fn passwords(app: &App) -> Page {
         "They are kept in your keychain, on secure sites only.",
         44.0,
     );
-    name(&view, "Saved passwords", 76.0);
+    tray(&view, 0.0, 74.0);
+    name(&view, "Saved passwords", 106.0);
     let import = ui::text_button("Import from Passwords…", mtm, |sender| {
         let window = sender
             .downcast_ref::<objc2_app_kit::NSView>()
@@ -1210,7 +1297,7 @@ fn passwords(app: &App) -> Page {
             import_passwords(&window);
         }
     });
-    import.setFrame(rect(INNER - LEFT - 200.0, 68.0, 200.0, 28.0));
+    import.setFrame(rect(INNER - LEFT - 200.0, 100.0, 200.0, 28.0));
     view.addSubview(&import);
     let count = crate::passwords::saved(app).len();
     text(
@@ -1222,15 +1309,16 @@ fn passwords(app: &App) -> Page {
                 format!("{count} saved passwords, locked with Touch ID or your Mac's password.")
             },
         },
-        102.0,
+        130.0,
     );
     let manage = ui::text_button("Show Passwords…", mtm, |_| {
         defer(crate::password_manager::show);
     });
-    manage.setFrame(rect(LEFT, 124.0, 180.0, 28.0));
+    manage.setFrame(rect(LEFT, 154.0, 180.0, 28.0));
     view.addSubview(&manage);
-    name(&view, "Sites whose passwords are never saved", 176.0);
-    site_list(app, &view, SiteList::NeverSavePasswords, 202.0);
+    tray(&view, 88.0, 196.0);
+    name(&view, "Sites whose passwords are never saved", 226.0);
+    site_list(app, &view, SiteList::NeverSavePasswords, 210.0, 252.0);
     Page {
         view,
         height: HEIGHT,
@@ -1264,7 +1352,7 @@ fn shortcuts(app: &App) -> Page {
     let mut row = 4.0;
     for command in commands {
         let label = ui::label(command.title(), 13.0, mtm);
-        label.setFrame(rect(12.0, row + 6.0, 300.0, 18.0));
+        label.setFrame(rect(0.0, row + 6.0, 300.0, 18.0));
         list.addSubview(&label);
         let title = shortcut_title(shortcuts.get(command).as_ref());
         let button = ui::text_button(&title, mtm, move |sender| {
@@ -1283,6 +1371,7 @@ fn shortcuts(app: &App) -> Page {
     scroll.setDocumentView(Some(&list));
     scroll.setFrame(rect(LEFT, 44.0, INNER - 2.0 * LEFT, HEIGHT - 44.0 - 64.0));
     view.addSubview(&scroll);
+    tray(&view, 0.0, HEIGHT - 10.0);
     Page {
         view,
         height: HEIGHT,

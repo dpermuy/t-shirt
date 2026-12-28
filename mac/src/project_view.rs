@@ -26,17 +26,20 @@ use crate::window::BrowserWindow;
 const WIDTH: f64 = 880.0;
 /// The narrowest a card gets before there is one column fewer.
 const CARD_WIDTH: f64 = 200.0;
-const GAP: f64 = 24.0;
+const GAP: f64 = 16.0;
 /// How tall pictures are for their width, as a window of about 16:10.
 const PICTURE_RATIO: f64 = 0.625;
 /// Room under a picture for two lines of title and one of site.
-const TEXT_HEIGHT: f64 = 62.0;
+const TEXT_HEIGHT: f64 = 66.0;
 /// The tallest a title gets: two lines.
 const TITLE_HEIGHT: f64 = 36.0;
 /// How many lines of a note its card shows.
 const NOTE_LINES: isize = 6;
-/// How far what lights up behind a card reaches past it.
-const PLATE_MARGIN: f64 = 9.0;
+/// The space between the edge of a card and its picture.
+const INSET: f64 = 8.0;
+
+/// Has the same center as the corner of the card around it.
+const PICTURE_RADIUS: f64 = ui::TRAY_RADIUS - INSET;
 
 pub struct ProjectView {
     pub view: Retained<NSScrollView>,
@@ -55,7 +58,9 @@ pub struct ProjectView {
 /// The card of one Tee of the project.
 struct Card {
     id: NodeId,
-    /// What lights up behind the card and around its picture while the pointer is on it.
+    /// What holds the picture and the words together.
+    tray: Retained<NSBox>,
+    /// What lights up on the card and around it while the pointer is on it.
     plate: Retained<NSBox>,
     outline: Retained<NSBox>,
     frame: Retained<NSBox>,
@@ -78,8 +83,9 @@ struct Card {
 
 impl Card {
     /// Its views, in the order they stack: the badge over the button that opens the Tee.
-    fn views(&self) -> [&NSView; 13] {
+    fn views(&self) -> [&NSView; 14] {
         [
+            &self.tray,
             &self.plate,
             &self.frame,
             &self.picture,
@@ -123,7 +129,7 @@ impl ProjectView {
         }
 
         let name = NSTextField::labelWithString(&ui::string(""), mtm);
-        name.setFont(Some(&ui::display_font(64.0, 0.23)));
+        name.setFont(Some(&ui::display_font(40.0, 0.23)));
         name.setTextColor(Some(&crate::theme::display()));
         name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         document.addSubview(&name);
@@ -146,16 +152,9 @@ impl ProjectView {
         document.addSubview(&trail);
 
         let count = NSTextField::labelWithString(&ui::string(""), mtm);
-        count.setFont(Some(&ui::display_font(13.0, 0.23)));
-        count.setTextColor(Some(&crate::theme::accent_text()));
+        count.setFont(Some(&ui::display_font(14.0, 0.0)));
+        count.setTextColor(Some(&crate::theme::secondary()));
         document.addSubview(&count);
-
-        // The line under the start page's field, here under what the project holds.
-        let line = NSBox::new(mtm);
-        line.setBoxType(NSBoxType::Custom);
-        line.setBorderWidth(0.0);
-        line.setFillColor(&crate::theme::tertiary());
-        document.addSubview(&line);
 
         let cards: Rc<RefCell<Vec<Card>>> = Rc::default();
         {
@@ -165,32 +164,35 @@ impl ProjectView {
                 let visible = scroll.contentSize();
                 let width = (visible.width - 96.0).clamp(0.0, WIDTH);
                 let left = ((visible.width - width) / 2.0).round();
-                let top = (visible.height * 0.16).clamp(40.0, 140.0).round();
+                let top = (visible.height * 0.1).clamp(40.0, 88.0).round();
                 // As tall as the font's whole line, so a g or y keeps its tail.
-                let height = name.intrinsicContentSize().height.max(80.0).ceil();
-                name.setFrame(rect(left - 3.0, top, width + 3.0, height));
-                trail.setFrame(rect(left, top - 14.0, width, 18.0));
-                count.setFrame(rect(left, top + 118.0, width, 18.0));
-                line.setFrame(rect(left, top + 144.0, width, 1.0));
+                let height = name.intrinsicContentSize().height.ceil();
+                name.setFrame(rect(left - 2.0, top, width + 2.0, height));
+                trail.setFrame(rect(left, top - 24.0, width, 18.0));
+                count.setFrame(rect(left, top + height + 2.0, width, 20.0));
                 let columns = ((width + GAP) / (CARD_WIDTH + GAP)).floor().max(1.0);
-                let card_width = ((width - GAP * (columns - 1.0)) / columns).floor();
+                let outer = ((width - GAP * (columns - 1.0)) / columns).floor();
+                let card_width = outer - 2.0 * INSET;
                 let picture_height = (card_width * PICTURE_RATIO).round();
-                let row_height = picture_height + TEXT_HEIGHT + GAP;
-                let below = top + 176.0;
+                let card_height = INSET + picture_height + TEXT_HEIGHT;
+                let row_height = card_height + GAP;
+                let below = top + height + 48.0;
                 let mut bottom = below;
                 for (index, card) in cards.borrow().iter().enumerate() {
                     let column = (index as f64 % columns).floor();
                     let row = (index as f64 / columns).floor();
-                    let x = left + column * (card_width + GAP);
-                    let y = below + row * row_height;
+                    let edge = rect(
+                        left + column * (outer + GAP),
+                        below + row * row_height,
+                        outer,
+                        card_height,
+                    );
+                    let (x, y) = (edge.origin.x + INSET, edge.origin.y + INSET);
                     let picture = rect(x, y, card_width, picture_height);
                     card.frame.setFrame(picture);
-                    card.outline.setFrame(rect(
-                        x - 1.0,
-                        y - 1.0,
-                        card_width + 2.0,
-                        picture_height + 2.0,
-                    ));
+                    for view in [&card.tray, &card.plate, &card.outline] {
+                        view.setFrame(edge);
+                    }
                     card.picture.setFrame(rect(
                         x + 1.0,
                         y + 1.0,
@@ -210,34 +212,28 @@ impl ProjectView {
                         picture_height - 20.0,
                     ));
                     // Long titles wrap onto a second line, and the site follows the title.
+                    let words = card_width - 8.0;
                     let title_height = card.title.cell().map_or(18.0, |cell| {
-                        cell.cellSizeForBounds(rect(0.0, 0.0, card_width, TITLE_HEIGHT))
+                        cell.cellSizeForBounds(rect(0.0, 0.0, words, TITLE_HEIGHT))
                             .height
                             .ceil()
                             .clamp(18.0, TITLE_HEIGHT)
                     });
                     card.title
-                        .setFrame(rect(x, y + picture_height + 8.0, card_width, title_height));
+                        .setFrame(rect(x + 4.0, y + picture_height + 8.0, words, title_height));
                     card.detail.setFrame(rect(
-                        x,
+                        x + 4.0,
                         y + picture_height + 8.0 + title_height,
-                        card_width,
+                        words,
                         16.0,
                     ));
-                    card.plate.setFrame(rect(
-                        x - PLATE_MARGIN,
-                        y - PLATE_MARGIN,
-                        card_width + 2.0 * PLATE_MARGIN,
-                        picture_height + 8.0 + title_height + 16.0 + 2.0 * PLATE_MARGIN,
-                    ));
-                    card.button
-                        .setFrame(rect(x, y, card_width, picture_height + TEXT_HEIGHT));
+                    card.button.setFrame(edge);
                     let badge_width = (card.badge_label.intrinsicContentSize().width + 24.0)
                         .ceil()
                         .min(card_width - 16.0);
                     let badge = rect(
-                        x + card_width - badge_width - 8.0,
-                        y + 8.0,
+                        x + card_width - badge_width - 6.0,
+                        y + 6.0,
                         badge_width,
                         22.0,
                     );
@@ -503,18 +499,24 @@ struct Entry {
 }
 
 fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
+    let tray = NSBox::new(mtm);
+    tray.setBoxType(NSBoxType::Custom);
+    tray.setBorderWidth(1.0);
+    tray.setCornerRadius(ui::TRAY_RADIUS);
+    tray.setBorderColor(&crate::theme::hover());
+    tray.setFillColor(&crate::theme::tray());
     let plate = NSBox::new(mtm);
     plate.setBoxType(NSBoxType::Custom);
     plate.setBorderWidth(0.0);
-    plate.setCornerRadius(8.0 + PLATE_MARGIN);
+    plate.setCornerRadius(ui::TRAY_RADIUS);
     plate.setFillColor(&crate::theme::hover());
     // Without a layer of its own, a box that starts out see-through never appears.
     plate.setWantsLayer(true);
     plate.setAlphaValue(0.0);
     let outline = NSBox::new(mtm);
     outline.setBoxType(NSBoxType::Custom);
-    outline.setBorderWidth(2.0);
-    outline.setCornerRadius(9.0);
+    outline.setBorderWidth(1.5);
+    outline.setCornerRadius(ui::TRAY_RADIUS);
     outline.setBorderColor(&crate::theme::accent_line());
     outline.setFillColor(&objc2_app_kit::NSColor::clearColor());
     outline.setWantsLayer(true);
@@ -523,7 +525,7 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
     let frame = NSBox::new(mtm);
     frame.setBoxType(NSBoxType::Custom);
     frame.setBorderWidth(1.0);
-    frame.setCornerRadius(8.0);
+    frame.setCornerRadius(PICTURE_RADIUS);
     frame.setBorderColor(&crate::theme::separator());
     frame.setFillColor(&crate::theme::tertiary().colorWithAlphaComponent(0.08));
 
@@ -532,7 +534,7 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
     picture.setImageAlignment(NSImageAlignment::AlignTop);
     picture.setWantsLayer(true);
     if let Some(layer) = picture.layer() {
-        layer.setCornerRadius(7.0);
+        layer.setCornerRadius(PICTURE_RADIUS - 1.0);
         layer.setMasksToBounds(true);
     }
 
@@ -598,7 +600,7 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
     let badge = NSBox::new(mtm);
     badge.setBoxType(NSBoxType::Custom);
     badge.setBorderWidth(1.0);
-    badge.setCornerRadius(11.0);
+    badge.setCornerRadius(5.0);
     badge.setBorderColor(&crate::theme::separator());
     badge.setFillColor(&crate::theme::background().colorWithAlphaComponent(0.9));
     let badge_text = match entry.within {
@@ -607,7 +609,7 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
     };
     let badge_label = NSTextField::labelWithString(&ui::string(&badge_text), mtm);
     badge_label.setFont(Some(&ui::display_font(11.0, 0.23)));
-    badge_label.setTextColor(Some(&crate::theme::accent_text()));
+    badge_label.setTextColor(Some(&crate::theme::foreground()));
     badge_label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     let badge_button = NSButton::new(mtm);
     badge_button.setBordered(false);
@@ -630,7 +632,7 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
     let badge_lit = NSBox::new(mtm);
     badge_lit.setBoxType(NSBoxType::Custom);
     badge_lit.setBorderWidth(1.0);
-    badge_lit.setCornerRadius(12.0);
+    badge_lit.setCornerRadius(6.0);
     badge_lit.setBorderColor(&crate::theme::accent_line());
     badge_lit.setFillColor(&crate::theme::selection());
     badge_lit.setAlphaValue(0.0);
@@ -640,6 +642,7 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
 
     Card {
         id,
+        tray,
         plate,
         outline,
         frame,

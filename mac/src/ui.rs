@@ -19,6 +19,11 @@ use objc2_foundation::{
     NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer, NSURL, ns_string,
 };
 
+/// How round things are. What is inside something round is less so, by the space between them,
+/// so that both corners have the same center: a row on a tray, a picture on a card.
+pub const TRAY_RADIUS: f64 = 14.0;
+pub const ROW_RADIUS: f64 = 7.0;
+
 pub fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
     NSRect::new(
         NSPoint::new(x, y),
@@ -232,6 +237,7 @@ pub fn text_button(
     // SAFETY: There is no target yet.
     let button =
         unsafe { NSButton::buttonWithTitle_target_action(&string(title), None, None, mtm) };
+    button.setFont(Some(&font(12.0, 0.0)));
     on_action(&button, action);
     button
 }

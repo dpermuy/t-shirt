@@ -88,6 +88,9 @@ const WIDTH: f64 = 640.0;
 const LINK_HEIGHT: f64 = 44.0;
 /// How far the shape behind a link the pointer is on reaches past its text.
 const LINK_PADDING: f64 = 8.0;
+/// The icon of a link's site, and the space between it and the text.
+const ICON: f64 = 16.0;
+const ICON_GAP: f64 = 10.0;
 
 pub struct StartView {
     pub view: Retained<LayoutView>,
@@ -102,6 +105,8 @@ struct Lists {
     bookmarks: Vec<Retained<NSButton>>,
     recent: Vec<Retained<NSButton>>,
     headers: Vec<Retained<NSTextField>>,
+    /// The icons of the sites, by their column and row.
+    icons: Vec<(usize, usize, Retained<objc2_app_kit::NSImageView>)>,
     /// The stars of starred bookmarks, by their place among the bookmarks.
     stars: Vec<(usize, Retained<objc2_app_kit::NSImageView>)>,
 }
@@ -175,6 +180,11 @@ impl StartView {
                 for (row, star) in &lists.stars {
                     let y = below + 32.0 + *row as f64 * LINK_HEIGHT;
                     star.setFrame(rect(left - 22.0, y + 1.0, 16.0, 16.0));
+                }
+                for (index, row, icon) in &lists.icons {
+                    let x = left + *index as f64 * (column + 40.0);
+                    let y = below + 32.0 + *row as f64 * LINK_HEIGHT;
+                    icon.setFrame(rect(x, y + 1.0, ICON, ICON));
                 }
                 for (index, links) in [&lists.bookmarks, &lists.recent].into_iter().enumerate() {
                     let x = left + index as f64 * (column + 40.0);
@@ -251,8 +261,12 @@ impl StartView {
             recent: old_recent,
             headers: old_headers,
             stars: old_stars,
+            icons: old_icons,
         } = std::mem::take(&mut *lists);
         for (_, old) in old_stars {
+            old.removeFromSuperview();
+        }
+        for (_, _, old) in old_icons {
             old.removeFromSuperview();
         }
         for old in old_bookmarks.iter().chain(&old_recent) {
@@ -272,7 +286,7 @@ impl StartView {
             }
             let header = NSTextField::labelWithString(&ui::string(title), mtm);
             header.setFont(Some(&ui::display_font(13.0, 0.23)));
-            header.setTextColor(Some(&crate::theme::accent_text()));
+            header.setTextColor(Some(&crate::theme::secondary()));
             self.view.addSubview(&header);
             if index == 0 {
                 for (row, _) in links.iter().enumerate().filter(|(_, link)| link.is_starred) {
@@ -282,6 +296,14 @@ impl StartView {
                     self.view.addSubview(&star);
                     lists.stars.push((row, star));
                 }
+            }
+            for (row, link) in links.iter().enumerate() {
+                let icon = objc2_app_kit::NSImageView::new(mtm);
+                let image = app.icons.get(&link.url).or_else(|| ui::symbol("globe", 13.0));
+                icon.setImage(image.as_deref());
+                icon.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyDown);
+                icon.setContentTintColor(Some(&crate::theme::secondary()));
+                lists.icons.push((index, row, icon));
             }
             let buttons: Vec<_> = links
                 .into_iter()
@@ -302,6 +324,10 @@ impl StartView {
                 _ => lists.recent = buttons,
             }
         }
+        // Over the links, whose shapes would cover them.
+        for (_, _, icon) in &lists.icons {
+            self.view.addSubview(icon);
+        }
         drop(lists);
         self.view.place_subviews();
     }
@@ -316,19 +342,19 @@ fn link_button(link: Link, mtm: MainThreadMarker) -> Retained<NSButton> {
         &link.title,
         &ui::display_font(14.0, 0.0),
         &crate::theme::foreground(),
-        LINK_PADDING,
+        LINK_PADDING + ICON + ICON_GAP,
     ));
     title.appendAttributedString(&styled(
         &format!("\n{}", link.site),
         &ui::display_font(12.0, 0.0),
         &crate::theme::secondary(),
-        LINK_PADDING,
+        LINK_PADDING + ICON + ICON_GAP,
     ));
     button.setAttributedTitle(&title);
     // The shape behind a row of the sidebar the pointer is on, here behind the link.
     button.setWantsLayer(true);
     if let Some(layer) = button.layer() {
-        layer.setCornerRadius(6.0);
+        layer.setCornerRadius(ui::ROW_RADIUS);
     }
     let weak = objc2::rc::Weak::from_retained(&button);
     ui::on_hover(&button, move |is_on| {
@@ -366,7 +392,7 @@ pub fn styled(
     let paragraph = objc2_app_kit::NSMutableParagraphStyle::new();
     paragraph.setFirstLineHeadIndent(indent);
     paragraph.setHeadIndent(indent);
-    paragraph.setTailIndent(-indent);
+    paragraph.setTailIndent(-indent.min(LINK_PADDING));
     paragraph.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
     paragraph.setLineSpacing(2.0);
     // SAFETY: The keys are constants, and the values have the types that they need.

@@ -171,6 +171,18 @@ part!(
     || NSColor::controlAccentColor().colorWithAlphaComponent(0.3)
 );
 part!(
+    /// The surface behind things that belong together, just apart from the page.
+    tray,
+    |colors| ns_color(colors.text(), 0.045),
+    || NSColor::labelColor().colorWithAlphaComponent(0.04)
+);
+part!(
+    /// The shape behind the chosen one of a few, where the accent would say too much.
+    chosen,
+    |colors| ns_color(colors.text(), 0.13),
+    || NSColor::labelColor().colorWithAlphaComponent(0.1)
+);
+part!(
     /// The shape behind a row the pointer is on.
     hover,
     |colors| ns_color(colors.foreground, 0.08),
