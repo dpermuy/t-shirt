@@ -248,6 +248,33 @@ impl Store {
             .transpose()
     }
 
+    /// A new ID that no other has, on any Mac: when it was made, and random digits. IDs made
+    /// later sort later.
+    pub fn new_id(&self) -> Result<String, LibraryError> {
+        self.id_at(now_in_milliseconds())
+    }
+
+    fn id_at(&self, time: i64) -> Result<String, LibraryError> {
+        let random: String =
+            self.connection
+                .query_row("SELECT lower(hex(randomblob(10)))", [], |row| row.get(0))?;
+        Ok(format!("{time:012x}{random}"))
+    }
+
+    /// Give an ID to the saved themes of versions that had none, in their order. Returns whether
+    /// there were any.
+    pub(crate) fn add_ids(&self, settings: &mut crate::Settings) -> Result<bool, LibraryError> {
+        let time = now_in_milliseconds();
+        let mut is_changed = false;
+        for (index, theme) in settings.saved_themes.iter_mut().enumerate() {
+            if theme.id.is_empty() {
+                theme.id = self.id_at(time + index as i64)?;
+                is_changed = true;
+            }
+        }
+        Ok(is_changed)
+    }
+
     /// Read something that was saved with [`Self::set_value`].
     pub fn value<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, LibraryError> {
         let data: Option<String> = self
@@ -448,6 +475,12 @@ fn to_json<T: Serialize>(value: &T) -> Result<String, LibraryError> {
 
 fn from_json<T: DeserializeOwned>(data: &str) -> Result<T, LibraryError> {
     serde_json::from_str(data).map_err(|error| LibraryError::Other(error.to_string()))
+}
+
+pub(crate) fn now_in_milliseconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as i64)
 }
 
 fn now() -> i64 {

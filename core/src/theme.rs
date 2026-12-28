@@ -182,6 +182,9 @@ impl Colors {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct SavedTheme {
+    /// What stays the same when the theme is renamed, on all of a person's Macs. It starts with
+    /// when the theme was made, so that sorting by it keeps themes in that order.
+    pub id: String,
     pub name: String,
     pub colors: CustomTheme,
 }

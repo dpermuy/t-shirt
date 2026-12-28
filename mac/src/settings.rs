@@ -931,8 +931,9 @@ fn theme_editor(app: &App, theme: String) -> Page {
                     return;
                 };
                 defer(move |app| {
+                    let id = app.with_store(|store| store.new_id());
                     app.change_settings(|settings| {
-                        settings.save_theme(&typed, colors);
+                        settings.save_theme(&typed, colors, id);
                     });
                     EDITED_THEME.set(None);
                     rebuild(app, APPEARANCE);

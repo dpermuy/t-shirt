@@ -82,9 +82,13 @@ impl Library {
     fn new(store: Store) -> Result<Self, LibraryError> {
         let tree = store.load_tree()?;
         let highest_id = tree.all().into_iter().map(|id| id.0).max().unwrap_or(0);
+        let mut settings = store.value("settings").ok().flatten().unwrap_or_default();
+        if store.add_ids(&mut settings)? {
+            store.set_value("settings", &settings)?;
+        }
         Ok(Self {
             next_id: store.value("next_id")?.unwrap_or(1).max(highest_id + 1),
-            settings: store.value("settings").ok().flatten().unwrap_or_default(),
+            settings,
             tree,
             store,
             revision: 0,
@@ -815,6 +819,29 @@ mod tests {
         assert_eq!(shape(&library), "A(B) A(B) c.com(D) c.com");
         library.group(&[d, b]).unwrap();
         assert_eq!(shape(&library), "A(Untitled Folder(B D)) A(B) c.com c.com");
+    }
+
+    #[test]
+    fn gives_old_themes_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library");
+        let old = serde_json::json!({
+            "saved_themes": [{"name": "One"}, {"name": "Two"}, {"name": "Three"}],
+        });
+        Library::open(&path)
+            .unwrap()
+            .store()
+            .set_value("settings", &old)
+            .unwrap();
+        let ids = || -> Vec<String> {
+            let library = Library::open(&path).unwrap();
+            let themes = &library.settings().saved_themes;
+            themes.iter().map(|theme| theme.id.clone()).collect()
+        };
+        let first = ids();
+        assert!(first.iter().all(|id| id.len() == 32));
+        assert!(first.is_sorted() && first[0] != first[1] && first[1] != first[2]);
+        assert_eq!(ids(), first);
     }
 
     #[test]

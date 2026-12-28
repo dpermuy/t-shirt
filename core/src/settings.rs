@@ -120,10 +120,11 @@ impl Settings {
 
     /// Save colors as a theme and choose it. The custom theme starts anew after that. Returns
     /// the name the theme got, which differs from the one asked for where that is taken.
-    pub fn save_theme(&mut self, name: &str, colors: crate::theme::Colors) -> String {
+    pub fn save_theme(&mut self, name: &str, colors: crate::theme::Colors, id: String) -> String {
         let taken = self.saved_themes.iter().map(|theme| theme.name.as_str());
         let name = crate::theme::free_name(name, taken);
         self.saved_themes.push(crate::theme::SavedTheme {
+            id,
             name: name.clone(),
             colors: crate::theme::CustomTheme::new(colors),
         });
@@ -291,16 +292,16 @@ mod tests {
             custom_theme: CustomTheme::new(colors(1)),
             ..Default::default()
         };
-        assert_eq!(settings.save_theme("  Night \n shift ", colors(1)), "Night shift");
+        assert_eq!(settings.save_theme("  Night \n shift ", colors(1), "1".to_owned()), "Night shift");
         assert_eq!(settings.theme, "Night shift");
         assert_eq!(settings.theme_colors(), Some(colors(1)));
         assert_eq!(settings.custom_theme, CustomTheme::default());
         // Every theme has a name of its own, also next to the built-in ones.
-        assert_eq!(settings.save_theme("night SHIFT", colors(2)), "night SHIFT 2");
-        assert_eq!(settings.save_theme("Academic", colors(3)), "Academic 2");
-        assert_eq!(settings.save_theme("custom", colors(4)), "custom 2");
-        assert_eq!(settings.save_theme(" ", colors(5)), "My Theme");
-        assert_eq!(settings.save_theme(&"é".repeat(90), colors(6)), "é".repeat(40));
+        assert_eq!(settings.save_theme("night SHIFT", colors(2), "2".to_owned()), "night SHIFT 2");
+        assert_eq!(settings.save_theme("Academic", colors(3), "3".to_owned()), "Academic 2");
+        assert_eq!(settings.save_theme("custom", colors(4), "4".to_owned()), "custom 2");
+        assert_eq!(settings.save_theme(" ", colors(5), "5".to_owned()), "My Theme");
+        assert_eq!(settings.save_theme(&"é".repeat(90), colors(6), "6".to_owned()), "é".repeat(40));
         // The chosen theme stays chosen under its new name, and keeps its own name.
         settings.theme = "Night shift".to_owned();
         assert_eq!(settings.rename_theme("Night shift", "Night Shift"), "Night Shift");

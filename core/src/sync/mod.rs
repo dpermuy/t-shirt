@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod items;
 pub mod keys;
 pub mod secrets;
 
