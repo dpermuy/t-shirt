@@ -139,6 +139,11 @@ impl Library {
         self.error = Some(error);
     }
 
+    /// A new ID that no other has, on any Mac. IDs made later sort later.
+    pub fn new_id(&self) -> Result<String, LibraryError> {
+        self.store.id_at(self.now())
+    }
+
     /// The time in milliseconds since 1970.
     pub(crate) fn now(&self) -> i64 {
         #[cfg(test)]

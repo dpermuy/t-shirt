@@ -333,13 +333,8 @@ impl Store {
         Ok(())
     }
 
-    /// A new ID that no other has, on any Mac: when it was made, and random digits. IDs made
-    /// later sort later.
-    pub fn new_id(&self) -> Result<String, LibraryError> {
-        self.id_at(now_in_milliseconds())
-    }
-
-    fn id_at(&self, time: i64) -> Result<String, LibraryError> {
+    /// An ID that no other has, on any Mac: when it was made, and random digits.
+    pub(crate) fn id_at(&self, time: i64) -> Result<String, LibraryError> {
         let random: String =
             self.connection
                 .query_row("SELECT lower(hex(randomblob(10)))", [], |row| row.get(0))?;

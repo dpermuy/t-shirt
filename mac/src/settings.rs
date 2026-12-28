@@ -931,7 +931,7 @@ fn theme_editor(app: &App, theme: String) -> Page {
                     return;
                 };
                 defer(move |app| {
-                    let id = app.with_store(|store| store.new_id());
+                    let id = app.library.borrow().new_id().unwrap_or_default();
                     app.change_settings(|settings| {
                         settings.save_theme(&typed, colors, id);
                     });

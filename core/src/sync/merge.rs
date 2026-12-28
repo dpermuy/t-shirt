@@ -716,7 +716,8 @@ mod tests {
         }
 
         fn save_theme(&mut self, name: &str, red: u8) {
-            let id = self.library.store().new_id().unwrap();
+            self.tick();
+            let id = self.library.new_id().unwrap();
             self.change(|settings| {
                 settings.save_theme(name, colors(red), id);
             });
@@ -934,7 +935,7 @@ mod tests {
         a.save_theme("Dusk", 2);
         a.sync().unwrap();
         b.sync().unwrap();
-        assert_eq!(b.themes().len(), 2);
+        assert_eq!(b.themes(), ["Night", "Dusk"]);
         a.change(|settings| {
             settings.delete_theme("Night");
             settings.delete_theme("Dusk");
