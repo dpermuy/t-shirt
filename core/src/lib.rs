@@ -24,6 +24,7 @@ mod shortcuts;
 pub mod spectrum;
 pub mod start;
 mod store;
+pub mod sync;
 pub mod theme;
 mod tree;
 pub mod update;

@@ -11,8 +11,12 @@ edition = "2024"
 rust-version = "1.89.0"
 
 [workspace.dependencies]
+argon2 = "0.5"
+base64 = "0.23"
 dirs = "7.0"
 euclid = "0.22"
+hkdf = "0.12"
+hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "rayon", "webp"] }
 libc = "0.2"
 http = "1.4"
@@ -26,9 +30,20 @@ quickcheck = "1"
 rusqlite = { version = "0.38", features = ["bundled"] }
 serde = "1.0.228"
 serde_json = "1.0"
+sha2 = "0.10"
 tempfile = "3"
+unicode-normalization = "0.1"
 url = "2.5"
 xml = "1.1"
+zeroize = "1"
+zxcvbn = "3"
 
 [workspace.lints.clippy]
 manual_string_new = "warn"
+
+# Hashing a sync password takes seconds without optimization.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
