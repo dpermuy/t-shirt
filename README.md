@@ -104,9 +104,11 @@ Part of that comes from the ad blocker, and from pages going to sleep. With both
 
 ## Privacy
 
-T-Shirt has no account, collects nothing about you, and sends nothing about your browsing anywhere. On its own it only contacts:
+T-Shirt needs no account, collects nothing about you, and sends nothing about your browsing anywhere. On its own it only contacts:
 - GitHub, to check for updates;
 - EasyList, for the ad blocker's lists.
+
+Sync is an optional preview, and off unless you turn it on. When it is on, T-Shirt also contacts its sync server, which keeps your email address and an encrypted copy of what you chose to sync.
 
 Your Tees, history and settings are kept on your Mac in `~/Library/Application Support/T-Shirt`. Passwords are kept there too, encrypted with a key that stays in your keychain.
 

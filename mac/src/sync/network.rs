@@ -28,8 +28,8 @@ use serde_json::{Value, json};
 
 /// The project that everyone's data is in. The key says which project it is and is no secret:
 /// what people may do is decided by the server's rules and their login.
-const URL: &str = "";
-const KEY: &str = "";
+const URL: &str = "https://dsbldkkjwdhmndyasszo.supabase.co";
+const KEY: &str = "sb_publishable_JL4Ru6hmC0UOkbO-Dbypfw_ibkvj7g5";
 
 /// How many records to ask for at once.
 const PAGE: usize = 500;
@@ -46,11 +46,10 @@ pub struct Project {
 /// The sync server, if this build has one.
 pub fn project() -> Option<Project> {
     #[cfg(feature = "automation")]
-    if let Ok(url) = std::env::var("T_SHIRT_SYNC_URL") &&
-        !url.is_empty()
-    {
+    if let Ok(url) = std::env::var("T_SHIRT_SYNC_URL") {
+        // An empty one stands for a build without a server.
         let key = std::env::var("T_SHIRT_SYNC_KEY").unwrap_or_else(|_| "test".to_owned());
-        return Some(Project { url, key });
+        return (!url.is_empty()).then_some(Project { url, key });
     }
     (!URL.is_empty()).then(|| Project {
         url: URL.to_owned(),

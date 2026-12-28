@@ -620,6 +620,7 @@ pub fn page(app: &App) -> Page {
         Step::Email => {
             page.title("Keep settings and themes the same on all your Macs");
             page.line("Encrypted on this Mac before they are sent. We can't read them.");
+            page.line("Sync is a beta.");
             page.top += 14.0;
             let known = sync::email(app);
             page.field("Email", false, known.as_deref().unwrap_or(&email));
