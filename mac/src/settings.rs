@@ -133,8 +133,9 @@ thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
     /// The tab that shows, also the next time the settings open.
     static TAB: Cell<usize> = const { Cell::new(0) };
-    /// Whether the Appearance tab shows the colors of the custom theme instead of the themes.
-    static IS_EDITING_THEME: Cell<bool> = const { Cell::new(false) };
+    /// The theme whose colors the Appearance tab shows instead of the themes: [`CUSTOM_THEME`],
+    /// which has no name yet, or a saved one.
+    static EDITED_THEME: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Show the settings at the Extensions tab.
@@ -168,7 +169,7 @@ pub fn show(app: &App) {
 /// The page was closed.
 pub fn closed() {
     stop_recording(None);
-    IS_EDITING_THEME.set(false);
+    EDITED_THEME.set(None);
     OPEN.set(None);
     if let Some(mtm) = MainThreadMarker::new() &&
         NSColorPanel::sharedColorPanelExists(mtm)
@@ -189,7 +190,7 @@ fn create(app: &App) -> Retained<LayoutView> {
             button.setTitle(&ui::string(title));
             ui::on_action(&button, move |_| {
                 defer(move |app| {
-                    IS_EDITING_THEME.set(false);
+                    EDITED_THEME.set(None);
                     rebuild(app, index);
                 });
             });
@@ -293,10 +294,15 @@ fn rebuild(app: &App, tab: usize) {
     }
 }
 
-/// Show a tab, for automation, and with `editor`, the colors of the custom theme.
+/// Show a tab, for automation, and with `editor`, the colors of the chosen or a new theme.
 #[cfg(feature = "automation")]
 pub fn show_tab_for_test(app: &App, tab: usize, editor: bool) {
-    IS_EDITING_THEME.set(editor);
+    let theme = app.settings().theme;
+    let is_saved = app.settings().saved_theme(&theme).is_some();
+    EDITED_THEME.set(editor.then(|| match is_saved {
+        true => theme,
+        false => CUSTOM_THEME.to_owned(),
+    }));
     rebuild(app, tab.min(TABS.len() - 1));
 }
 
@@ -497,9 +503,9 @@ fn general(app: &App) -> Page {
 }
 
 fn appearance(app: &App) -> Page {
-    match IS_EDITING_THEME.get() {
-        true => theme_editor(app),
-        false => theme_list(app),
+    match EDITED_THEME.with_borrow(Clone::clone) {
+        Some(theme) => theme_editor(app, theme),
+        None => theme_list(app),
     }
 }
 
@@ -583,8 +589,14 @@ fn theme_list(app: &App) -> Page {
         Some(_) => settings.theme.as_str(),
         None => DEFAULT_THEME,
     };
+    // A saved theme that cannot be read is left out.
+    let saved = settings
+        .saved_themes
+        .iter()
+        .filter_map(|theme| Some((theme.name.as_str(), Some(theme.colors.colors()?))));
     let themes = std::iter::once((DEFAULT_THEME, None))
         .chain(THEMES.iter().map(|(name, _)| (*name, Colors::named(name))))
+        .chain(saved)
         .chain([(CUSTOM_THEME, custom.or_else(|| settings.theme_colors()))]);
     let space = (INNER - 2.0 * LEFT - TILE.width) / (COLUMNS - 1) as f64;
     let mut count = 0;
@@ -598,7 +610,11 @@ fn theme_list(app: &App) -> Page {
             name == chosen,
         )));
         button.setImagePosition(NSCellImagePosition::ImageAbove);
-        let title = if is_custom { "Custom…" } else { name };
+        let title = match (is_custom, custom) {
+            (true, None) => "New Theme…",
+            (true, Some(_)) => "Custom…",
+            (false, _) => name,
+        };
         let (weight, color) = match name == chosen {
             true => (0.23, crate::theme::foreground()),
             false => (0.0, crate::theme::secondary()),
@@ -609,7 +625,13 @@ fn theme_list(app: &App) -> Page {
             &color,
             0.0,
         ));
+        if let Some(cell) = button.cell() {
+            cell.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+        }
+        button.setToolTip(Some(&ui::string(title)));
+        let name = name.to_owned();
         ui::on_action(&button, move |_| {
+            let name = name.clone();
             defer(move |app| {
                 app.change_settings(|settings| {
                     if is_custom && settings.custom_theme.colors().is_none() {
@@ -617,9 +639,9 @@ fn theme_list(app: &App) -> Page {
                             settings.theme_colors().unwrap_or(FIRST_CUSTOM),
                         );
                     }
-                    settings.theme = name.to_owned();
+                    settings.theme.clone_from(&name);
                 });
-                IS_EDITING_THEME.set(is_custom);
+                EDITED_THEME.set(is_custom.then_some(name));
                 rebuild(app, APPEARANCE);
             });
         });
@@ -629,6 +651,21 @@ fn theme_list(app: &App) -> Page {
         view.addSubview(&button);
     }
     let mut top = 8.0 + TILE_ROW * count.div_ceil(COLUMNS) as f64 + 14.0;
+    if settings.saved_theme(chosen).is_some() {
+        name(&view, &format!("Your theme “{chosen}”"), top);
+        let edit = ui::text_button("Edit…", mtm, |_| {
+            defer(|app| {
+                EDITED_THEME.set(Some(app.settings().theme));
+                rebuild(app, APPEARANCE);
+            });
+        });
+        edit.setFrame(rect(INNER - LEFT - 190.0, top - 6.0, 90.0, 28.0));
+        view.addSubview(&edit);
+        let delete = delete_button(chosen.to_owned(), mtm);
+        delete.setFrame(rect(INNER - LEFT - 90.0, top - 6.0, 90.0, 28.0));
+        view.addSubview(&delete);
+        top += 40.0;
+    }
     transparency(&view, &settings, top, |_| {});
     text(
         &view,
@@ -647,6 +684,56 @@ fn theme_list(app: &App) -> Page {
         view,
         height: top + 10.0,
     }
+}
+
+/// The button that forgets a saved theme, once that is confirmed.
+fn delete_button(theme: String, mtm: MainThreadMarker) -> Retained<NSButton> {
+    ui::text_button("Delete…", mtm, move |sender| {
+        let window = sender
+            .downcast_ref::<objc2_app_kit::NSView>()
+            .and_then(|view| view.window());
+        let theme = theme.clone();
+        ui::alert(
+            window.as_deref(),
+            &format!("Delete the theme “{theme}”?"),
+            "Its colors are forgotten. Windows go back to the default theme.",
+            &["Delete", "Cancel"],
+            None,
+            mtm,
+            move |button| {
+                if button == 0 {
+                    defer(move |app| {
+                        app.change_settings(|settings| settings.delete_theme(&theme));
+                        EDITED_THEME.set(None);
+                        rebuild(app, APPEARANCE);
+                    });
+                }
+            },
+        );
+    })
+}
+
+/// Take in a color that was typed but not confirmed, before the editor goes away.
+fn finish_typing(field: &NSTextField) {
+    if let Some(window) = field.window() {
+        window.makeFirstResponder(None);
+    }
+}
+
+/// Give the saved theme that is edited the name that was typed. Returns whether one is edited.
+fn rename_edited(app: &App, typed: &str) -> bool {
+    let Some(theme) = EDITED_THEME
+        .with_borrow(Clone::clone)
+        .filter(|theme| theme != CUSTOM_THEME)
+    else {
+        return false;
+    };
+    if typed.trim() != theme {
+        let mut name = theme.clone();
+        app.change_settings(|settings| name = settings.rename_theme(&theme, typed));
+        EDITED_THEME.set(Some(name));
+    }
+    true
 }
 
 /// What a custom theme starts from when no theme is chosen.
@@ -668,26 +755,42 @@ fn legibility(colors: &Colors) -> String {
     }
 }
 
-/// The colors of the custom theme, with a window that follows them.
-fn theme_editor(app: &App) -> Page {
+/// The name and colors of a saved theme or of the custom one, with a window that follows them.
+fn theme_editor(app: &App, theme: String) -> Page {
     let mtm = app.mtm;
     let settings = app.settings();
     let view = LayoutView::new(mtm);
-    let back = ui::icon_button("chevron.left", "Back to Themes", mtm, |_| {
-        defer(|app| {
-            IS_EDITING_THEME.set(false);
-            rebuild(app, APPEARANCE);
-        });
-    });
+    let is_saved = theme != CUSTOM_THEME;
+    let name_field = NSTextField::new(mtm);
+    let leave = {
+        let name_field = name_field.clone();
+        move || {
+            finish_typing(&name_field);
+            let typed = name_field.stringValue().to_string();
+            defer(move |app| {
+                rename_edited(app, &typed);
+                EDITED_THEME.set(None);
+                rebuild(app, APPEARANCE);
+            });
+        }
+    };
+    let back = {
+        let leave = leave.clone();
+        ui::icon_button("chevron.left", "Back to Themes", mtm, move |_| leave())
+    };
     back.setFrame(rect(LEFT - 6.0, 6.0, 24.0, 24.0));
     view.addSubview(&back);
-    let title = ui::label("Custom Theme", 15.0, mtm);
+    let title = ui::label(if is_saved { "Edit Theme" } else { "New Theme" }, 15.0, mtm);
     title.setFont(Some(&ui::bold_font(15.0)));
     title.setTextColor(Some(&crate::theme::foreground()));
     title.setFrame(rect(LEFT + 24.0, 8.0, 300.0, 20.0));
     view.addSubview(&title);
 
-    let colors = settings.custom_theme.colors().unwrap_or(FIRST_CUSTOM);
+    let colors = match settings.saved_theme(&theme) {
+        Some(saved) => saved.colors.colors(),
+        None => settings.custom_theme.colors(),
+    }
+    .unwrap_or(FIRST_CUSTOM);
     let width = INNER - 2.0 * LEFT;
     let preview = WindowPreview::new(look(Some(colors), &settings), mtm);
     preview.setFrame(rect(LEFT, 42.0, width, 236.0));
@@ -712,14 +815,54 @@ fn theme_editor(app: &App) -> Page {
             preview.change(|look| look.colors = Some(colors));
             reading.setStringValue(&ui::string(&legibility(&colors)));
             defer(move |app| {
+                // The theme can have been saved or renamed since the editor opened. A color that
+                // arrives after the editor closed changes nothing.
+                let Some(theme) = EDITED_THEME.with_borrow(Clone::clone) else {
+                    return;
+                };
                 app.change_settings(|settings| {
-                    settings.theme = CUSTOM_THEME.to_owned();
-                    settings.custom_theme = CustomTheme::new(colors);
+                    let saved = settings
+                        .saved_themes
+                        .iter_mut()
+                        .find(|saved| saved.name == theme);
+                    match saved {
+                        Some(saved) => saved.colors = CustomTheme::new(colors),
+                        None => settings.custom_theme = CustomTheme::new(colors),
+                    }
+                    settings.theme = theme;
                 });
             });
         })
     };
     let mut top = 328.0;
+    name(&view, "Name", top + 4.0);
+    name_field.setFont(Some(&ui::font(12.0, 0.0)));
+    name_field.setPlaceholderString(Some(ns_string!("My Theme")));
+    name_field.setUsesSingleLineMode(true);
+    if is_saved {
+        name_field.setStringValue(&ui::string(&theme));
+    }
+    if let Some(cell) = name_field.cell() {
+        cell.setScrollable(true);
+        cell.setSendsActionOnEndEditing(is_saved);
+    }
+    // SAFETY: Every view has this property.
+    let _: () = unsafe {
+        msg_send![&*name_field, setAccessibilityLabel: ns_string!("Name of the theme")]
+    };
+    ui::on_action(&name_field, |sender| {
+        let typed = sender
+            .downcast_ref::<NSTextField>()
+            .map(|field| field.stringValue().to_string());
+        if let Some(typed) = typed {
+            defer(move |app| {
+                rename_edited(app, &typed);
+            });
+        }
+    });
+    name_field.setFrame(rect(INNER - LEFT - 260.0, top + 1.0, 260.0, 24.0));
+    view.addSubview(&name_field);
+    top += 38.0;
     let parts = ["Background", "Text", "Accent"];
     let hexes = [colors.background, colors.foreground, colors.accent].map(Rgb::hex);
     for (index, title) in parts.into_iter().enumerate() {
@@ -772,13 +915,32 @@ fn theme_editor(app: &App) -> Page {
         preview.change(|look| look.opacity = opacity);
     });
     top += 40.0;
-    let done = ui::text_button("Done", mtm, |_| {
-        defer(|app| {
-            IS_EDITING_THEME.set(false);
-            rebuild(app, APPEARANCE);
-        });
-    });
-    done.setFrame(rect(INNER - LEFT - 90.0, top, 90.0, 30.0));
+    let done = match is_saved {
+        true => {
+            let delete = delete_button(theme, mtm);
+            delete.setFrame(rect(LEFT, top, 90.0, 30.0));
+            view.addSubview(&delete);
+            ui::text_button("Done", mtm, move |_| leave())
+        },
+        false => {
+            text(&view, "Saved themes are kept with the others.", top + 7.0);
+            ui::text_button("Save Theme", mtm, move |_| {
+                finish_typing(&name_field);
+                let typed = name_field.stringValue().to_string();
+                let Some(colors) = well_colors(&wells) else {
+                    return;
+                };
+                defer(move |app| {
+                    app.change_settings(|settings| {
+                        settings.save_theme(&typed, colors);
+                    });
+                    EDITED_THEME.set(None);
+                    rebuild(app, APPEARANCE);
+                });
+            })
+        },
+    };
+    done.setFrame(rect(INNER - LEFT - 120.0, top, 120.0, 30.0));
     view.addSubview(&done);
     Page {
         view,

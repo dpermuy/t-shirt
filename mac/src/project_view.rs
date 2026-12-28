@@ -35,6 +35,8 @@ const TEXT_HEIGHT: f64 = 62.0;
 const TITLE_HEIGHT: f64 = 36.0;
 /// How many lines of a note its card shows.
 const NOTE_LINES: isize = 6;
+/// How far what lights up behind a card reaches past it.
+const PLATE_MARGIN: f64 = 9.0;
 
 pub struct ProjectView {
     pub view: Retained<NSScrollView>,
@@ -53,6 +55,9 @@ pub struct ProjectView {
 /// The card of one Tee of the project.
 struct Card {
     id: NodeId,
+    /// What lights up behind the card and around its picture while the pointer is on it.
+    plate: Retained<NSBox>,
+    outline: Retained<NSBox>,
     frame: Retained<NSBox>,
     picture: Retained<NSImageView>,
     /// The icon of the site, or a symbol, while there is no picture.
@@ -73,12 +78,14 @@ struct Card {
 
 impl Card {
     /// Its views, in the order they stack: the badge over the button that opens the Tee.
-    fn views(&self) -> [&NSView; 11] {
+    fn views(&self) -> [&NSView; 13] {
         [
+            &self.plate,
             &self.frame,
             &self.picture,
             &self.icon,
             &self.note,
+            &self.outline,
             &self.title,
             &self.detail,
             &self.button,
@@ -178,6 +185,12 @@ impl ProjectView {
                     let y = below + row * row_height;
                     let picture = rect(x, y, card_width, picture_height);
                     card.frame.setFrame(picture);
+                    card.outline.setFrame(rect(
+                        x - 1.0,
+                        y - 1.0,
+                        card_width + 2.0,
+                        picture_height + 2.0,
+                    ));
                     card.picture.setFrame(rect(
                         x + 1.0,
                         y + 1.0,
@@ -210,6 +223,12 @@ impl ProjectView {
                         y + picture_height + 8.0 + title_height,
                         card_width,
                         16.0,
+                    ));
+                    card.plate.setFrame(rect(
+                        x - PLATE_MARGIN,
+                        y - PLATE_MARGIN,
+                        card_width + 2.0 * PLATE_MARGIN,
+                        picture_height + 8.0 + title_height + 16.0 + 2.0 * PLATE_MARGIN,
                     ));
                     card.button
                         .setFrame(rect(x, y, card_width, picture_height + TEXT_HEIGHT));
@@ -356,6 +375,14 @@ impl ProjectView {
                     }
                 });
             });
+            let (plate, outline) = (card.plate.clone(), card.outline.clone());
+            ui::on_hover(&card.button, move |is_on| {
+                ui::animate(0.15, || {
+                    for view in [&plate, &outline] {
+                        view.setAlphaValue(if is_on { 1.0 } else { 0.0 });
+                    }
+                });
+            });
             for view in card.views() {
                 self.document.addSubview(view);
             }
@@ -476,6 +503,23 @@ struct Entry {
 }
 
 fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
+    let plate = NSBox::new(mtm);
+    plate.setBoxType(NSBoxType::Custom);
+    plate.setBorderWidth(0.0);
+    plate.setCornerRadius(8.0 + PLATE_MARGIN);
+    plate.setFillColor(&crate::theme::hover());
+    // Without a layer of its own, a box that starts out see-through never appears.
+    plate.setWantsLayer(true);
+    plate.setAlphaValue(0.0);
+    let outline = NSBox::new(mtm);
+    outline.setBoxType(NSBoxType::Custom);
+    outline.setBorderWidth(2.0);
+    outline.setCornerRadius(9.0);
+    outline.setBorderColor(&crate::theme::accent_line());
+    outline.setFillColor(&objc2_app_kit::NSColor::clearColor());
+    outline.setWantsLayer(true);
+    outline.setAlphaValue(0.0);
+
     let frame = NSBox::new(mtm);
     frame.setBoxType(NSBoxType::Custom);
     frame.setBorderWidth(1.0);
@@ -596,6 +640,8 @@ fn new_card(app: &App, entry: &Entry, mtm: MainThreadMarker) -> Card {
 
     Card {
         id,
+        plate,
+        outline,
         frame,
         picture,
         icon,

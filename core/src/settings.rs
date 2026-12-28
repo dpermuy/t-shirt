@@ -30,10 +30,13 @@ pub struct Settings {
     /// Sites whose passwords are never saved.
     pub never_save_passwords: Vec<String>,
     /// The name of the theme of the browser's own parts: [`crate::theme::DEFAULT_THEME`],
-    /// [`crate::theme::CUSTOM_THEME`] or one of [`crate::theme::THEMES`].
+    /// [`crate::theme::CUSTOM_THEME`], or one of [`crate::theme::THEMES`] or of
+    /// [`Settings::saved_themes`].
     pub theme: String,
     /// The colors of [`crate::theme::CUSTOM_THEME`].
     pub custom_theme: crate::theme::CustomTheme,
+    /// The custom themes that were given names, in the order they were made.
+    pub saved_themes: Vec<crate::theme::SavedTheme>,
     /// How see-through the window is with a theme, in percent, up to [`MOST_TRANSPARENT`].
     pub transparency: u8,
     /// Whether notes, projects and the start page are see-through like the rest of the window.
@@ -76,6 +79,7 @@ impl Default for Settings {
             never_save_passwords: Vec::new(),
             theme: crate::theme::DEFAULT_THEME.to_owned(),
             custom_theme: crate::theme::CustomTheme::default(),
+            saved_themes: Vec::new(),
             transparency: 0,
             see_through_pages: true,
             copy_selection: true,
@@ -105,7 +109,51 @@ impl Settings {
     pub fn theme_colors(&self) -> Option<crate::theme::Colors> {
         match self.theme.as_str() {
             crate::theme::CUSTOM_THEME => self.custom_theme.colors(),
-            name => crate::theme::Colors::named(name),
+            name => crate::theme::Colors::named(name)
+                .or_else(|| self.saved_theme(name)?.colors.colors()),
+        }
+    }
+
+    pub fn saved_theme(&self, name: &str) -> Option<&crate::theme::SavedTheme> {
+        self.saved_themes.iter().find(|theme| theme.name == name)
+    }
+
+    /// Save colors as a theme and choose it. The custom theme starts anew after that. Returns
+    /// the name the theme got, which differs from the one asked for where that is taken.
+    pub fn save_theme(&mut self, name: &str, colors: crate::theme::Colors) -> String {
+        let taken = self.saved_themes.iter().map(|theme| theme.name.as_str());
+        let name = crate::theme::free_name(name, taken);
+        self.saved_themes.push(crate::theme::SavedTheme {
+            name: name.clone(),
+            colors: crate::theme::CustomTheme::new(colors),
+        });
+        self.custom_theme = crate::theme::CustomTheme::default();
+        self.theme.clone_from(&name);
+        name
+    }
+
+    /// Give a saved theme another name. Returns the name it has then.
+    pub fn rename_theme(&mut self, name: &str, new_name: &str) -> String {
+        let Some(index) = self.saved_themes.iter().position(|theme| theme.name == name) else {
+            return name.to_owned();
+        };
+        if new_name.trim().is_empty() {
+            return name.to_owned();
+        }
+        let others = self.saved_themes.iter().map(|theme| theme.name.as_str());
+        let new_name = crate::theme::free_name(new_name, others.filter(|other| *other != name));
+        self.saved_themes[index].name.clone_from(&new_name);
+        if self.theme == name {
+            self.theme.clone_from(&new_name);
+        }
+        new_name
+    }
+
+    /// Forget a saved theme. If it was chosen, the default one is.
+    pub fn delete_theme(&mut self, name: &str) {
+        self.saved_themes.retain(|theme| theme.name != name);
+        if self.theme == name {
+            self.theme = crate::theme::DEFAULT_THEME.to_owned();
         }
     }
 
@@ -227,6 +275,47 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"awake_pages": 4}"#).unwrap();
         assert_eq!(old.theme, "Default");
         assert_eq!(old.theme_colors(), None);
+    }
+
+    #[test]
+    fn saves_themes_by_name() {
+        use crate::theme::{Colors, CustomTheme, Rgb};
+
+        let colors = |red| Colors {
+            background: Rgb(red, 0, 0),
+            foreground: Rgb(255, 255, 255),
+            accent: Rgb(0, 255, 0),
+        };
+        let mut settings = Settings {
+            theme: "Custom".to_owned(),
+            custom_theme: CustomTheme::new(colors(1)),
+            ..Default::default()
+        };
+        assert_eq!(settings.save_theme("  Night \n shift ", colors(1)), "Night shift");
+        assert_eq!(settings.theme, "Night shift");
+        assert_eq!(settings.theme_colors(), Some(colors(1)));
+        assert_eq!(settings.custom_theme, CustomTheme::default());
+        // Every theme has a name of its own, also next to the built-in ones.
+        assert_eq!(settings.save_theme("night SHIFT", colors(2)), "night SHIFT 2");
+        assert_eq!(settings.save_theme("Academic", colors(3)), "Academic 2");
+        assert_eq!(settings.save_theme("custom", colors(4)), "custom 2");
+        assert_eq!(settings.save_theme(" ", colors(5)), "My Theme");
+        assert_eq!(settings.save_theme(&"é".repeat(90), colors(6)), "é".repeat(40));
+        // The chosen theme stays chosen under its new name, and keeps its own name.
+        settings.theme = "Night shift".to_owned();
+        assert_eq!(settings.rename_theme("Night shift", "Night Shift"), "Night Shift");
+        assert_eq!(settings.theme_colors(), Some(colors(1)));
+        assert_eq!(settings.rename_theme("Night Shift", "My theme"), "My theme 2");
+        assert_eq!(settings.rename_theme("My theme 2", " "), "My theme 2");
+        assert_eq!(settings.rename_theme("Nobody", "Somebody"), "Nobody");
+        // They survive being written down.
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), settings);
+        settings.delete_theme("Academic 2");
+        assert_eq!(settings.theme, "My theme 2");
+        settings.delete_theme("My theme 2");
+        assert_eq!((settings.theme.as_str(), settings.theme_colors()), ("Default", None));
+        assert_eq!(settings.saved_themes.len(), 4);
     }
 
     #[test]

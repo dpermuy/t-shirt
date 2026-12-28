@@ -61,7 +61,7 @@ Every shortcut can be changed in Settings.
   - Sites ask before they use your camera or microphone.
   - Private windows keep nothing.
 - **Notes beside your pages.** Notes support bold, italic, struck-out text, bullets and to-do lists, and live in the tree with the pages they belong to.
-- **Looks how you like it.** Pick one of 20 themes or make your own, and let the desktop show through.
+- **Looks how you like it.** Pick one of 20 themes, or make your own and save them by name, and let the desktop show through.
 - **Copies what you select.** Select text on a page or in a note, and it is on the clipboard. You can turn this off in Settings.
 - **Brings your things with you.** Import bookmarks from Safari, Chrome, Firefox, Edge, Brave and Arc, and passwords exported from the Passwords app, Safari, Chrome or Firefox.
 

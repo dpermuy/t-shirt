@@ -178,6 +178,17 @@ impl Colors {
     }
 }
 
+/// A custom theme that was given a name, to choose it again.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct SavedTheme {
+    pub name: String,
+    pub colors: CustomTheme,
+}
+
+/// The longest that the name of a saved theme gets, in characters.
+const LONGEST_NAME: usize = 40;
+
 impl CustomTheme {
     /// The colors, if all three are written right.
     pub fn colors(&self) -> Option<Colors> {
@@ -195,6 +206,32 @@ impl CustomTheme {
             accent: colors.accent.hex(),
         }
     }
+}
+
+/// A name for a saved theme from what was typed, which no built-in theme and none of `taken` has,
+/// whatever the case of the letters: a number is added where it takes one.
+pub(crate) fn free_name<'a>(typed: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    let words: String = typed
+        .chars()
+        .map(|char| if char.is_control() { ' ' } else { char })
+        .collect();
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = words.chars().take(LONGEST_NAME).collect();
+    let name = match name.trim() {
+        "" => "My Theme",
+        name => name,
+    };
+    let is_taken = |name: &str| {
+        [DEFAULT_THEME, CUSTOM_THEME]
+            .into_iter()
+            .chain(THEMES.iter().map(|(name, _)| *name))
+            .chain(taken.clone())
+            .any(|other| other.to_lowercase() == name.to_lowercase())
+    };
+    std::iter::once(name.to_owned())
+        .chain((2..).map(|number| format!("{name} {number}")))
+        .find(|name| !is_taken(name))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
