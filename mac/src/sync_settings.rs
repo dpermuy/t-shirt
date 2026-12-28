@@ -271,6 +271,7 @@ fn describe(problem: Problem, step: Step) -> &'static str {
     match problem {
         Problem::Login(LoginError::Offline) |
         Problem::Stop(Stop::Server(ServerError::Offline)) => "There is no internet connection.",
+        Problem::Login(LoginError::NotSent) => "The code could not be sent. Try again in a while.",
         Problem::Login(LoginError::WrongCode) => "This code is wrong or too old.",
         Problem::Login(LoginError::TooManyCodes) |
         Problem::Stop(Stop::Server(ServerError::TooMany)) => {

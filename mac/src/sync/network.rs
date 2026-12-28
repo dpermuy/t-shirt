@@ -72,6 +72,8 @@ pub struct Session {
 pub enum LoginError {
     Offline,
     Unavailable,
+    /// The server is there but could not send the code, as when its email service refuses.
+    NotSent,
     WrongCode,
     TooManyCodes,
     LoggedOut,
@@ -308,7 +310,7 @@ pub fn send_code(project: &Project, email: &str) -> Result<(), LoginError> {
     auth(project, "otp", &body)
         .map(|_| ())
         .map_err(|error| match error {
-            LoginError::WrongCode => LoginError::Unavailable,
+            LoginError::WrongCode | LoginError::Unavailable => LoginError::NotSent,
             error => error,
         })
 }

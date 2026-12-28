@@ -90,6 +90,11 @@ async function part(test: (server: PretendServer, a: Person, b: Person) => Promi
     }
     const [a, b] = macs.map((mac) => new Person(mac));
     await a.sees("01 / 05", `[${LOG_IN}]`);
+    if (test === turningItOn) {
+      await a.picture("start");
+      await a.mac.run("hover 400 668");
+      await a.picture("start-hovered");
+    }
     await a.press("Skip");
     await b.press(LOG_IN);
     await b.sees("Keep settings and themes the same");
@@ -111,6 +116,9 @@ async function turningItOn(server: PretendServer, a: Person, b: Person) {
   await a.press("General");
   await a.press("Sync");
   await a.sees("<0 letters>");
+  await a.type("unsent@example.com");
+  await a.sees("The code could not be sent. Try again in a while.");
+  await a.mac.run("menu Select All");
   await a.type(` ${EMAIL.toUpperCase()}`);
   await a.sees("Check your email", EMAIL);
   await a.picture("code");

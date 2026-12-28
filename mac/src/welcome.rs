@@ -16,9 +16,12 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSBox, NSBoxType, NSButton, NSColor, NSFont, NSFontAttributeName,
     NSForegroundColorAttributeName, NSImageView, NSParagraphStyleAttributeName, NSTextField,
-    NSView, NSWorkspace,
+    NSUnderlineStyle, NSUnderlineStyleAttributeName, NSView, NSWorkspace,
 };
-use objc2_foundation::{NSAttributedString, NSDictionary, NSString, NSURL};
+use objc2_foundation::{
+    NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSRange, NSString,
+    NSURL,
+};
 
 use crate::app::App;
 use crate::run_loop::defer;
@@ -74,6 +77,8 @@ pub struct Welcome {
     next: Retained<NSButton>,
     /// The way to the sync, on the first step.
     log_in: Retained<NSButton>,
+    /// What lights up behind it when the pointer is on it.
+    log_in_plate: Retained<NSBox>,
     window: RefCell<Weak<BrowserWindow>>,
     /// The parts of the step that is shown, laid out by [`Self::place`].
     parts: RefCell<Parts>,
@@ -131,8 +136,22 @@ impl Welcome {
         let next = text_button("Continue", 15.0, true, mtm);
         view.addSubview(&back);
         view.addSubview(&next);
-        let log_in = text_button("Already use T-Shirt on another Mac? Log In", 13.0, false, mtm);
+        let log_in_plate = NSBox::new(mtm);
+        log_in_plate.setBoxType(NSBoxType::Custom);
+        log_in_plate.setBorderWidth(0.0);
+        log_in_plate.setCornerRadius(6.0);
+        log_in_plate.setFillColor(&crate::theme::hover());
+        log_in_plate.setAlphaValue(0.0);
+        view.addSubview(&log_in_plate);
+        let log_in = NSButton::new(mtm);
+        log_in.setBordered(false);
+        log_in.setAlignment(objc2_app_kit::NSTextAlignment::Left);
+        log_in.setAttributedTitle(&log_in_title());
         view.addSubview(&log_in);
+        let plate = log_in_plate.clone();
+        ui::on_hover(&log_in, move |is_on| {
+            animate(0.15, || plate.setAlphaValue(if is_on { 1.0 } else { 0.0 }));
+        });
 
         let welcome = Rc::new(Welcome {
             view,
@@ -144,6 +163,7 @@ impl Welcome {
             back,
             next,
             log_in,
+            log_in_plate,
             window: RefCell::new(Rc::downgrade(window)),
             parts: RefCell::default(),
         });
@@ -204,11 +224,14 @@ impl Welcome {
                 .back
                 .setFrame(rect(margin + 2.0, size.height - 62.0, 80.0, 28.0));
             // Where the other steps have the button to go back.
-            welcome.log_in.setFrame(rect(
-                margin,
-                size.height - 60.0,
-                (size.width - 2.0 * margin - 170.0).clamp(0.0, 360.0),
-                24.0,
+            let width = welcome.log_in.intrinsicContentSize().width.ceil();
+            let width = width.min(size.width - 2.0 * margin - 170.0).max(0.0);
+            welcome.log_in.setFrame(rect(margin, size.height - 60.0, width, 24.0));
+            welcome.log_in_plate.setFrame(rect(
+                margin - 8.0,
+                size.height - 62.0,
+                width + 16.0,
+                28.0,
             ));
             welcome.next.setFrame(rect(
                 size.width - margin - 154.0,
@@ -241,6 +264,7 @@ impl Welcome {
         self.back.setHidden(step == 0);
         let can_log_in = crate::sync::is_available() && crate::sync::email(app).is_none();
         self.log_in.setHidden(step != 0 || !can_log_in);
+        self.log_in_plate.setHidden(step != 0 || !can_log_in);
         let last = step + 1 == STEPS;
         set_text_button(
             &self.next,
@@ -1402,6 +1426,21 @@ pub(crate) fn wrapping(
     field.setAttributedStringValue(&styled(text, font, color, spacing));
     field.setSelectable(false);
     field
+}
+
+/// The question about other Macs, with its answer underlined in the accent, as a link.
+fn log_in_title() -> Retained<NSAttributedString> {
+    let title = NSMutableAttributedString::new();
+    let font = ui::display_font(13.0, 0.0);
+    let question = "Already use T-Shirt on another Mac? ";
+    title.appendAttributedString(&styled(question, &font, &crate::theme::secondary(), 0.0));
+    let start = title.length();
+    title.appendAttributedString(&styled("Log In", &font, &crate::theme::accent_text(), 0.0));
+    let line = NSNumber::new_isize(NSUnderlineStyle::Single.0);
+    let range = NSRange::new(start, title.length() - start);
+    // SAFETY: The key is a constant that takes a number, and the range is within the title.
+    unsafe { title.addAttribute_value_range(NSUnderlineStyleAttributeName, &line, range) };
+    Retained::into_super(title)
 }
 
 /// A button that is only words: the accent's, when it is the one to press.

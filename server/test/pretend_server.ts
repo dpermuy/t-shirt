@@ -144,6 +144,10 @@ export class PretendServer {
     }
     const body: Row = request.method === "POST" ? await request.json().catch(() => ({})) : {};
     if (path === "/auth/v1/otp") {
+      // As when the project's own email service refuses it.
+      if (body.email === "unsent@example.com") {
+        return Response.json({ error_code: "unexpected_failure" }, { status: 500 });
+      }
       return Response.json({});
     }
     if (path === "/auth/v1/verify") {
