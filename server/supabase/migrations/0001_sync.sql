@@ -20,8 +20,9 @@ create table public.accounts (
     password_settings jsonb not null,
     key_by_password text not null,
     key_by_recovery text,
-    -- When somebody asked to start over, who can finish that a week later.
-    start_over_at timestamptz,
+    -- When somebody asked to start over, which they can finish a week later. In milliseconds
+    -- since 1970.
+    start_over_at bigint,
     check (length(password_salt) <= 100),
     check (length(password_settings::text) <= 200),
     check (length(key_by_password) <= 500),
@@ -64,6 +65,11 @@ create policy "People read their own records" on public.records
 -- Helpers, in a schema that Supabase does not offer to anyone.
 create schema private;
 revoke all on schema private from public;
+
+create function private.milliseconds() returns bigint
+language sql stable set search_path = '' as $$
+    select (extract(epoch from now()) * 1000)::bigint
+$$;
 
 create function private.hash_of(write_key text) returns text
 language plpgsql immutable set search_path = '' as $$
@@ -285,7 +291,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
     account public.accounts := private.own_account();
 begin
-    update public.accounts a set start_over_at = coalesce(a.start_over_at, now())
+    update public.accounts a set start_over_at = coalesce(a.start_over_at, private.milliseconds())
     where a.user_id = account.user_id;
     return '{}';
 end $$;
@@ -304,7 +310,9 @@ language plpgsql security definer set search_path = '' as $$
 declare
     account public.accounts := private.own_account();
 begin
-    if account.start_over_at is null or account.start_over_at > now() - interval '7 days' then
+    if account.start_over_at is null or
+        account.start_over_at > private.milliseconds() - 7 * 24 * 60 * 60 * 1000
+    then
         raise exception 'too_early';
     end if;
     delete from public.accounts a where a.user_id = account.user_id;

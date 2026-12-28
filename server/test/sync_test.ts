@@ -225,7 +225,7 @@ test("starts_over_after_a_week", async ({ db, a, b }) => {
   await db.call(a, "cancel_start_over", { write_key: KEY });
   assertEquals((await db.as(a, "select start_over_at from accounts"))[0].start_over_at, null);
   await db.call(a, "request_start_over");
-  await db.run("update accounts set start_over_at = start_over_at - interval '7 days'");
+  await db.run("update accounts set start_over_at = start_over_at - 604800000");
   // Asking again does not start the week again.
   await db.call(a, "request_start_over");
   await refuses(() => db.call(b, "finish_start_over"), "too_early");
