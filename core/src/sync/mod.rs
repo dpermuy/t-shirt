@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod keys;
+pub mod secrets;
 
 /// Fills a slice with random bytes. The system's own source is up to the app.
 pub type Random<'a> = &'a mut dyn FnMut(&mut [u8]);
