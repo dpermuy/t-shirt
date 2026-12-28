@@ -14,7 +14,7 @@ use linktree::settings::MOST_TRANSPARENT;
 use linktree::{Command, SEARCH_ENGINES, Settings, Shortcut, Shortcuts};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSBezierPath, NSBox, NSBoxType, NSButton, NSButtonType, NSCellImagePosition,
     NSColor, NSColorPanel, NSColorWell, NSControlStateValueOn, NSEvent, NSEventMask,
@@ -53,19 +53,57 @@ enum SiteList {
     NeverSavePasswords,
 }
 
+impl SiteList {
+    fn of(self, settings: &mut Settings) -> &mut Vec<String> {
+        match self {
+            SiteList::Links => &mut settings.excluded_sites,
+            SiteList::AdBlockerOff => &mut settings.ad_blocker_off_sites,
+            SiteList::NeverSavePasswords => &mut settings.never_save_passwords,
+        }
+    }
+}
+
+/// A list of sites that shows.
+struct ShownList {
+    text: Retained<NSTextView>,
+    list: SiteList,
+    /// The sites it had when it was filled or saved last.
+    before: Vec<String>,
+}
+
+impl ShownList {
+    fn sites(&self) -> Vec<String> {
+        lines(&self.text.string().to_string())
+    }
+}
+
+/// What somebody did to a list of sites.
+struct ListEdit {
+    list: SiteList,
+    before: Vec<String>,
+    after: Vec<String>,
+}
+
+fn lines(text: &str) -> Vec<String> {
+    let lines = text.lines().map(|line| line.trim().to_owned());
+    lines.filter(|line| !line.is_empty()).collect()
+}
+
 thread_local! {
+    /// The list of sites on the tab that shows, if it has one.
+    static SHOWN_LIST: RefCell<Option<ShownList>> = const { RefCell::new(None) };
     /// What the Extensions tab says about the filter lists, to update it when they change.
     static FILTER_STATUS: RefCell<Option<Retained<NSTextField>>> =
         const { RefCell::new(None) };
 }
 
 define_class!(
-    /// Saves the lists of sites when they change.
+    /// Saves the list of sites that shows once somebody is done with it. Each letter would leave
+    /// its trace in the sync.
     // SAFETY: NSObject has no subclassing requirements, and this does not implement `Drop`.
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
     #[name = "TSSettingsController"]
-    #[ivars = (Retained<NSTextView>, SiteList)]
     struct SettingsController;
 
     // SAFETY: There are no requirements.
@@ -73,23 +111,11 @@ define_class!(
 
     // SAFETY: The method has the right signature.
     unsafe impl NSTextDelegate for SettingsController {
-        #[unsafe(method(textDidChange:))]
-        fn text_did_change(&self, _: &NSNotification) {
-            let (text, list) = self.ivars();
-            let list = *list;
-            let sites: Vec<_> = text
-                .string()
-                .to_string()
-                .lines()
-                .map(|line| line.trim().to_owned())
-                .filter(|line| !line.is_empty())
-                .collect();
-            defer(move |app| {
-                app.change_settings(|settings| match list {
-                    SiteList::Links => settings.excluded_sites = sites,
-                    SiteList::AdBlockerOff => settings.ad_blocker_off_sites = sites,
-                    SiteList::NeverSavePasswords => settings.never_save_passwords = sites,
-                })
+        #[unsafe(method(textDidEndEditing:))]
+        fn text_did_end_editing(&self, _: &NSNotification) {
+            defer(|app| {
+                save_list(app);
+                refresh_list(app);
             });
         }
     }
@@ -97,6 +123,55 @@ define_class!(
     // SAFETY: There are no requirements.
     unsafe impl NSTextViewDelegate for SettingsController {}
 );
+
+/// What was typed into the list that shows since it was saved last.
+fn take_list_edit() -> Option<ListEdit> {
+    SHOWN_LIST.with_borrow_mut(|shown| {
+        let shown = shown.as_mut()?;
+        let after = shown.sites();
+        let before = std::mem::replace(&mut shown.before, after.clone());
+        (before != after).then_some(ListEdit {
+            list: shown.list,
+            before,
+            after,
+        })
+    })
+}
+
+/// Change what was changed in a list, and leave alone what other Macs or windows did to it.
+fn apply_list_edit(app: &App, edit: ListEdit) {
+    app.change_settings(|settings| {
+        let sites = edit.list.of(settings);
+        *sites = linktree::settings::merge_list(sites, &edit.before, edit.after);
+    });
+}
+
+/// Save what was typed into the list that shows.
+pub fn save_list(app: &App) {
+    if let Some(edit) = take_list_edit() {
+        apply_list_edit(app, edit);
+    }
+}
+
+/// Show what became of the list of sites, unless somebody is typing there.
+pub fn refresh_list(app: &App) {
+    SHOWN_LIST.with_borrow_mut(|shown| {
+        let Some(shown) = shown else {
+            return;
+        };
+        let text = &shown.text;
+        let has_keyboard = text
+            .window()
+            .and_then(|window| window.firstResponder())
+            .is_some_and(|responder| std::ptr::addr_eq(&*responder, &**text));
+        let sites = shown.list.of(&mut app.settings()).join("\n");
+        let sites_there = lines(&sites);
+        if !has_keyboard && shown.sites() == shown.before && shown.before != sites_there {
+            text.setString(&ui::string(&sites));
+            shown.before = sites_there;
+        }
+    });
+}
 
 /// The name of the tab that is only there if sync is.
 pub(crate) const SYNC: &str = "Sync";
@@ -198,6 +273,11 @@ pub fn closed() {
     stop_recording(None);
     EDITED_THEME.set(None);
     OPEN.set(None);
+    let edit = take_list_edit();
+    SHOWN_LIST.set(None);
+    if let Some(edit) = edit {
+        defer(|app| apply_list_edit(app, edit));
+    }
     crate::sync_settings::closed();
     if let Some(mtm) = MainThreadMarker::new() &&
         NSColorPanel::sharedColorPanelExists(mtm)
@@ -290,6 +370,7 @@ fn fill_tab(app: &App) {
         .find(|(name, _)| *name == TAB.get())
         .unwrap_or(tabs[0]);
     TAB.set(chosen);
+    SHOWN_LIST.set(None);
     let Page { view, height } = make(app);
     OPEN.with_borrow(|open| {
         let Some(open) = open else {
@@ -324,11 +405,31 @@ fn rebuild(app: &App, tab: &'static str) {
         return;
     };
     let place = scroll.contentView().bounds().origin;
+    save_list(app);
     fill_tab(app);
     if is_same {
         scroll.contentView().scrollToPoint(place);
         scroll.reflectScrolledClipView(&scroll.contentView());
     }
+}
+
+/// Put the cursor at the end of the list of sites that shows, for automation.
+#[cfg(feature = "automation")]
+pub fn edit_list_for_test() -> bool {
+    use objc2::Message;
+    fn find(view: &objc2_app_kit::NSView) -> Option<Retained<NSTextView>> {
+        let found = view.downcast_ref::<NSTextView>().map(|text| text.retain());
+        found.or_else(|| view.subviews().iter().find_map(|view| find(&view)))
+    }
+    let scroll = OPEN.with_borrow(|open| open.as_ref().map(|open| open.scroll.clone()));
+    let Some(text) = scroll.and_then(|scroll| find(&scroll)) else {
+        return false;
+    };
+    if let Some(window) = text.window() {
+        window.makeFirstResponder(Some(&text));
+    }
+    text.setSelectedRange(objc2_foundation::NSRange::new(text.string().length(), 0));
+    true
 }
 
 /// Show a tab, for automation, and with `editor`, the colors of the chosen or a new theme.
@@ -987,9 +1088,36 @@ fn theme_editor(app: &App, theme: String) -> Page {
     }
 }
 
+/// A box with a list of sites, down to the end of the page.
+fn site_list(app: &App, view: &LayoutView, list: SiteList, top: f64) {
+    let mtm = app.mtm;
+    let scroll = NSTextView::scrollableTextView(mtm);
+    let text = scroll
+        .documentView()
+        .and_then(|view| view.downcast::<NSTextView>().ok())
+        .expect("This is what the method is for");
+    text.setRichText(false);
+    text.setAutomaticTextReplacementEnabled(false);
+    text.setFont(Some(&crate::ui::font(12.0, 0.0)));
+    let sites = list.of(&mut app.settings()).join("\n");
+    text.setString(&ui::string(&sites));
+    let controller = SettingsController::alloc(mtm).set_ivars(());
+    // SAFETY: This is the right signature for `init`.
+    let controller: Retained<SettingsController> = unsafe { msg_send![super(controller), init] };
+    text.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
+    // The text view does not keep its delegate.
+    ui::attach(&text, &controller);
+    scroll.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, HEIGHT - top - 40.0));
+    view.addSubview(&scroll);
+    SHOWN_LIST.set(Some(ShownList {
+        text,
+        list,
+        before: lines(&sites),
+    }));
+}
+
 fn links(app: &App) -> Page {
     let mtm = app.mtm;
-    let settings = app.settings();
     let view = LayoutView::new(mtm);
     name(&view, "Sites that open links in the same Tee", 20.0);
     text(
@@ -997,23 +1125,7 @@ fn links(app: &App) -> Page {
         "One per line. Use *.example.com to include everything under a site.",
         42.0,
     );
-    let scroll = NSTextView::scrollableTextView(mtm);
-    let sites = scroll
-        .documentView()
-        .and_then(|view| view.downcast::<NSTextView>().ok())
-        .expect("This is what the method is for");
-    sites.setRichText(false);
-    sites.setAutomaticTextReplacementEnabled(false);
-    sites.setFont(Some(&crate::ui::font(12.0, 0.0)));
-    sites.setString(&ui::string(&settings.excluded_sites.join("\n")));
-    let controller = SettingsController::alloc(mtm).set_ivars((sites.clone(), SiteList::Links));
-    // SAFETY: This is the right signature for `init`.
-    let controller: Retained<SettingsController> = unsafe { msg_send![super(controller), init] };
-    sites.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
-    // The text view does not keep its delegate.
-    ui::attach(&sites, &controller);
-    scroll.setFrame(rect(LEFT, 66.0, INNER - 2.0 * LEFT, HEIGHT - 66.0 - 40.0));
-    view.addSubview(&scroll);
+    site_list(app, &view, SiteList::Links, 66.0);
     Page {
         view,
         height: HEIGHT,
@@ -1061,25 +1173,7 @@ fn extensions(app: &App) -> Page {
         "One per line. The shield in the sidebar adds and removes them.",
         168.0,
     );
-    let scroll = NSTextView::scrollableTextView(mtm);
-    let off_sites = scroll
-        .documentView()
-        .and_then(|view| view.downcast::<NSTextView>().ok())
-        .expect("This is what the method is for");
-    off_sites.setRichText(false);
-    off_sites.setAutomaticTextReplacementEnabled(false);
-    off_sites.setFont(Some(&crate::ui::font(12.0, 0.0)));
-    off_sites.setString(&ui::string(&settings.ad_blocker_off_sites.join("\n")));
-    let blocker_controller =
-        SettingsController::alloc(mtm).set_ivars((off_sites.clone(), SiteList::AdBlockerOff));
-    // SAFETY: This is the right signature for `init`.
-    let blocker_controller: Retained<SettingsController> =
-        unsafe { msg_send![super(blocker_controller), init] };
-    off_sites.setDelegate(Some(ProtocolObject::from_ref(&*blocker_controller)));
-    // The text view does not keep its delegate.
-    ui::attach(&off_sites, &blocker_controller);
-    scroll.setFrame(rect(LEFT, 192.0, INNER - 2.0 * LEFT, HEIGHT - 192.0 - 40.0));
-    view.addSubview(&scroll);
+    site_list(app, &view, SiteList::AdBlockerOff, 192.0);
     Page {
         view,
         height: HEIGHT,
@@ -1136,25 +1230,7 @@ fn passwords(app: &App) -> Page {
     manage.setFrame(rect(LEFT, 124.0, 180.0, 28.0));
     view.addSubview(&manage);
     name(&view, "Sites whose passwords are never saved", 176.0);
-    let scroll = NSTextView::scrollableTextView(mtm);
-    let never = scroll
-        .documentView()
-        .and_then(|view| view.downcast::<NSTextView>().ok())
-        .expect("This is what the method is for");
-    never.setRichText(false);
-    never.setAutomaticTextReplacementEnabled(false);
-    never.setFont(Some(&crate::ui::font(12.0, 0.0)));
-    never.setString(&ui::string(&settings.never_save_passwords.join("\n")));
-    let password_controller =
-        SettingsController::alloc(mtm).set_ivars((never.clone(), SiteList::NeverSavePasswords));
-    // SAFETY: This is the right signature for `init`.
-    let password_controller: Retained<SettingsController> =
-        unsafe { msg_send![super(password_controller), init] };
-    never.setDelegate(Some(ProtocolObject::from_ref(&*password_controller)));
-    // The text view does not keep its delegate.
-    ui::attach(&never, &password_controller);
-    scroll.setFrame(rect(LEFT, 202.0, INNER - 2.0 * LEFT, HEIGHT - 202.0 - 40.0));
-    view.addSubview(&scroll);
+    site_list(app, &view, SiteList::NeverSavePasswords, 202.0);
     Page {
         view,
         height: HEIGHT,

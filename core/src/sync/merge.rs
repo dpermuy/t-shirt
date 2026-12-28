@@ -82,6 +82,8 @@ pub struct Change {
 /// What the server had to say.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fetched {
+    /// The revision after which this begins.
+    pub after: i64,
     pub revision: i64,
     pub server_time: i64,
     /// Edits with the revisions of their records.
@@ -132,6 +134,7 @@ pub fn fetch(server: &dyn Server, key: &SyncKey, state: &SyncState) -> Result<Fe
         return Err(Stop::OlderServer);
     }
     let mut fetched = Fetched {
+        after: state.fetched,
         revision: account.revision,
         server_time: server.now(),
         start_over_at: account.start_over_at,
@@ -369,9 +372,10 @@ impl Library {
         self.store().value("sync").ok().flatten()
     }
 
-    fn tracked(&mut self) -> Items {
-        let tracked = self.store().sync_items();
-        self.noted(tracked).unwrap_or_default()
+    /// What is tracked. If that cannot be read, nothing may be written either, as it would look
+    /// as if everything had been deleted.
+    fn tracked(&self) -> Result<Items, LibraryError> {
+        self.store().sync_items()
     }
 
     fn noted<T>(&mut self, result: Result<T, LibraryError>) -> Option<T> {
@@ -412,7 +416,10 @@ impl Library {
             return;
         };
         let settings = self.settings().clone();
-        let mut tracked = self.tracked();
+        let tracked = self.tracked();
+        let Some(mut tracked) = self.noted(tracked) else {
+            return;
+        };
         for wanted in Category::ALL {
             match (state.choices.has(wanted), choices.has(wanted)) {
                 (true, false) => tracked.retain(|item, _| category(item) != Some(wanted)),
@@ -470,7 +477,10 @@ impl Library {
             return;
         };
         (state.fetched, state.highest, state.damaged) = (0, 0, 0);
-        let mut tracked = self.tracked();
+        let tracked = self.tracked();
+        let Some(mut tracked) = self.noted(tracked) else {
+            return;
+        };
         for ours in tracked.values_mut() {
             (ours.based_on, ours.is_changed) = (0, true);
         }
@@ -478,11 +488,14 @@ impl Library {
     }
 
     /// Take in what was fetched. Returns what to send.
-    pub fn receive(&mut self, fetched: Fetched) -> Vec<Change> {
-        let Some(mut state) = self.sync_state() else {
-            return Vec::new();
+    pub fn receive(&mut self, fetched: Fetched) -> Result<Vec<Change>, LibraryError> {
+        // If more was chosen meanwhile, everything has to be fetched again. Until then nothing is
+        // sent, as the account may have the same themes.
+        let Some(mut state) = self.sync_state().filter(|state| state.fetched == fetched.after)
+        else {
+            return Ok(Vec::new());
         };
-        let mut tracked = self.tracked();
+        let mut tracked = self.tracked()?;
         for ours in tracked.values_mut().filter(|ours| ours.is_changed) {
             ours.edit.time = correct_time(ours.edit.time, fetched.server_time);
         }
@@ -502,15 +515,15 @@ impl Library {
         state.highest = state.highest.max(fetched.revision);
         state.damaged += fetched.damaged;
         self.apply(&state, &tracked);
-        changes(&tracked)
+        Ok(changes(&tracked))
     }
 
     /// Note what became of the changes that were sent. Returns what is still to send.
-    pub fn sent(&mut self, sent: SentChanges) -> Vec<Change> {
+    pub fn sent(&mut self, sent: SentChanges) -> Result<Vec<Change>, LibraryError> {
         let Some(mut state) = self.sync_state() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        let mut tracked = self.tracked();
+        let mut tracked = self.tracked()?;
         for (item, time, revision) in sent.stored {
             state.highest = state.highest.max(revision);
             if let Some(ours) = tracked.get_mut(&item) {
@@ -535,8 +548,12 @@ impl Library {
         }
         self.apply(&state, &tracked);
         let mut changes = changes(&tracked);
-        changes.retain(|change| !sent.damaged.contains(&change.item));
-        changes
+        changes.retain(|change| {
+            // What was chosen meanwhile waits until it was fetched.
+            let is_from_joining = tracked.get(&change.item).is_some_and(Tracked::is_from_joining);
+            !is_from_joining && !sent.damaged.contains(&change.item)
+        });
+        Ok(changes)
     }
 
     /// Save what is tracked, and set the settings to it.
@@ -574,7 +591,13 @@ impl Library {
             return None;
         }
         let now = self.now();
-        let mut tracked = self.tracked();
+        let mut tracked = match self.tracked() {
+            Ok(tracked) => tracked,
+            Err(error) => {
+                log::error!("Could not track a change: {error}");
+                return None;
+            },
+        };
         for item in changed {
             let last = tracked.get(&item);
             let edit = Edit {
@@ -700,13 +723,13 @@ mod tests {
             self.tick();
             let state = self.library.sync_state().unwrap();
             let fetched = fetch(&self.server, &self.key, &state)?;
-            let mut changes = self.library.receive(fetched);
+            let mut changes = self.library.receive(fetched).unwrap();
             for _ in 0..3 {
                 if changes.is_empty() {
                     break;
                 }
                 let sent = send(&self.server, &self.key, &state.owner(), &changes, &mut random())?;
-                changes = self.library.sent(sent);
+                changes = self.library.sent(sent).unwrap();
             }
             Ok(())
         }
@@ -856,12 +879,12 @@ mod tests {
         let state = a.library.sync_state().unwrap();
         let fetched = fetch(&a.server, &a.key, &state).unwrap();
         a.change(|settings| settings.search_engine = "Google".to_owned());
-        let changes = a.library.receive(fetched);
+        let changes = a.library.receive(fetched).unwrap();
         assert_eq!(a.engine(), "Google");
         assert_eq!(changes.len(), 1);
         let sent = send(&a.server, &a.key, &state.owner(), &changes, &mut random()).unwrap();
         a.change(|settings| settings.search_engine = "Kagi".to_owned());
-        let changes = a.library.sent(sent);
+        let changes = a.library.sent(sent).unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(a.engine(), "Kagi");
         b.sync().unwrap();
@@ -876,7 +899,7 @@ mod tests {
         let (server, mut a, mut b) = pair();
         a.change(|settings| settings.search_engine = "Google".to_owned());
         let state = a.library.sync_state().unwrap();
-        let changes = a.library.receive(fetch(&a.server, &a.key, &state).unwrap());
+        let changes = a.library.receive(fetch(&a.server, &a.key, &state).unwrap()).unwrap();
         // Stored, but this Mac never hears about it.
         send(&a.server, &a.key, &state.owner(), &changes, &mut random()).unwrap();
         a.sync().unwrap();
@@ -992,6 +1015,85 @@ mod tests {
         b.sync().unwrap();
         a.sync().unwrap();
         assert_eq!((a.themes(), b.themes()), (vec!["Night"], vec![]));
+    }
+
+    /// Two Macs with the same theme under different IDs, the second of which does not sync them.
+    fn pair_without_themes_on_b() -> (TestMac, TestMac) {
+        let server = MemoryServer::default();
+        let mut a = TestMac::new(&server, "a");
+        a.save_theme("Night", 1);
+        a.join(Choices::default());
+        a.sync().unwrap();
+        let mut b = TestMac::new(&server, "b");
+        b.save_theme("Night", 1);
+        b.join(Choices {
+            themes: false,
+            ..Default::default()
+        });
+        b.sync().unwrap();
+        a.save_theme("Dusk", 2);
+        a.sync().unwrap();
+        b.sync().unwrap();
+        (a, b)
+    }
+
+    #[test]
+    fn choosing_more_while_fetching_gets_everything() {
+        let (mut a, mut b) = pair_without_themes_on_b();
+        let state = b.library.sync_state().unwrap();
+        let fetched = fetch(&b.server, &b.key, &state).unwrap();
+        b.library.choose(Choices::default());
+        let changes = b.library.receive(fetched).unwrap();
+        // Sending the themes before the account's are known would double them.
+        assert_eq!(changes.len(), 0);
+        b.sync().unwrap();
+        a.sync().unwrap();
+        assert_eq!((a.themes(), b.themes()), (vec!["Night", "Dusk"], vec!["Night", "Dusk"]));
+        assert_eq!(b.library.settings().theme, "Dusk");
+    }
+
+    #[test]
+    fn choosing_more_while_sending_gets_everything() {
+        let (mut a, mut b) = pair_without_themes_on_b();
+        b.change(|settings| settings.search_engine = "Google".to_owned());
+        let state = b.library.sync_state().unwrap();
+        let changes = b.library.receive(fetch(&b.server, &b.key, &state).unwrap()).unwrap();
+        let sent = send(&b.server, &b.key, &state.owner(), &changes, &mut random()).unwrap();
+        b.library.choose(Choices::default());
+        assert_eq!(b.library.sent(sent).unwrap().len(), 0);
+        b.sync().unwrap();
+        a.sync().unwrap();
+        assert_eq!((a.themes(), b.themes()), (vec!["Night", "Dusk"], vec!["Night", "Dusk"]));
+        assert_eq!((a.engine(), b.library.settings().theme.as_str()), ("Google", "Dusk"));
+    }
+
+    #[test]
+    fn unreadable_tracking_changes_nothing() {
+        let (server, mut a, mut b) = pair();
+        a.save_theme("Night", 1);
+        a.sync().unwrap();
+        b.change(|settings| settings.search_engine = "Google".to_owned());
+        b.sync().unwrap();
+        a.library.store().execute_for_test(
+            "UPDATE sync_items SET value = '{' WHERE kind = 'setting' AND id = 'ad_blocker'",
+        );
+        let state = a.library.sync_state().unwrap();
+        let settings = a.library.settings().clone();
+        let fetched = fetch(&server, &a.key, &state).unwrap();
+        assert!(a.library.receive(fetched).is_err());
+        assert!(a.library.sent(SentChanges::default()).is_err());
+        a.library.choose(Choices {
+            sites: false,
+            ..Default::default()
+        });
+        a.library.accept_older_server();
+        assert_eq!(*a.library.settings(), settings);
+        assert_eq!(a.library.sync_state(), Some(state));
+        // Settings can still be changed.
+        a.change(|settings| settings.awake_pages = 5);
+        a.change(|settings| settings.search_engine = "Kagi".to_owned());
+        assert_eq!((a.engine(), a.themes()), ("Kagi", vec!["Night"]));
+        assert!(a.library.store().sync_items().is_err());
     }
 
     #[test]

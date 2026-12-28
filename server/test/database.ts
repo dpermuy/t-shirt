@@ -14,6 +14,10 @@ create role authenticated;
 create role service_role bypassrls;
 create schema auth;
 create table auth.users (id uuid primary key default gen_random_uuid(), email text unique);
+create table auth.identities (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid references auth.users on delete cascade
+);
 create function auth.uid() returns uuid language sql stable as $$
     select (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid
 $$;

@@ -881,6 +881,35 @@ mod tests {
     }
 
     #[test]
+    fn upgrades_although_there_is_a_backup() {
+        // A whole one, from going back to the last version, and a part of one.
+        for old in [None, Some("half a backup")] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("library.db");
+            let backup = directory.path().join("library.version-1.backup");
+            {
+                let mut library = Library::open(&path).unwrap();
+                library.add_all(markdown::parse("- One\n- Two"), TOP).unwrap();
+                library
+                    .store()
+                    .execute_for_test("DROP TABLE sync_items; PRAGMA user_version = 1;");
+            }
+            match old {
+                Some(text) => std::fs::write(&backup, text).unwrap(),
+                None => drop(std::fs::copy(&path, &backup).unwrap()),
+            }
+            let before = std::fs::read(&backup).unwrap();
+            // What is left of a backup that was cut short does not matter either.
+            std::fs::write(directory.path().join("library.version-1.partial"), "half").unwrap();
+            let library = Library::open(&path);
+            assert_eq!(library.map(|library| library.tree().len()).ok(), Some(2));
+            assert_eq!(std::fs::read(&backup).unwrap(), before);
+            assert!(directory.path().join("library.version-1-2.backup").exists());
+            assert!(!directory.path().join("library.version-1.partial").exists());
+        }
+    }
+
+    #[test]
     fn upgrades_a_library_without_sync() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("library.db");

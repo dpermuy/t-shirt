@@ -81,6 +81,8 @@ struct State {
     visit: u64,
     is_busy: bool,
     parts: Option<Parts>,
+    /// Goes up whenever the overview is made, so that only the last one counts the minutes.
+    overview: u64,
     /// What the overview was made for, to notice when it has to be made again.
     shown: Option<(Option<i64>, usize)>,
 }
@@ -101,6 +103,7 @@ thread_local! {
             visit: 0,
             is_busy: false,
             parts: None,
+            overview: 0,
             shown: None,
         })
     };
@@ -113,7 +116,11 @@ fn with<T>(action: impl FnOnce(&mut State) -> T) -> T {
 /// The step to show. Without a login there is nothing to look at but the first one.
 fn step(app: &App) -> Step {
     let is_on = sync::email(app).is_some();
+    let code = sync::unseen_code(app);
     with(|state| {
+        if let (Step::Overview, Some(code)) = (state.step, code) {
+            state.step = Step::Recovery(code, false);
+        }
         if !is_on && matches!(state.step, Step::Overview | Step::ChangePassword | Step::LogOutOthers) {
             state.step = Step::Email;
         }
@@ -182,7 +189,11 @@ pub fn go_back(app: &App) -> bool {
         Step::Email if sync::email(app).is_some() => Step::Overview,
         Step::Email | Step::Overview => return false,
         Step::Recovery(_, true) => Step::Create,
-        Step::Recovery(_, false) | Step::ChangePassword | Step::LogOutOthers => Step::Overview,
+        Step::Recovery(_, false) => {
+            sync::code_was_seen();
+            Step::Overview
+        },
+        Step::ChangePassword | Step::LogOutOthers => Step::Overview,
         Step::Forgot => Step::Unlock,
         Step::Recover => Step::Forgot,
         Step::Replace(_) => Step::Recover,
@@ -237,6 +248,8 @@ impl Waiting {
     ) -> impl FnOnce(&App, Result<T, Problem>) + 'static {
         move |app, result| {
             if with(|state| state.visit) != self.0 {
+                // There may be a new recovery code all the same.
+                refresh(app);
                 return;
             }
             match result {
@@ -350,7 +363,10 @@ fn go_on(app: &App) {
             }
         },
         Step::Recovery(_, true) => go(app, Step::Choose),
-        Step::Recovery(_, false) => go(app, Step::Overview),
+        Step::Recovery(_, false) => {
+            sync::code_was_seen();
+            go(app, Step::Overview);
+        },
         Step::Unlock => {
             let password = typed(0);
             if password.is_empty() {
@@ -923,6 +939,10 @@ fn status_line(status: Status) -> (String, Option<&'static str>) {
             "The server has an older copy, so sync has stopped.",
             Some("Send This Mac's"),
         ),
+        Status::Unreadable => (
+            "Sync can't read its data. Log out, then log in again.",
+            None,
+        ),
     };
     (line.to_owned(), button)
 }
@@ -952,7 +972,9 @@ pub fn refresh(app: &App) {
     if !settings::is_showing(SYNC) || with(|state| state.step) != Step::Overview {
         return;
     }
-    if sync::email(app).is_none() || with(|state| state.shown) != Some(rows(app)) {
+    if sync::email(app).is_none() ||
+        sync::unseen_code(app).is_some() ||
+        with(|state| state.shown) != Some(rows(app)) {
         settings::refresh_tab(app, SYNC);
         return;
     }
@@ -978,21 +1000,22 @@ fn show_status() {
 }
 
 /// Count the minutes since the last sync for as long as the overview shows.
-fn count_minutes(visit: u64) {
+fn count_minutes(overview: u64) {
     ui::after(30.0, move || {
-        if with(|state| state.visit) == visit && settings::is_showing(SYNC) {
+        if with(|state| state.overview) == overview && settings::is_showing(SYNC) {
             defer(refresh);
-            count_minutes(visit);
+            count_minutes(overview);
         }
     });
 }
 
 fn overview(app: &App, mut page: Builder) -> Page {
     let rows = rows(app);
-    let visit = with(|state| {
+    // This is no other step, so what was asked in it still gets its answer.
+    let overview = with(|state| {
         state.shown = Some(rows);
-        state.visit += 1;
-        state.visit
+        state.overview += 1;
+        state.overview
     });
     let (asked, damaged) = rows;
     page.title(&sync::email(app).unwrap_or_default());
@@ -1083,6 +1106,6 @@ fn overview(app: &App, mut page: Builder) -> Page {
     let problem = page.problem();
     let page = page.finish(problem, Some((go_button, "Sync Now")), Some(status));
     show_status();
-    count_minutes(visit);
+    count_minutes(overview);
     page
 }

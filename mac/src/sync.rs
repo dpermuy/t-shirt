@@ -61,6 +61,8 @@ pub enum Status {
     /// The account has a new password with a new key.
     NewPassword,
     OlderServer,
+    /// What this Mac knows about the synced items cannot be read.
+    Unreadable,
 }
 
 /// What logging in found.
@@ -135,6 +137,17 @@ struct Sync {
     /// The number of the last timer. Earlier ones do nothing.
     timer: u64,
     start_over_at: Option<i64>,
+    /// The recovery code that the account has now, and whose it is, until the person saw it.
+    new_code: Option<(String, [u8; 16])>,
+}
+
+impl Sync {
+    /// Ignore what was asked before, also by a sync that is going on.
+    fn begin_epoch(&mut self) -> u64 {
+        self.epoch += 1;
+        self.is_running = false;
+        self.epoch
+    }
 }
 
 type Done = Box<dyn FnOnce(&App, Box<dyn Any>)>;
@@ -154,6 +167,7 @@ thread_local! {
             failures: 0,
             timer: 0,
             start_over_at: None,
+            new_code: None,
         })
     };
     static WORKER: RefCell<Option<Sender<Job>>> = const { RefCell::new(None) };
@@ -339,6 +353,9 @@ mod key_store {
     }
 
     pub fn write(app: &App, key: &[u8]) -> Result<(), ()> {
+        if std::env::var("T_SHIRT_TEST_KEYCHAIN").as_deref() == Ok("refuse to write") {
+            return Err(());
+        }
         std::fs::write(path(app), key).map_err(|_| ())
     }
 
@@ -499,8 +516,10 @@ fn begin_run(app: &App, run: Run) {
 fn received(app: &App, run: Run, fetched: Fetched) {
     with(|sync| sync.start_over_at = fetched.start_over_at);
     crate::run_loop::defer(crate::sync_settings::refresh);
-    let changes = take_in(app, |library| library.receive(fetched));
-    send_round(app, run, changes, ROUNDS);
+    match take_in(app, |library| library.receive(fetched)) {
+        Ok(changes) => send_round(app, run, changes, ROUNDS),
+        Err(error) => unreadable(app, &error),
+    }
 }
 
 /// Let the library take something in, and show it if that changed any setting.
@@ -523,9 +542,9 @@ fn send_round(app: &App, run: Run, changes: Vec<Change>, rounds: usize) {
             return;
         }
         match result {
-            Ok(sent) => {
-                let changes = take_in(app, |library| library.sent(sent));
-                send_round(app, run, changes, rounds - 1);
+            Ok(sent) => match take_in(app, |library| library.sent(sent)) {
+                Ok(changes) => send_round(app, run, changes, rounds - 1),
+                Err(error) => unreadable(app, &error),
             },
             Err(problem) => failed(app, run, problem),
         }
@@ -534,6 +553,13 @@ fn send_round(app: &App, run: Run, changes: Vec<Change>, rounds: usize) {
         send(server, key, &state.owner(), &changes, &mut random)
     };
     ask(app, job, done);
+}
+
+/// Stop, as going on could delete what is on this Mac. Joining again helps.
+fn unreadable(app: &App, error: &linktree::LibraryError) {
+    log::error!("Could not read what is synced: {error}");
+    with(|sync| sync.is_running = false);
+    set_status(app, Status::Unreadable);
 }
 
 fn finished(app: &App) {
@@ -761,10 +787,7 @@ fn start_login() -> u64 {
     cancel();
     with(|sync| {
         sync.login = Some(Login::default());
-        sync.epoch += 1;
-        // A sync that was going on hears nothing any more.
-        sync.is_running = false;
-        sync.epoch
+        sync.begin_epoch()
     })
 }
 
@@ -783,7 +806,7 @@ pub fn cancel() {
     let login = with(|sync| {
         let login = sync.login.take();
         if login.is_some() {
-            sync.epoch += 1;
+            sync.begin_epoch();
         }
         login
     });
@@ -1004,8 +1027,7 @@ fn go_through(app: &App, choices: Choices) -> Result<(), Problem> {
         }
     }
     with(|sync| {
-        sync.epoch += 1;
-        sync.is_running = false;
+        sync.begin_epoch();
         sync.is_refused = false;
         sync.failures = 0;
         sync.key = Some(key);
@@ -1036,6 +1058,22 @@ pub fn change_password(
     ask(app, job, done);
 }
 
+/// Keep a recovery code that the server has already, whatever happens to the page meanwhile.
+fn keep_code(user: &str, code: [u8; 16]) {
+    with(|sync| sync.new_code = Some((user.to_owned(), code)));
+}
+
+/// The recovery code that the person has not seen yet.
+pub fn unseen_code(app: &App) -> Option<[u8; 16]> {
+    let user = state(app)?.user;
+    with(|sync| sync.new_code.as_ref().filter(|(owner, _)| *owner == user).map(|(_, code)| *code))
+}
+
+/// The person has seen the new recovery code.
+pub fn code_was_seen() {
+    with(|sync| sync.new_code = None);
+}
+
 /// Make a recovery code. An earlier one no longer works.
 pub fn change_recovery_code(
     app: &App,
@@ -1045,9 +1083,15 @@ pub fn change_recovery_code(
         let code = new_recovery_code(&mut random);
         let wrapped = key.wrap_with_recovery(&code, &state.owner(), &mut random);
         server.change_keys(&key.write_key(), None, Some(&wrapped))?;
-        Ok::<_, ServerError>(code)
+        Ok::<_, ServerError>((state.user.clone(), code))
     };
-    ask(app, job, done);
+    ask(app, job, |app, result| {
+        let result = result.map(|(user, code)| {
+            keep_code(&user, code);
+            code
+        });
+        done(app, result);
+    });
 }
 
 /// Shut out every other Mac with a new sync key, password and recovery code.
@@ -1068,6 +1112,7 @@ pub fn log_out_others(
     let epoch = with(|sync| sync.epoch);
     ask(app, job, move |app, result| {
         let result = result.and_then(|(new, code)| {
+            keep_code(&new.owner.user, code);
             if with(|sync| sync.epoch) != epoch {
                 return Err(Problem::Cancelled);
             }
@@ -1104,9 +1149,8 @@ pub fn undo_join(app: &App) {
 fn forget(app: &App) {
     key_store::delete(app);
     let session = with(|sync| {
-        sync.epoch += 1;
+        sync.begin_epoch();
         sync.timer += 1;
-        sync.is_running = false;
         sync.key = None;
         sync.start_over_at = None;
         sync.session.take()

@@ -180,6 +180,7 @@ impl App {
             window.apply_settings(self);
         }
         crate::player::update(self);
+        crate::settings::refresh_list(self);
     }
 
     /// Do something with the parts of the saved file that are not in the tree.
@@ -262,6 +263,7 @@ impl App {
     }
 
     fn shut_down(&self) {
+        crate::settings::save_list(self);
         for window in self.windows() {
             window.finish_editing(self);
         }

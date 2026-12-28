@@ -30,6 +30,8 @@ export class PretendServer {
   isOffline = false;
   /** How long it takes to renew a session, in milliseconds. */
   renewalTime = 0;
+  /** How long it takes to answer anything about the synced data, in milliseconds. */
+  answerTime = 0;
   /** Every request, without what it says. */
   requests: string[] = [];
   private marked: Row = {};
@@ -106,6 +108,9 @@ export class PretendServer {
     const url = new URL(request.url);
     const path = url.pathname;
     this.requests.push(`${request.method} ${path}`);
+    if (path.startsWith("/rest/")) {
+      await new Promise((done) => setTimeout(done, this.answerTime));
+    }
     if (this.isOffline) {
       return new Response("<html>Project paused</html>", { status: 540 });
     }

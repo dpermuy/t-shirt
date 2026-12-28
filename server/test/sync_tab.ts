@@ -324,7 +324,151 @@ async function managing(server: PretendServer, a: Person, b: Person) {
   done("deleting the account");
 }
 
-const results = await Promise.allSettled([turningItOn, givingUp, managing, hidden].map(part));
+/** Have both sync without going through the tab. */
+async function join(a: Person, b: Person) {
+  await a.mac.step("code", `${EMAIL} 123456`);
+  await a.mac.step("create", PASSWORD);
+  assertEquals(await a.mac.step("begin", "settings,themes,shortcuts,sites"), "Ok(())");
+  await a.mac.untilStatus("Synced(Some(");
+  await b.mac.step("code", `${EMAIL} 123456`);
+  await b.mac.step("unlock", PASSWORD);
+  assertEquals(await b.mac.step("begin", "settings,themes,shortcuts,sites"), "Ok(())");
+  await b.mac.untilStatus("Synced(Some(");
+}
+
+async function recoveryCodes(server: PretendServer, a: Person, b: Person) {
+  await join(a, b);
+  const seeCode = async () => {
+    const text = await a.sees("Keep your recovery code");
+    const code = text.match(/[0-9A-Z]{5}(-[0-9A-Z]+){4}/)?.[0];
+    assert(code);
+    return code;
+  };
+  const works = async (code: string) => {
+    await b.mac.step("code", `${EMAIL} 123456`);
+    const plain = code.replaceAll("-", "");
+    assertEquals(await b.mac.step("recover", `${plain} ${PASSWORD}`), "Ok(())");
+  };
+  await a.mac.run("synctab");
+  await a.sees("[New Recovery Code…]");
+
+  // The settings are closed while the server makes it so.
+  server.answerTime = 1000;
+  await a.press("New Recovery Code…");
+  await sleep(300);
+  await a.mac.run("menu Delete");
+  await sleep(1500);
+  await a.mac.run("synctab");
+  const first = await seeCode();
+  // It is not gone before somebody says so.
+  await a.mac.run("menu Delete");
+  await a.mac.run("synctab");
+  assertEquals(await seeCode(), first);
+  await a.press("Done");
+  await a.sees("[New Recovery Code…]");
+  await a.mac.run("menu Delete");
+  await a.mac.run("synctab");
+  await a.sees("[New Recovery Code…]");
+  server.answerTime = 0;
+  await works(first);
+  done("a recovery code waits until the settings are open again");
+
+  // The tab is made again meanwhile.
+  server.answerTime = 1000;
+  await a.press("New Recovery Code…");
+  await sleep(300);
+  await a.press("General");
+  await a.press("Sync");
+  const second = await seeCode();
+  assert(second !== first);
+  await a.press("Done");
+  server.answerTime = 0;
+  await a.press("New Recovery Code…");
+  const third = await seeCode();
+  await a.press("Done");
+  await works(third);
+  done("looking at another tab does not lose it, and buttons still work");
+
+  await a.mac.quit();
+  a.mac.start({ T_SHIRT_TEST_AUTH: "allow", T_SHIRT_TEST_KEYCHAIN: "refuse to write" });
+  await a.mac.untilStatus("Synced(Some(");
+  await a.mac.run("synctab");
+  await a.press("Log Out Other Macs…");
+  await a.sees("Log out other Macs");
+  await a.type(PASSWORD, PASSWORD);
+  await a.sees("macOS did not let T-Shirt use its keychain.");
+  await a.press("Back");
+  await works(await seeCode());
+  done("nor does a keychain that refuses");
+}
+
+async function lists(server: PretendServer, a: Person, b: Person) {
+  await a.mac.run('setting excluded_sites ["a.example"]');
+  await b.mac.run('setting excluded_sites []');
+  await join(a, b);
+  const records = async () => (await server.dump()).records.length;
+  const syncBoth = async (from: Person, to: Person, site: string) => {
+    await from.mac.run("sync now");
+    await from.mac.untilStatus("Synced(Some(");
+    await to.mac.run("sync now");
+    await to.mac.untilSetting("excluded_sites", site);
+  };
+  await a.mac.run("menu Settings");
+  await a.press("Links");
+  await a.sees("{a.example}");
+  const before = await records();
+  await a.mac.run("typeinlist");
+  await a.mac.run("key return");
+  await a.mac.run("type news.exa");
+  await sleep(2500);
+  await b.mac.run('setting excluded_sites ["a.example", "b.example"]');
+  await syncBoth(b, a, "b.example");
+  await a.mac.run("type mple.org");
+  await a.press("General");
+  await a.mac.untilSetting("excluded_sites", "news.example.org");
+  await a.mac.untilSetting("excluded_sites", "b.example");
+  await syncBoth(a, b, "news.example.org");
+  await b.mac.untilSetting("excluded_sites", "b.example");
+  assertEquals(await records() - before, 2);
+  done("typing a site stores one, and leaves those of other Macs");
+
+  await a.press("Links");
+  await a.sees("b.example", "news.example.org}");
+  await b.mac.run('setting excluded_sites ["a.example", "c.example"]');
+  await syncBoth(b, a, "c.example");
+  await a.sees("{a.example c.example}");
+  done("the list shows what other Macs change");
+
+  await a.mac.run("typeinlist");
+  await a.mac.run("key return");
+  await a.mac.run("type closed.example");
+  await a.sees("closed.example}");
+  await a.mac.run("menu Delete");
+  await a.mac.untilSetting("excluded_sites", "closed.example");
+  await a.mac.run("menu Settings");
+  await a.sees("closed.example}");
+  await a.mac.run("typeinlist");
+  await a.mac.run("key return");
+  await a.mac.run("type window.example");
+  await a.sees("window.example}");
+  await a.mac.run("resignkey");
+  await a.mac.untilSetting("excluded_sites", "window.example");
+  await a.mac.run("typeinlist");
+  await a.mac.run("key return");
+  await a.mac.run("type quit.example");
+  await a.sees("quit.example}");
+  await a.mac.quit();
+  a.mac.start();
+  await a.mac.untilSetting("excluded_sites", "quit.example");
+  assertEquals(
+    await a.mac.setting("excluded_sites"),
+    '["a.example","c.example","closed.example","window.example","quit.example"]',
+  );
+  done("closing the settings, another window and quitting save what was typed");
+}
+
+const parts = [turningItOn, givingUp, managing, hidden, recoveryCodes, lists];
+const results = await Promise.allSettled(parts.map(part));
 for (const result of results) {
   if (result.status === "rejected") console.error(result.reason);
 }

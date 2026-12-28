@@ -77,6 +77,24 @@ impl From<rusqlite::Error> for LibraryError {
     }
 }
 
+/// Keep a copy of a library before it changes to a newer version. Copies that are there already
+/// stay, and only a whole one gets the name of a backup.
+fn back_up(connection: &Connection, path: &Path, version: i64) -> Result<(), LibraryError> {
+    let other = |error: std::io::Error| LibraryError::Other(error.to_string());
+    let partial = path.with_extension(format!("version-{version}.partial"));
+    if partial.exists() {
+        std::fs::remove_file(&partial).map_err(other)?;
+    }
+    connection.execute("VACUUM INTO ?1", [partial.to_string_lossy()])?;
+    let mut copy = path.with_extension(format!("version-{version}.backup"));
+    let mut count = 1;
+    while copy.exists() {
+        count += 1;
+        copy = path.with_extension(format!("version-{version}-{count}.backup"));
+    }
+    std::fs::rename(&partial, &copy).map_err(other)
+}
+
 impl Store {
     pub(crate) fn open(path: &Path) -> Result<Self, LibraryError> {
         if let Some(directory) = path.parent() {
@@ -105,8 +123,7 @@ impl Store {
         }
         if version < SCHEMA_VERSION {
             if let Some(path) = path.filter(|_| version > 0) {
-                let copy = path.with_extension(format!("version-{version}.backup"));
-                connection.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+                back_up(&connection, path, version)?;
             }
             let transaction = connection.transaction()?;
             migrate(&transaction, version)?;

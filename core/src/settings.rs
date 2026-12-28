@@ -220,6 +220,22 @@ fn site_of(entry: &str) -> String {
     entry.strip_prefix("www.").unwrap_or(entry).to_owned()
 }
 
+/// What a list becomes when somebody who saw it as `before` made it `after`, while it may have
+/// become `current` in some other way.
+pub fn merge_list(current: &[String], before: &[String], after: Vec<String>) -> Vec<String> {
+    if current == before {
+        return after;
+    }
+    let is_kept = |entry: &&String| after.contains(entry) || !before.contains(entry);
+    let mut merged: Vec<_> = current.iter().filter(is_kept).cloned().collect();
+    for entry in after {
+        if !before.contains(&entry) && !merged.contains(&entry) {
+            merged.push(entry);
+        }
+    }
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,5 +388,18 @@ mod tests {
         // Never so far that text cannot be read.
         settings.transparency = 100;
         assert_eq!(settings.opacity(), 0.4);
+    }
+
+    #[test]
+    fn edits_of_a_list_leave_other_edits_alone() {
+        let list = |sites: &str| sites.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let merged = |current, before, after| {
+            merge_list(&list(current), &list(before), list(after)).join(" ")
+        };
+        assert_eq!(merged("a b", "a b", "a c b"), "a c b");
+        assert_eq!(merged("b a", "b a", "a b"), "a b");
+        assert_eq!(merged("a b new", "a b", "a c"), "a new c");
+        assert_eq!(merged("a", "a b", "a b"), "a");
+        assert_eq!(merged("a c", "a", "a c"), "a c");
     }
 }

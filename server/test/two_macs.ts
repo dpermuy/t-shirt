@@ -197,6 +197,18 @@ async function sessions(setup: Setup) {
   await a.untilStatus("Synced(Some(");
   done("two requests at once renew the session once");
 
+  // A login that failed is still there while the next sync goes on.
+  assertEquals(await a.step("code", `${EMAIL} 000000`), "Err(Login(WrongCode))");
+  await a.untilStatus("Synced(Some(");
+  server.answerTime = 1500;
+  await a.run("sync now");
+  await a.run("sync cancel");
+  server.answerTime = 0;
+  await sleep(2500);
+  await a.run("sync now");
+  await a.untilStatus("Synced(Some(");
+  done("cancelling a login during a sync does not stop it for good");
+
   await a.quit();
   a.start();
   await a.run("sync now");
@@ -225,6 +237,26 @@ async function sessions(setup: Setup) {
   await b.run("sync now");
   await b.untilSetting("new_window_page", "example.com/21");
   done("the keychain is asked once, and nothing is lost if it refuses");
+
+  const themes = await a.setting("saved_themes");
+  await a.quit();
+  const { success } = await new Deno.Command("sqlite3", {
+    args: [`${a.folder}/Tees.sqlite`, "update sync_items set value = '{' where id = 'ad_blocker'"],
+  }).output();
+  assert(success);
+  a.start();
+  await b.run("setting search_engine Kagi");
+  await b.run("sync now");
+  await a.run("sync now");
+  await a.untilStatus("Unreadable");
+  assertEquals(await a.setting("saved_themes"), themes);
+  await a.run("sync logout");
+  await a.step("code", `${EMAIL} 123456`);
+  await a.step("unlock", PASSWORDS[0]);
+  assertEquals(await a.step("begin", ALL), "Ok(())");
+  await a.untilStatus("Synced(Some(");
+  assertEquals(await a.setting("saved_themes"), themes);
+  done("a Mac that cannot read what it tracks keeps its settings, and can log in again");
 }
 
 async function changesToTheAccount(setup: Setup) {

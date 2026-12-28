@@ -243,3 +243,18 @@ test("deleting_the_user_deletes_the_rows", async ({ db, a }) => {
     assertEquals(await db.run(`select * from ${table} where user_id = $1`, [a]), []);
   }
 });
+
+test("the_backup_role_reads_everything_and_changes_nothing", async ({ db, a, b }) => {
+  await put(db, a, [record("one")]);
+  await put(db, b, [record("two")], { write_key: OTHER_KEY });
+  await db.raw.exec(await Deno.readTextFile(new URL("../backup_role.sql", import.meta.url)));
+  // What pg_dump does, so that it never leaves out rows without saying so.
+  await db.raw.exec("set role sync_backup; set row_security = off");
+  for (const table of ["public.accounts", "public.records", "auth.users"]) {
+    assertEquals((await db.run(`select * from ${table}`)).length, 2);
+  }
+  await db.run("select * from auth.identities");
+  await refuses(() => db.run("select * from public.limits"), "permission denied");
+  await refuses(() => db.run("delete from public.records"), "permission denied");
+  await refuses(() => db.run("update auth.users set email = 'x'"), "permission denied");
+});

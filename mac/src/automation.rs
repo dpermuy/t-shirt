@@ -731,6 +731,11 @@ fn run(app: &App, line: &str) {
                         }
                         let state = if found.isEnabled() { "" } else { " (off)" };
                         texts.push(format!("[{title}]{state}"));
+                    } else if let Some(text) = view.downcast_ref::<objc2_app_kit::NSTextView>() {
+                        // What is typed into fields, such as passwords, stays out of this.
+                        if !text.isFieldEditor() {
+                            texts.push(format!("{{{}}}", text.string()));
+                        }
                     } else if let Some(field) = view.downcast_ref::<NSTextField>() {
                         // Passwords stay out of what a test prints.
                         texts.push(match field.isEditable() {
@@ -746,6 +751,14 @@ fn run(app: &App, line: &str) {
                 (_, Some(button)) if button.isEnabled() => unsafe { button.performClick(None) },
                 (_, Some(_)) => println!("press off {rest}"),
                 (_, None) => println!("press missing {rest}"),
+            }
+        },
+        // As if another window got the keyboard, which needs the app to be in front.
+        ("resignkey", _) => ns_window.resignKeyWindow(),
+        ("typeinlist", _) => {
+            // Put the cursor at the end of the list of sites in the settings.
+            if !crate::settings::edit_list_for_test() {
+                println!("no list");
             }
         },
         ("panelshot", _) => {

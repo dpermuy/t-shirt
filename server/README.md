@@ -47,10 +47,13 @@ They use a pretend server on this Mac, with the real tables and rules.
 Free projects have none, so `backup.sh` makes one a day on another computer.
 
 1. Run `age-keygen` on a **different** computer, and keep the private key there.
-2. Make a database role that only reads the four tables that the script exports.
+2. Run `backup_role.sql` once in the SQL Editor. It makes the role `sync_backup`, which can read
+   the four tables that the script exports and change nothing. The file says how to give it a
+   password.
 3. Put the **Session pooler** connection of the project into `~/.pg_service.conf` as
    `[t-shirt-sync]`, and the role's password into `~/.pgpass`. Only you may read that file.
 4. Run `backup.sh FOLDER AGE_PUBLIC_KEY` every day, and have the scheduler tell you when it fails.
+5. Restore one into an empty project before you rely on them.
 
 To restore into an empty project that has the tables:
 

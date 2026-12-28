@@ -52,6 +52,12 @@ define_class!(
             });
         }
 
+        #[unsafe(method(windowDidResignKey:))]
+        fn did_resign_key(&self, _: &NSNotification) {
+            // Whoever goes to another window may want to try it out there.
+            self.later(|app, _| crate::settings::save_list(app));
+        }
+
         #[unsafe(method(windowDidEndLiveResize:))]
         fn did_end_live_resize(&self, _: &NSNotification) {
             self.later(|app, _| app.save_windows());
