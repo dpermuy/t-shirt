@@ -72,6 +72,8 @@ pub struct Welcome {
     counter: Retained<NSTextField>,
     back: Retained<NSButton>,
     next: Retained<NSButton>,
+    /// The way to the sync, on the first step.
+    log_in: Retained<NSButton>,
     window: RefCell<Weak<BrowserWindow>>,
     /// The parts of the step that is shown, laid out by [`Self::place`].
     parts: RefCell<Parts>,
@@ -129,6 +131,8 @@ impl Welcome {
         let next = text_button("Continue", 15.0, true, mtm);
         view.addSubview(&back);
         view.addSubview(&next);
+        let log_in = text_button("Already use T-Shirt on another Mac? Log In", 13.0, false, mtm);
+        view.addSubview(&log_in);
 
         let welcome = Rc::new(Welcome {
             view,
@@ -139,6 +143,7 @@ impl Welcome {
             counter,
             back,
             next,
+            log_in,
             window: RefCell::new(Rc::downgrade(window)),
             parts: RefCell::default(),
         });
@@ -158,6 +163,16 @@ impl Welcome {
                 });
             });
         }
+        let weak = Rc::downgrade(&welcome);
+        ui::on_action(&welcome.log_in, move |_| {
+            let weak = weak.clone();
+            defer(move |app| {
+                if let Some(welcome) = weak.upgrade() {
+                    welcome.finish(app);
+                    crate::settings::show_sync(app);
+                }
+            });
+        });
         let weak = Rc::downgrade(&welcome);
         let parts = (name, skip, fill);
         welcome.view.set_layout(move |view| {
@@ -188,6 +203,13 @@ impl Welcome {
             welcome
                 .back
                 .setFrame(rect(margin + 2.0, size.height - 62.0, 80.0, 28.0));
+            // Where the other steps have the button to go back.
+            welcome.log_in.setFrame(rect(
+                margin,
+                size.height - 60.0,
+                (size.width - 2.0 * margin - 170.0).clamp(0.0, 360.0),
+                24.0,
+            ));
             welcome.next.setFrame(rect(
                 size.width - margin - 154.0,
                 size.height - 62.0,
@@ -217,6 +239,8 @@ impl Welcome {
         self.counter
             .setStringValue(&ui::string(&format!("{:02} / {:02}", step + 1, STEPS)));
         self.back.setHidden(step == 0);
+        let can_log_in = crate::sync::is_available() && crate::sync::email(app).is_none();
+        self.log_in.setHidden(step != 0 || !can_log_in);
         let last = step + 1 == STEPS;
         set_text_button(
             &self.next,

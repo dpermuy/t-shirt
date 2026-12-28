@@ -30,8 +30,8 @@ use crate::ui::{self, LayoutView, rect};
 use crate::window::tools::{self, Tool, ToolKind};
 
 /// The width of what a tab shows.
-const INNER: f64 = 656.0;
-const LEFT: f64 = 24.0;
+pub(crate) const INNER: f64 = 656.0;
+pub(crate) const LEFT: f64 = 24.0;
 const ROW: f64 = 30.0;
 
 thread_local! {
@@ -98,41 +98,48 @@ define_class!(
     unsafe impl NSTextViewDelegate for SettingsController {}
 );
 
+/// The name of the tab that is only there if sync is.
+pub(crate) const SYNC: &str = "Sync";
+
+type MakePage = fn(&App) -> Page;
+
 /// The tabs of the page, in order.
-const TABS: [(&str, fn(&App) -> Page); 6] = [
-    ("General", general),
-    ("Appearance", appearance),
-    ("Links", links),
-    ("Extensions", extensions),
-    ("Passwords", passwords),
-    ("Shortcuts", shortcuts),
-];
-const APPEARANCE: usize = 1;
-const EXTENSIONS: usize = 3;
-const SHORTCUTS: usize = 5;
+fn tabs() -> Vec<(&'static str, MakePage)> {
+    let mut tabs: Vec<(_, MakePage)> = vec![
+        ("General", general),
+        ("Appearance", appearance),
+        (SYNC, crate::sync_settings::page),
+        ("Links", links),
+        ("Extensions", extensions),
+        ("Passwords", passwords),
+        ("Shortcuts", shortcuts),
+    ];
+    tabs.retain(|(name, _)| *name != SYNC || crate::sync::is_available());
+    tabs
+}
 
 /// The height of the row of tabs.
 const TAB_BAR: f64 = 40.0;
 /// The height of tabs that are not longer than the page.
-const HEIGHT: f64 = 440.0;
+pub(crate) const HEIGHT: f64 = 440.0;
 
 /// What a tab shows, and how tall that is.
-struct Page {
-    view: Retained<LayoutView>,
-    height: f64,
+pub(crate) struct Page {
+    pub view: Retained<LayoutView>,
+    pub height: f64,
 }
 
 /// The settings, while they are open.
 struct Open {
     body: Retained<LayoutView>,
     scroll: Retained<NSScrollView>,
-    tabs: Vec<Retained<NSButton>>,
+    tabs: Vec<(&'static str, Retained<NSButton>)>,
 }
 
 thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
     /// The tab that shows, also the next time the settings open.
-    static TAB: Cell<usize> = const { Cell::new(0) };
+    static TAB: Cell<&'static str> = const { Cell::new("General") };
     /// The theme whose colors the Appearance tab shows instead of the themes: [`CUSTOM_THEME`],
     /// which has no name yet, or a saved one.
     static EDITED_THEME: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -140,9 +147,29 @@ thread_local! {
 
 /// Show the settings at the Extensions tab.
 pub fn show_extensions(app: &App) {
-    TAB.set(EXTENSIONS);
+    TAB.set("Extensions");
     show(app);
-    rebuild(app, EXTENSIONS);
+    rebuild(app, "Extensions");
+}
+
+/// Show the settings at the Sync tab.
+pub fn show_sync(app: &App) {
+    TAB.set(SYNC);
+    show(app);
+    rebuild(app, SYNC);
+    crate::sync_settings::focus(app);
+}
+
+/// Whether the settings are open at a tab.
+pub(crate) fn is_showing(tab: &str) -> bool {
+    TAB.get() == tab && OPEN.with_borrow(|open| open.is_some())
+}
+
+/// Make a tab again, if it shows.
+pub(crate) fn refresh_tab(app: &App, tab: &'static str) {
+    if is_showing(tab) {
+        rebuild(app, tab);
+    }
 }
 
 /// Show what is new about the filter lists, if the settings are open.
@@ -171,6 +198,7 @@ pub fn closed() {
     stop_recording(None);
     EDITED_THEME.set(None);
     OPEN.set(None);
+    crate::sync_settings::closed();
     if let Some(mtm) = MainThreadMarker::new() &&
         NSColorPanel::sharedColorPanelExists(mtm)
     {
@@ -181,21 +209,23 @@ pub fn closed() {
 fn create(app: &App) -> Retained<LayoutView> {
     let mtm = app.mtm;
     let body = LayoutView::new(mtm);
-    let tabs: Vec<_> = TABS
-        .iter()
-        .enumerate()
-        .map(|(index, (title, _))| {
+    let tabs: Vec<_> = tabs()
+        .into_iter()
+        .map(|(title, _)| {
             let button = NSButton::new(mtm);
             button.setBordered(false);
             button.setTitle(&ui::string(title));
             ui::on_action(&button, move |_| {
                 defer(move |app| {
                     EDITED_THEME.set(None);
-                    rebuild(app, index);
+                    rebuild(app, title);
+                    if title == SYNC {
+                        crate::sync_settings::focus(app);
+                    }
                 });
             });
             body.addSubview(&button);
-            button
+            (title, button)
         })
         .collect();
     let line = NSBox::new(mtm);
@@ -215,7 +245,7 @@ fn create(app: &App) -> Retained<LayoutView> {
             let column = INNER - 2.0 * LEFT;
             let left = ((width - column) / 2.0).round().max(32.0);
             let mut x = left;
-            for tab in &tabs {
+            for (_, tab) in &tabs {
                 let size = tab.intrinsicContentSize().width.ceil();
                 tab.setFrame(rect(x, 2.0, size, 24.0));
                 x += size + 22.0;
@@ -252,19 +282,26 @@ fn place_page(scroll: &NSScrollView) {
 
 /// Make what the chosen tab shows.
 fn fill_tab(app: &App) {
-    let chosen = TAB.get();
-    let Page { view, height } = TABS[chosen].1(app);
+    let tabs = tabs();
+    // Sync may be gone since the last time.
+    let (chosen, make) = tabs
+        .iter()
+        .copied()
+        .find(|(name, _)| *name == TAB.get())
+        .unwrap_or(tabs[0]);
+    TAB.set(chosen);
+    let Page { view, height } = make(app);
     OPEN.with_borrow(|open| {
         let Some(open) = open else {
             return;
         };
-        for (index, tab) in open.tabs.iter().enumerate() {
-            let (weight, color) = match index == chosen {
+        for (name, tab) in &open.tabs {
+            let (weight, color) = match *name == chosen {
                 true => (0.23, crate::theme::accent_text()),
                 false => (0.0, crate::theme::secondary()),
             };
             tab.setAttributedTitle(&crate::start_view::styled(
-                TABS[index].0,
+                name,
                 &ui::font(13.0, weight),
                 &color,
                 0.0,
@@ -280,7 +317,7 @@ fn fill_tab(app: &App) {
 }
 
 /// Show a tab, or show it again after something changed all of it.
-fn rebuild(app: &App, tab: usize) {
+fn rebuild(app: &App, tab: &'static str) {
     let is_same = TAB.replace(tab) == tab;
     let scroll = OPEN.with_borrow(|open| open.as_ref().map(|open| open.scroll.clone()));
     let Some(scroll) = scroll else {
@@ -303,17 +340,18 @@ pub fn show_tab_for_test(app: &App, tab: usize, editor: bool) {
         true => theme,
         false => CUSTOM_THEME.to_owned(),
     }));
-    rebuild(app, tab.min(TABS.len() - 1));
+    let tabs = tabs();
+    rebuild(app, tabs[tab.min(tabs.len() - 1)].0);
 }
 
-fn text(view: &LayoutView, text: &str, top: f64) {
+pub(crate) fn text(view: &LayoutView, text: &str, top: f64) {
     let label = ui::label(text, 12.0, view.mtm());
     label.setTextColor(Some(&crate::theme::secondary()));
     label.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 16.0));
     view.addSubview(&label);
 }
 
-fn name(view: &LayoutView, text: &str, top: f64) {
+pub(crate) fn name(view: &LayoutView, text: &str, top: f64) {
     let label = ui::label(text, 13.0, view.mtm());
     label.setTextColor(Some(&crate::theme::foreground()));
     label.setFrame(rect(LEFT, top, INNER - 2.0 * LEFT, 18.0));
@@ -642,7 +680,7 @@ fn theme_list(app: &App) -> Page {
                     settings.theme.clone_from(&name);
                 });
                 EDITED_THEME.set(is_custom.then_some(name));
-                rebuild(app, APPEARANCE);
+                rebuild(app, "Appearance");
             });
         });
         let left = LEFT + space * (index % COLUMNS) as f64;
@@ -656,7 +694,7 @@ fn theme_list(app: &App) -> Page {
         let edit = ui::text_button("Edit…", mtm, |_| {
             defer(|app| {
                 EDITED_THEME.set(Some(app.settings().theme));
-                rebuild(app, APPEARANCE);
+                rebuild(app, "Appearance");
             });
         });
         edit.setFrame(rect(INNER - LEFT - 190.0, top - 6.0, 90.0, 28.0));
@@ -705,7 +743,7 @@ fn delete_button(theme: String, mtm: MainThreadMarker) -> Retained<NSButton> {
                     defer(move |app| {
                         app.change_settings(|settings| settings.delete_theme(&theme));
                         EDITED_THEME.set(None);
-                        rebuild(app, APPEARANCE);
+                        rebuild(app, "Appearance");
                     });
                 }
             },
@@ -770,7 +808,7 @@ fn theme_editor(app: &App, theme: String) -> Page {
             defer(move |app| {
                 rename_edited(app, &typed);
                 EDITED_THEME.set(None);
-                rebuild(app, APPEARANCE);
+                rebuild(app, "Appearance");
             });
         }
     };
@@ -936,7 +974,7 @@ fn theme_editor(app: &App, theme: String) -> Page {
                         settings.save_theme(&typed, colors, id);
                     });
                     EDITED_THEME.set(None);
-                    rebuild(app, APPEARANCE);
+                    rebuild(app, "Appearance");
                 });
             })
         },
@@ -1135,7 +1173,7 @@ fn shortcuts(app: &App) -> Page {
     let reset = ui::text_button("Use Defaults", mtm, |_| {
         defer(|app| {
             app.change_settings(|settings| settings.shortcuts.clear());
-            rebuild(app, SHORTCUTS);
+            rebuild(app, "Shortcuts");
         });
     });
     reset.setFrame(rect(INNER - LEFT - 124.0, HEIGHT - 52.0, 124.0, 28.0));
@@ -1358,7 +1396,7 @@ fn recorded(event: &NSEvent) {
                             .shortcuts
                             .insert(command.name().to_owned(), shortcut.to_string());
                     });
-                    rebuild(app, SHORTCUTS);
+                    rebuild(app, "Shortcuts");
                 });
             }
         },

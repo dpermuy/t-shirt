@@ -72,6 +72,9 @@ pub fn install(app: &App) {
     );
     separate(&menu);
     command(&menu, Command::Settings);
+    if crate::sync::is_available() {
+        command(&menu, Command::Sync);
+    }
     command(&menu, Command::Passwords);
     separate(&menu);
     let services = NSMenu::new(mtm);
@@ -354,6 +357,8 @@ pub fn perform_command(app: &App, command: Command) {
             app.open_private_window();
         },
         Command::Settings => settings::show(app),
+        Command::Sync if crate::sync::is_available() => settings::show_sync(app),
+        Command::Sync => {},
         Command::Passwords => crate::password_manager::show(app),
         Command::Extensions => settings::show_extensions(app),
         Command::Import => import::show(app),
@@ -380,6 +385,7 @@ pub fn validate(app: &App, item: &NSMenuItem) -> bool {
             Command::NewWindow |
                 Command::NewPrivateWindow |
                 Command::Settings |
+                Command::Sync |
                 Command::Passwords |
                 Command::Extensions |
                 Command::ToggleAdBlocker |

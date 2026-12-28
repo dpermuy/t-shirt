@@ -712,6 +712,42 @@ fn run(app: &App, line: &str) {
         ("settingstab", [index, ..]) => {
             crate::settings::show_tab_for_test(app, *index as usize, rest.ends_with("editor"));
         },
+        ("synctab", _) => crate::settings::show_sync(app),
+        ("press", _) | ("read", _) => {
+            // Press a button by its title, or print what the page of the app says.
+            fn walk(view: &objc2_app_kit::NSView, look: &mut impl FnMut(&objc2_app_kit::NSView)) {
+                look(view);
+                for subview in view.subviews().iter().filter(|view| !view.isHidden()) {
+                    walk(&subview, look);
+                }
+            }
+            let (mut button, mut texts) = (None, Vec::new());
+            if let Some(content) = ns_window.contentView() {
+                walk(&content, &mut |view| {
+                    if let Some(found) = view.downcast_ref::<NSButton>() {
+                        let title = found.title().to_string();
+                        if title == rest {
+                            button = Some(found.retain());
+                        }
+                        let state = if found.isEnabled() { "" } else { " (off)" };
+                        texts.push(format!("[{title}]{state}"));
+                    } else if let Some(field) = view.downcast_ref::<NSTextField>() {
+                        // Passwords stay out of what a test prints.
+                        texts.push(match field.isEditable() {
+                            true => format!("<{} letters>", field.stringValue().length()),
+                            false => field.stringValue().to_string(),
+                        });
+                    }
+                });
+            }
+            match (command, button) {
+                ("read", _) => println!("read {}", texts.join(" | ").replace('\n', " ")),
+                // SAFETY: The action takes any sender.
+                (_, Some(button)) if button.isEnabled() => unsafe { button.performClick(None) },
+                (_, Some(_)) => println!("press off {rest}"),
+                (_, None) => println!("press missing {rest}"),
+            }
+        },
         ("panelshot", _) => {
             // A dialog, or else the window.
             let sheet = ns_window.attachedSheet();

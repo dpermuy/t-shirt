@@ -154,7 +154,10 @@ define_class!(
             let window = App::get().and_then(|app| app.window_for(self));
             if let Some(window) = window {
                 defer(move |app| {
-                    window.close_tool(app);
+                    let is_settings = window.tool_kind() == Some(tools::ToolKind::Settings);
+                    if !is_settings || !crate::sync_settings::go_back(app) {
+                        window.close_tool(app);
+                    }
                 });
             }
         }

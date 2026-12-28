@@ -46,7 +46,9 @@ pub struct Project {
 /// The sync server, if this build has one.
 pub fn project() -> Option<Project> {
     #[cfg(feature = "automation")]
-    if let Ok(url) = std::env::var("T_SHIRT_SYNC_URL") {
+    if let Ok(url) = std::env::var("T_SHIRT_SYNC_URL") &&
+        !url.is_empty()
+    {
         let key = std::env::var("T_SHIRT_SYNC_KEY").unwrap_or_else(|_| "test".to_owned());
         return Some(Project { url, key });
     }

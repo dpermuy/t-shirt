@@ -8,100 +8,13 @@
 //     deno run -A --config server/deno.json server/test/two_macs.ts path/to/t-shirt
 
 import { assert, assertEquals } from "@std/assert";
-import { TextLineStream } from "@std/streams/text-line-stream";
+import { Mac, sleep } from "./mac.ts";
 import { PretendServer } from "./pretend_server.ts";
 
 const APP = Deno.args[0];
 const EMAIL = "ana@example.com";
 const PASSWORDS = ["orchid velvet canyon 41", "granite walnut meadow 58"];
 const THEME = "Midnight Marmalade";
-const sleep = (time: number) => new Promise((done) => setTimeout(done, time));
-
-class Mac {
-  private child!: Deno.ChildProcess;
-  private input!: WritableStreamDefaultWriter<Uint8Array>;
-  private reading: Promise<void>[] = [];
-  private lines: string[] = [];
-  /** Everything that was logged since the first start. */
-  log = "";
-
-  constructor(readonly name: string, readonly url: string, readonly folder: string) {}
-
-  start(environment: Record<string, string> = {}) {
-    this.child = new Deno.Command(APP, {
-      env: { T_SHIRT_DATA: this.folder, T_SHIRT_SYNC_URL: this.url, ...environment },
-      stdin: "piped",
-      stdout: "piped",
-      stderr: "piped",
-    }).spawn();
-    this.lines = [];
-    this.input = this.child.stdin.getWriter();
-    const read = async (stream: ReadableStream<Uint8Array>, use: (line: string) => void) => {
-      const lines = stream.pipeThrough(new TextDecoderStream()).pipeThrough(new TextLineStream());
-      for await (const line of lines) use(line);
-    };
-    this.reading = [
-      read(this.child.stdout, (line) => this.lines.push(line)),
-      read(this.child.stderr, (line) => this.log += line + "\n"),
-    ];
-  }
-
-  async run(command: string) {
-    await this.input.write(new TextEncoder().encode(command + "\n"));
-  }
-
-  /** Run a command and get the rest of the line that starts with `prefix`. */
-  async ask(command: string, prefix: string, patience = 15_000): Promise<string> {
-    const from = this.lines.length;
-    await this.run(command);
-    for (const end = Date.now() + patience; Date.now() < end; await sleep(20)) {
-      const line = this.lines.slice(from).find((line) => line.startsWith(prefix));
-      if (line) return line.slice(prefix.length).trim();
-    }
-    throw new Error(`${this.name}: no answer to “${command.split(" ").slice(0, 2).join(" ")}”`);
-  }
-
-  step(name: string, value = ""): Promise<string> {
-    return this.ask(`sync ${name} ${value}`.trim(), `sync ${name} `);
-  }
-
-  setting(name: string): Promise<string> {
-    return this.ask(`setting ${name}`, `setting ${name} `);
-  }
-
-  status(): Promise<string> {
-    return this.ask("sync status", "sync status ");
-  }
-
-  count(line: string): number {
-    return this.lines.filter((other) => other === line).length;
-  }
-
-  async until(what: string, check: () => Promise<boolean>, patience = 15_000) {
-    for (const end = Date.now() + patience; Date.now() < end; await sleep(100)) {
-      if (await check()) return;
-    }
-    throw new Error(`${this.name}: still not ${what}; ${await this.status()}\n${this.log}`);
-  }
-
-  untilStatus(status: string): Promise<void> {
-    return this.until(status, async () => (await this.status()).startsWith(status));
-  }
-
-  untilSetting(name: string, part: string, patience?: number): Promise<void> {
-    const check = async () => (await this.setting(name)).includes(part);
-    return this.until(`${name} ${part}`, check, patience);
-  }
-
-  async quit() {
-    await this.run("quit");
-    const end = setTimeout(() => this.child.kill(), 10_000);
-    await this.child.status;
-    clearTimeout(end);
-    await Promise.all(this.reading);
-    await this.input.close().catch(() => {});
-  }
-}
 
 const done = (what: string) => console.log(`ok  ${what}`);
 const ALL = "settings,themes,shortcuts,sites";
@@ -118,7 +31,7 @@ interface Setup {
 async function part(test: (setup: Setup) => Promise<void>) {
   const folder = await Deno.makeTempDir();
   const server = await PretendServer.start();
-  const macs = ["A", "B"].map((name) => new Mac(name, server.url, `${folder}/${name}`));
+  const macs = ["A", "B"].map((name) => new Mac(APP, name, server.url, `${folder}/${name}`));
   const [a, b] = macs;
   const secrets = [...PASSWORDS, "123456"];
   try {
@@ -224,6 +137,25 @@ async function plainSyncing(setup: Setup) {
   await a.untilSetting("search_engine", "Ecosia", 5000);
   done("a change is sent by itself");
 
+  await a.run("sync choose settings,themes,shortcuts");
+  await a.run('setting excluded_sites ["a.example"]');
+  await b.run('setting excluded_sites ["b.example"]');
+  await a.run("sync now");
+  await a.untilStatus("Synced");
+  await sleep(2500);
+  await b.untilStatus("Synced");
+  await a.run("sync now");
+  await sleep(500);
+  assertEquals(await a.setting("excluded_sites"), '["a.example"]');
+  await a.run(`sync choose ${ALL}`);
+  await a.untilSetting("excluded_sites", "b.example");
+  await a.untilSetting("excluded_sites", "a.example");
+  await a.untilStatus("Synced");
+  await b.run("sync now");
+  await b.untilSetting("excluded_sites", "a.example");
+  await b.untilSetting("excluded_sites", "b.example");
+  done("lists of sites stay apart while that is off, and come together after");
+
   server.isOffline = true;
   await a.run("setting new_window_page https://example.com/17");
   await b.run("setting show_visualizer false");
@@ -326,6 +258,12 @@ async function changesToTheAccount(setup: Setup) {
     ["LogInAgain", "NewPassword"].includes(await b.status()));
   await b.step("code", `${EMAIL} 123456`);
   assertEquals(await b.step("unlock", PASSWORDS[0]), "Err(Secret(WrongSecret))");
+  const oldCode = secrets.find((secret) => /^[0-9A-Z]{26}$/.test(secret));
+  assertEquals(await b.step("recover", `${oldCode} ${PASSWORDS[0]}`), "Err(Secret(WrongSecret))");
+  assertEquals(await b.step("startover"), "Ok(())");
+  assertEquals(await b.step("finishstartover"), "Err(Stop(Server(TooEarly)))");
+  assertEquals(await a.step("keep"), "Ok(())");
+  assertEquals((await server.dump()).accounts[0].start_over_at, null);
   assertEquals(await b.step("recover", `${other} ${PASSWORDS[0]}`), "Ok(())");
   assertEquals(await b.step("begin"), "Ok(())");
   await b.untilStatus("Synced");

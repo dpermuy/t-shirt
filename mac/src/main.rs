@@ -62,6 +62,8 @@ mod start_view;
 #[cfg(target_os = "macos")]
 mod suggestions;
 mod sync;
+#[cfg(target_os = "macos")]
+mod sync_settings;
 mod theme;
 mod theme_preview;
 #[cfg(target_os = "macos")]

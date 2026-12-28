@@ -115,6 +115,8 @@ struct Login {
     key: Option<SyncKey>,
     /// The ways into a new key, for a new account.
     new_keys: Option<NewKeys>,
+    /// The account was made just now, so that nothing here can be in it yet.
+    is_created: bool,
 }
 
 struct Sync {
@@ -202,7 +204,7 @@ fn work<T: Send + 'static>(
 }
 
 /// Fill a slice from the system's source of randomness.
-fn random(bytes: &mut [u8]) {
+pub fn random(bytes: &mut [u8]) {
     SecRandom::default()
         .copy_bytes(bytes)
         .expect("macOS always has random bytes");
@@ -212,7 +214,7 @@ fn copy_of(key: &SyncKey) -> SyncKey {
     SyncKey::from_bytes(*key.bytes())
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_millis() as i64)
@@ -235,6 +237,7 @@ fn set_status(_: &App, status: Status) {
     let is_new = with(|sync| std::mem::replace(&mut sync.status, status) != status);
     if is_new {
         log::info!("Sync: {status:?}");
+        crate::run_loop::defer(crate::sync_settings::refresh);
     }
 }
 
@@ -249,6 +252,24 @@ pub fn email(app: &App) -> Option<String> {
 
 pub fn choices(app: &App) -> Choices {
     state(app).map(|state| state.choices).unwrap_or_default()
+}
+
+/// How many items could not be decrypted.
+pub fn damaged(app: &App) -> usize {
+    state(app).map_or(0, |state| state.damaged)
+}
+
+/// Whether the login is for an account that does not exist yet.
+pub fn is_new_account() -> bool {
+    with(|sync| sync.login.as_ref().is_some_and(|login| login.new_keys.is_some()))
+}
+
+/// Whether the account that is being logged in to can be unlocked with a recovery code.
+pub fn has_recovery_code() -> bool {
+    with(|sync| {
+        let login = sync.login.as_ref();
+        login.and_then(|login| login.account.as_ref()?.key_by_recovery.as_ref()).is_some()
+    })
 }
 
 /// When somebody asked to delete the synced copy without the password, if they did.
@@ -477,6 +498,7 @@ fn begin_run(app: &App, run: Run) {
 
 fn received(app: &App, run: Run, fetched: Fetched) {
     with(|sync| sync.start_over_at = fetched.start_over_at);
+    crate::run_loop::defer(crate::sync_settings::refresh);
     let changes = take_in(app, |library| library.receive(fetched));
     send_round(app, run, changes, ROUNDS);
 }
@@ -915,6 +937,7 @@ pub fn begin(app: &App, choices: Choices, done: impl FnOnce(&App, Result<(), Pro
         |login, (created, account)| {
             login.account = account;
             login.new_keys = None;
+            login.is_created = created.is_ok();
             if created.is_err() {
                 login.key = None;
             }
@@ -937,7 +960,8 @@ pub fn begin(app: &App, choices: Choices, done: impl FnOnce(&App, Result<(), Pro
 
 /// Keep what logging in found out, and sync for the first time.
 fn go_through(app: &App, choices: Choices) -> Result<(), Problem> {
-    let is_known = is_known(app);
+    let is_created = with(|sync| sync.login.as_ref().is_some_and(|login| login.is_created));
+    let is_known = is_known(app) && !is_created;
     let is_ready = with(|sync| {
         sync.login.as_ref().is_some_and(|login| {
             login.session.is_some() && login.account.is_some() && login.key.is_some()
@@ -955,6 +979,7 @@ fn go_through(app: &App, choices: Choices) -> Result<(), Problem> {
                 account: Some(account),
                 key: Some(key),
                 new_keys: None,
+                is_created,
             });
         });
         return Err(Problem::Keychain);
