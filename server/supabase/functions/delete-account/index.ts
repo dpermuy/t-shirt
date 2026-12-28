@@ -14,7 +14,7 @@ export async function handle(request: Request, env: (name: string) => string): P
   }
   const url = env("SUPABASE_URL");
   const asUser = {
-    apikey: env("SUPABASE_ANON_KEY"),
+    apikey: request.headers.get("apikey") ?? "",
     Authorization: authorization,
     "Content-Type": "application/json",
   };
@@ -36,10 +36,13 @@ export async function handle(request: Request, env: (name: string) => string): P
     });
   }
   await check.body?.cancel();
-  const service = env("SUPABASE_SERVICE_ROLE_KEY");
+  const service = JSON.parse(env("SUPABASE_SECRET_KEYS") || "{}").default;
+  if (!service) {
+    return answer(500, "not_deleted");
+  }
   const deleted = await fetch(`${url}/auth/v1/admin/users/${id}`, {
     method: "DELETE",
-    headers: { apikey: service, Authorization: `Bearer ${service}` },
+    headers: { apikey: service },
   });
   await deleted.body?.cancel();
   return deleted.ok ? Response.json({}) : answer(500, "not_deleted");

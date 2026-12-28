@@ -12,7 +12,7 @@ import { TextLineStream } from "@std/streams/text-line-stream";
 import { type Database, open, type Row } from "./database.ts";
 import { handle } from "../supabase/functions/delete-account/index.ts";
 
-const SERVICE = "service key of the pretend server";
+const SERVICE = "sb_secret_of_the_pretend_server";
 const TABLES: Row = {
   accounts: "user_id, key_generation, revision, password_salt, password_settings, " +
     "key_by_password, key_by_recovery, start_over_at",
@@ -120,12 +120,12 @@ export class PretendServer {
       return handle(request, (name) =>
         ({
           SUPABASE_URL: this.url,
-          SUPABASE_ANON_KEY: "anon",
-          SUPABASE_SERVICE_ROLE_KEY: SERVICE,
+          SUPABASE_SECRET_KEYS: JSON.stringify({ default: SERVICE }),
         })[name] ?? "");
     }
     if (path.startsWith("/auth/v1/admin/users/") && request.method === "DELETE") {
-      if (token !== SERVICE) {
+      // These keys are not tokens, and are refused as such.
+      if (request.headers.get("apikey") !== SERVICE || token) {
         return fail(403, "not_admin");
       }
       const user = path.split("/").pop();

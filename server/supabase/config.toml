@@ -1,0 +1,5 @@
+# Supabase deploys only the functions that are named here.
+
+[functions.delete-account]
+# The function asks the login server itself who is calling.
+verify_jwt = false
