@@ -2,6 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,10 +11,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::library::{Deletion, LibraryError};
+use crate::sync::merge::{SyncState, Tracked};
+use crate::sync::{Edit, Item};
 use crate::{LinkTree, Node, NodeId, NodeKind, Place};
 
 /// Increase this and extend [`migrate`] whenever the tables change.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// How long deleted rows can be brought back.
 const DELETIONS_KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -248,6 +251,88 @@ impl Store {
             .transpose()
     }
 
+    /// The last edit of every item that is synced.
+    pub fn sync_items(&self) -> Result<BTreeMap<Item, Tracked>, LibraryError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT kind, id, value, time, device, based_on, is_changed FROM sync_items",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let item = Item {
+                kind: row.get(0)?,
+                id: row.get(1)?,
+            };
+            let value: Option<String> = row.get(2)?;
+            let tracked = Tracked {
+                edit: Edit {
+                    value: None,
+                    time: row.get(3)?,
+                    device: row.get(4)?,
+                },
+                based_on: row.get(5)?,
+                is_changed: row.get(6)?,
+            };
+            Ok((item, value, tracked))
+        })?;
+        rows.map(|row| {
+            let (item, value, mut tracked) = row?;
+            tracked.edit.value = value.map(|value| from_json(&value)).transpose()?;
+            Ok((item, tracked))
+        })
+        .collect()
+    }
+
+    /// Save everything about the sync, and maybe the settings with it, all or nothing.
+    pub(crate) fn save_sync(
+        &self,
+        state: &SyncState,
+        items: &BTreeMap<Item, Tracked>,
+        settings: Option<&crate::Settings>,
+    ) -> Result<(), LibraryError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute("DELETE FROM sync_items", [])?;
+        {
+            let mut statement = transaction.prepare_cached(
+                "INSERT INTO sync_items (kind, id, value, time, device, based_on, is_changed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for (item, tracked) in items {
+                statement.execute(params![
+                    item.kind,
+                    item.id,
+                    tracked.edit.value.as_ref().map(to_json).transpose()?,
+                    tracked.edit.time,
+                    tracked.edit.device,
+                    tracked.based_on,
+                    tracked.is_changed,
+                ])?;
+            }
+        }
+        write_value(&transaction, "sync", state)?;
+        if let Some(settings) = settings {
+            write_value(&transaction, "settings", settings)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Forget everything about the sync, and one more value.
+    pub(crate) fn forget_sync(&self, also: &str) -> Result<(), LibraryError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute("DELETE FROM sync_items", [])?;
+        transaction.execute(
+            "DELETE FROM settings WHERE key IN ('sync', ?1)",
+            [also],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn remove_value(&self, key: &str) -> Result<(), LibraryError> {
+        self.connection
+            .execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     /// A new ID that no other has, on any Mac: when it was made, and random digits. IDs made
     /// later sort later.
     pub fn new_id(&self) -> Result<String, LibraryError> {
@@ -419,6 +504,20 @@ fn migrate(transaction: &Transaction, from: i64) -> Result<(), LibraryError> {
                 state TEXT NOT NULL
             );
             CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL);",
+        )?;
+    }
+    if from < 2 {
+        transaction.execute_batch(
+            "CREATE TABLE sync_items (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                value TEXT,
+                time INTEGER NOT NULL,
+                device TEXT NOT NULL,
+                based_on INTEGER NOT NULL,
+                is_changed INTEGER NOT NULL,
+                PRIMARY KEY (kind, id)
+            );",
         )?;
     }
     Ok(())

@@ -68,6 +68,8 @@ pub struct Library {
     revision: u64,
     unsaved: bool,
     error: Option<LibraryError>,
+    #[cfg(test)]
+    clock: Option<i64>,
 }
 
 impl Library {
@@ -94,6 +96,8 @@ impl Library {
             revision: 0,
             unsaved: false,
             error: None,
+            #[cfg(test)]
+            clock: None,
         })
     }
 
@@ -115,11 +119,38 @@ impl Library {
     }
 
     pub fn set_settings(&mut self, settings: Settings) {
-        if let Err(error) = self.store.set_value("settings", &settings) {
+        let saved = match self.track(&settings) {
+            Some((state, items)) => self.store.save_sync(&state, &items, Some(&settings)),
+            None => self.store.set_value("settings", &settings),
+        };
+        if let Err(error) = saved {
             self.error = Some(error);
         }
+        self.replace_settings(settings);
+    }
+
+    /// Use settings that are saved already.
+    pub(crate) fn replace_settings(&mut self, settings: Settings) {
         self.settings = settings;
         self.revision += 1;
+    }
+
+    pub(crate) fn set_error(&mut self, error: LibraryError) {
+        self.error = Some(error);
+    }
+
+    /// The time in milliseconds since 1970.
+    pub(crate) fn now(&self) -> i64 {
+        #[cfg(test)]
+        if let Some(clock) = self.clock {
+            return clock;
+        }
+        crate::store::now_in_milliseconds()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_clock_for_test(&mut self, time: i64) {
+        self.clock = Some(time);
     }
 
     /// The last problem with saving, if it has not been reported yet.
@@ -842,6 +873,27 @@ mod tests {
         assert!(first.iter().all(|id| id.len() == 32));
         assert!(first.is_sorted() && first[0] != first[1] && first[1] != first[2]);
         assert_eq!(ids(), first);
+    }
+
+    #[test]
+    fn upgrades_a_library_without_sync() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.db");
+        {
+            let mut library = Library::open(&path).unwrap();
+            library.add_all(markdown::parse("- One\n- Two"), TOP).unwrap();
+            let mut settings = library.settings().clone();
+            settings.search_engine = "Google".to_owned();
+            library.set_settings(settings);
+            library
+                .store()
+                .execute_for_test("DROP TABLE sync_items; PRAGMA user_version = 1;");
+        }
+        let library = Library::open(&path).unwrap();
+        assert_eq!(library.tree().len(), 2);
+        assert_eq!(library.settings().search_engine, "Google");
+        assert!(library.store().sync_items().unwrap().is_empty());
+        assert!(directory.path().join("library.version-1.backup").exists());
     }
 
     #[test]
