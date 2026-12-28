@@ -10,13 +10,13 @@
   <a href="https://github.com/dpermuy/t-shirt/releases/latest">Download for Mac</a> · macOS 13 or later · Apple silicon · 5 MB
 </p>
 
-![T-Shirt with a trip planned in its sidebar: a project, pages, the pages opened from them, a folder and a note](docs/readme/hero.png)
+![T-Shirt with a trip planned in its sidebar: a project, its pages with the pages opened from them beneath, and a note, beside the Wikipedia article on Lisbon](docs/readme/hero.png)
 
 ## How it works
 
 Every page you open is a **Tee**, a row in the sidebar. Follow a link and the new page becomes a **subtee** under the one you came from, so the sidebar shows how you got everywhere. Group Tees into **projects**, add **folders** and **notes**, and close a whole line of reading in one go when you are done with it.
 
-![Opening a link adds a subtee under the page it came from; branches fold away; notes sit beside pages; ⌘T opens the start page](docs/readme/how-it-works.gif)
+![A tour of T-Shirt in eight steps: pages become Tees in the sidebar; links open as subtees; notes sit beside pages and branches fold away; ⌘L drops in the address field; highlighted text is copied; ads are blocked and passwords filled in; the page fills the screen, with the sidebar at its left edge; and the window changes through themes and turns see-through](docs/readme/how-it-works.gif)
 
 Nothing in the sidebar is lost when you quit. Only the eight pages you used last stay loaded. The rest go to sleep, which frees all of their memory, and load again when you come back to them.
 
