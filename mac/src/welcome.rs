@@ -141,6 +141,8 @@ impl Welcome {
         log_in_plate.setBorderWidth(0.0);
         log_in_plate.setCornerRadius(6.0);
         log_in_plate.setFillColor(&crate::theme::hover());
+        // Without a layer of its own, a box that starts out see-through never appears.
+        log_in_plate.setWantsLayer(true);
         log_in_plate.setAlphaValue(0.0);
         view.addSubview(&log_in_plate);
         let log_in = NSButton::new(mtm);
