@@ -33,6 +33,9 @@ Supabase's GitHub integration can do steps 1 and 2 after each push. Its working 
 real database at once, so leave it off until that is wanted. Do not use it for a project whose
 tables were already made by hand.
 
+Linking a project may not deploy anything by itself: the next push to the production branch does.
+The settings of steps 3 to 5 are never deployed, so set them in the dashboard.
+
 ## Tests
 
     deno test -A --config server/deno.json server/test/
