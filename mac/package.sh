@@ -33,6 +33,8 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 /usr/libexec/PlistBuddy -c "Add :TShirtReleaseDate string $(date -u +%Y-%m-%d)" "${app}/Contents/Info.plist"
 cp "${bundle}/T-Shirt.icns" "${app}/Contents/Resources/T-Shirt.icns"
 cp LICENSE "${app}/Contents/Resources/LICENSE"
+# The licenses of everything the app is made of. The About window opens them.
+mac/notices.py "${app}/Contents/Resources/Acknowledgements.txt"
 # ABC Areal Mono and Semi Mono, by Dinamo, are licensed to come with the app but must not be in
 # this repository, so they are copied from the Mac that builds it. Without them the app uses the
 # system font.

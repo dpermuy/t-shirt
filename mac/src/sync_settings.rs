@@ -646,6 +646,13 @@ fn switch(app: &App, category: Category, is_on: bool, change: fn(&App, Category,
     });
 }
 
+/// Open a page of the website, such as the privacy policy.
+fn read(app: &App, page: &str) {
+    if let Some(window) = app.front_window() {
+        window.open_new(app, &crate::updater::site(page));
+    }
+}
+
 /// What the Sync tab shows.
 pub fn page(app: &App) -> Page {
     let mut page = Builder {
@@ -663,6 +670,11 @@ pub fn page(app: &App) -> Page {
             page.top += 14.0;
             let known = sync::email(app);
             page.field("Email", false, known.as_deref().unwrap_or(&email));
+            page.line("By continuing, you agree to the terms and the privacy policy.");
+            page.top += 6.0;
+            page.button("Terms", LEFT, 90.0, |app| read(app, "terms"));
+            page.button("Privacy Policy", LEFT + 98.0, 150.0, |app| read(app, "privacy"));
+            page.top += 44.0;
             page.end("Continue", known.map(|_| "Back"))
         },
         Step::Code => {

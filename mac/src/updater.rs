@@ -22,13 +22,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use linktree::update;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
-use objc2_foundation::{NSBundle, NSString};
+use objc2_foundation::{NSBundle, NSString, ns_string};
 
 use crate::app::App;
 use crate::{run_loop, ui};
 
 /// The website of T-Shirt's maker.
 const WEBSITE: &str = "dylanpermuy.com";
+/// T-Shirt's own website.
+const SITE: &str = "https://dpermuy.github.io/t-shirt";
+
+/// The address of a page of T-Shirt's website, such as `privacy`.
+pub fn site(page: &str) -> String {
+    format!("{SITE}/{page}.html")
+}
 
 /// How much of a release's notes to show.
 const NOTES_LENGTH: usize = 1200;
@@ -74,7 +81,7 @@ fn info(key: &str) -> Option<String> {
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
 /// Show the About window: the icon, name and version, when this version was released, and where
-/// to find its maker.
+/// to find its maker, the policies and the licenses.
 pub fn show_about(mtm: MainThreadMarker) {
     use objc2_app_kit::{
         NSAboutPanelOptionCredits, NSFont, NSFontAttributeName, NSLinkAttributeName,
@@ -87,12 +94,23 @@ pub fn show_about(mtm: MainThreadMarker) {
         (Some(date), _) => format!("Released {}", long_date(&date)),
         (None, _) => String::new(),
     };
-    let text = format!("{released}\n{WEBSITE}");
+    let mut links = vec![
+        (WEBSITE, format!("https://{WEBSITE}")),
+        ("Privacy Policy", site("privacy")),
+        ("Terms", site("terms")),
+    ];
+    // Only packaged apps have the licenses of what they are made of.
+    let licenses = NSBundle::mainBundle()
+        .URLForResource_withExtension(Some(ns_string!("Acknowledgements")), Some(ns_string!("txt")));
+    if let Some(address) = licenses.and_then(|url| url.absoluteString()) {
+        links.push(("Licenses", address.to_string()));
+    }
+    let titles: Vec<_> = links.iter().map(|(title, _)| *title).collect();
+    let text = format!("{released}\n{}", titles.join("\n"));
     let credits = NSMutableAttributedString::from_nsstring(&NSString::from_str(&text));
     let style = NSMutableParagraphStyle::new();
     style.setAlignment(NSTextAlignment::Center);
     let whole = NSRange::new(0, text.encode_utf16().count());
-    let link_start = text.encode_utf16().count() - WEBSITE.encode_utf16().count();
     // SAFETY: The attributes have the types that AppKit expects.
     unsafe {
         credits.addAttribute_value_range(NSParagraphStyleAttributeName, &style, whole);
@@ -101,13 +119,14 @@ pub fn show_about(mtm: MainThreadMarker) {
             &NSFont::systemFontOfSize(NSFont::smallSystemFontSize()),
             whole,
         );
-        if let Some(url) = NSURL::URLWithString(&NSString::from_str(&format!("https://{WEBSITE}")))
-        {
-            credits.addAttribute_value_range(
-                NSLinkAttributeName,
-                &url,
-                NSRange::new(link_start, WEBSITE.encode_utf16().count()),
-            );
+        let mut start = released.encode_utf16().count() + 1;
+        for (title, address) in &links {
+            let length = title.encode_utf16().count();
+            if let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) {
+                let range = NSRange::new(start, length);
+                credits.addAttribute_value_range(NSLinkAttributeName, &url, range);
+            }
+            start += length + 1;
         }
     }
     // SAFETY: The credits are an attributed string, as AppKit expects.

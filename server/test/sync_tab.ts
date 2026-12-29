@@ -128,6 +128,8 @@ async function turningItOn(server: PretendServer, a: Person, b: Person) {
   await a.sees("This code is wrong or too old.");
   await a.mac.run("key escape");
   await a.sees("Keep settings and themes the same");
+  await a.sees("you agree to the terms and the privacy policy", "[Terms]", "[Privacy Policy]");
+  await a.picture("email");
   await a.press("Continue");
   await a.sees("Check your email");
   await a.type("123 456");
