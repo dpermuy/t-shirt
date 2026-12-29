@@ -30,7 +30,7 @@ use crate::{run_loop, ui};
 /// The website of T-Shirt's maker.
 const WEBSITE: &str = "dylanpermuy.com";
 /// T-Shirt's own website.
-const SITE: &str = "https://dpermuy.github.io/t-shirt";
+const SITE: &str = "https://trytshirt.app";
 
 /// The address of a page of T-Shirt's website, such as `privacy`.
 pub fn site(page: &str) -> String {

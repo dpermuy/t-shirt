@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>A web browser for the Mac that keeps your pages in a <s>tree</s> tee, not a row of tabs.</b><br>
-  <a href="https://github.com/dpermuy/t-shirt/releases/latest">Download for Mac</a> · macOS 13 or later · Apple silicon · 6 MB
+  <a href="https://trytshirt.app">trytshirt.app</a> · <a href="https://github.com/dpermuy/t-shirt/releases/latest">Download for Mac</a> · macOS 13 or later · Apple silicon · 6 MB
 </p>
 
 ![A tour of T-Shirt in nine steps: pages become Tees in the sidebar; links open as subtees; notes sit beside pages and branches fold away; ⌘L drops in the address field; highlighted text is copied; ads are blocked and passwords filled in; the page fills the screen; Tees, bookmarks, passwords and themes sync to another Mac; and the window changes through themes and turns see-through](docs/readme/how-it-works.gif)
