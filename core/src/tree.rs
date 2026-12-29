@@ -238,6 +238,23 @@ impl LinkTree {
             .collect()
     }
 
+    /// Every node with its place, in the order that the sidebar shows them.
+    pub(crate) fn with_places(&self) -> Vec<(&Node, Place)> {
+        let mut result = Vec::with_capacity(self.len());
+        let mut pending = vec![(None, 0)];
+        while let Some((parent, index)) = pending.pop() {
+            let Some(id) = self.children(parent).get(index).copied() else {
+                continue;
+            };
+            pending.push((parent, index + 1));
+            pending.push((Some(id), 0));
+            if let Some(node) = self.get(id) {
+                result.push((node, Place { parent, index }));
+            }
+        }
+        result
+    }
+
     /// Leave out every node that is inside another one of the given nodes, and sort the rest in
     /// the order that the sidebar shows them.
     pub fn outermost(&self, ids: &[NodeId]) -> Vec<NodeId> {
@@ -265,6 +282,7 @@ impl LinkTree {
     pub(crate) fn check_place(&self, kind: NodeKind, place: Place) -> Result<(), TreeError> {
         match place.parent {
             Some(_) if kind == NodeKind::Project => Err(TreeError::NestedProject),
+            Some(_) if kind == NodeKind::Bookmarks => Err(TreeError::Misplaced),
             Some(parent) if self.get(parent).is_none() => Err(TreeError::Missing),
             _ if !kind.fits(self.is_in_bookmarks(place.parent)) => Err(TreeError::Misplaced),
             _ => Ok(()),

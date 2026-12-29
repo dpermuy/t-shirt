@@ -413,6 +413,85 @@ async function passwords(setup: Setup) {
   done("no login is on the disk unencrypted");
 }
 
+/** Tees, notes and bookmarks, with the other Mac's sidebar open. */
+async function tees(setup: Setup) {
+  const { server, a, b, secrets } = setup;
+  secrets.push("Holiday plans", "sunscreen");
+  const outline = `${a.folder}/outline.md`;
+  await join(setup);
+  await Deno.writeTextFile(
+    outline,
+    "- Holiday plans\n  - [Hotel](https://example.com/hotel)\n- [Mail](https://example.com/mail)\n",
+  );
+  const sidebar = async (mac: Mac): Promise<string> =>
+    JSON.parse(await mac.ask("tees", "tees "));
+  const row = (mac: Mac, change: string) => mac.ask(`row ${change}`, "row ");
+  const same = async (...parts: string[]) => {
+    for (const mac of [a, b, a]) {
+      await mac.run("sync now");
+      await sleep(300);
+      await mac.untilStatus("Synced(Some(");
+    }
+    await b.until("the same", async () => {
+      const [ours, theirs] = [await sidebar(a), await sidebar(b)];
+      return ours === theirs && parts.every((part) => ours.includes(part));
+    });
+  };
+  await a.run(`import ${outline}`);
+  await sleep(5500);
+  assert(!(await sidebar(b)).includes("Holiday"));
+  for (const mac of [a, b]) {
+    assertEquals(await mac.step("choose", `${ALL},tees,bookmarks`), "Ok(())");
+  }
+  await same("Holiday plans", "hotel", "mail");
+  done("Tees come over once both Macs chose them");
+
+  // This is sent by itself, a while after the last change.
+  assertEquals(await row(a, "name Mail|Post"), "done");
+  await a.until("sent", async () => {
+    await b.run("sync now");
+    await sleep(500);
+    return (await sidebar(b)).includes("Post");
+  });
+  assertEquals(await row(a, "into Post|Holiday plans"), "done");
+  assertEquals(await row(b, "name Hotel|Our hotel"), "done");
+  await same("Our hotel", "Post");
+  done("moving and renaming on different Macs both count");
+
+  // Somebody is writing a note while it changes on the other Mac.
+  await a.run("menu NewNote");
+  await a.run("note towels");
+  await same("towels");
+  await b.run("menu NewNote");
+  server.isOffline = true;
+  await a.run("note , sunscreen");
+  await sleep(1500);
+  server.isOffline = false;
+  await same("sunscreen");
+  done("notes get there while they are written");
+
+  assertEquals(await row(a, "delete Holiday plans"), "done");
+  await sleep(100);
+  for (const mac of [a, b, a]) {
+    await mac.run("sync now");
+    await sleep(700);
+  }
+  assert(!(await sidebar(b)).includes("Our hotel"));
+  await b.run("menu UndoDelete");
+  await same("Our hotel", "Holiday plans");
+  done("what another Mac deleted can be brought back");
+
+  // Without a connection, and quitting before anything is sent.
+  server.isOffline = true;
+  await row(b, "name Post|Letters");
+  await b.quit();
+  server.isOffline = false;
+  b.start();
+  await b.untilStatus("Synced(Some(");
+  await same("Letters");
+  done("changes from before quitting are not lost");
+}
+
 /** The server or the network fails at the worst moments. */
 async function failures(setup: Setup) {
   const { server, a, b, secrets } = setup;
@@ -479,7 +558,7 @@ async function failures(setup: Setup) {
   done("logging in with another address ends the old session");
 }
 
-const parts = [plainSyncing, sessions, changesToTheAccount, passwords, failures];
+const parts = [plainSyncing, sessions, changesToTheAccount, passwords, tees, failures];
 const results = await Promise.allSettled(parts.map(part));
 for (const result of results) {
   if (result.status === "rejected") console.error(result.reason);

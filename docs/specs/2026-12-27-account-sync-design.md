@@ -43,10 +43,10 @@ Success: on a second Mac, logging in and typing one password brings over the set
 |---|---|---|---|
 | 1 | Settings and themes | The owner's Macs, on Free | This design approved |
 | 2 | The same | Public beta, on Pro | The list under "Before strangers use it" |
-| 3 | Tees, notes, bookmarks | Beta | A design of its own |
-| 4 | Passwords | Everyone | A design of its own, and an outside security review |
+| 3 | Tees, notes, bookmarks | Built early, for the owner's Macs | Use on real Macs for a while |
+| 4 | Passwords | Built early, for the owner's Macs | For anyone else, an outside security review |
 
-This document covers stages 1 and 2 in full. Stages 3 and 4 are only outlined, so that nothing in stage 1 stands in their way.
+This document covers all of them. Stages 3 and 4 were built before stage 2, while nobody else uses the sync, and are described under "Tees, notes and bookmarks" and "Passwords".
 
 ## What people see
 
@@ -99,7 +99,7 @@ You can change this in Settings at any time.
                                    [ Cancel ]  [ Start Syncing ]
 ```
 
-All four start switched on. At least one has to be on to start. Tees and passwords join this list in their stages, switched off until somebody turns them on.
+These four start switched on. **Passwords**, **Tees** and **Bookmarks** are below them and start switched off, also for whoever synced before they were there. Switching on passwords asks for Touch ID, as whoever knows the sync password can then read those of this Mac. At least one switch has to be on to start.
 
 ### Another Mac
 
@@ -123,7 +123,7 @@ Delete Account…
 
 Problems show here, as one line and a button, and never as a dialog over a page. Changing the password, making a recovery code, logging out other Macs and deleting the account ask for Touch ID first, through `mac/src/auth.rs`.
 
-The four switches are the same as when sync was turned on, and count for this Mac only: a work Mac can sync just the themes. Switching one off stops sending and receiving that kind of data here. What is on the Mac, in the account and on other Macs stays. Switching it on again works as when a Mac joins: the account's values win, and themes and sites are combined. With all four off, sync is paused and the tab says so.
+The switches are the same as when sync was turned on, and count for this Mac only: a work Mac can sync just the themes. Switching one off stops sending and receiving that kind of data here. What is on the Mac, in the account and on other Macs stays. Switching it on again works as when a Mac joins: the account's values win, and themes and sites are combined. With all of them off, sync is paused and the tab says so.
 
 **Log Out** keeps everything on the Mac and forgets the key and the session.
 
@@ -138,7 +138,7 @@ The four switches are the same as when sync was turned on, and count for this Ma
 | Shortcuts | Changed shortcuts | One per command |
 | Site lists | Excluded sites, sites without the ad blocker | One per site |
 
-Not synced: `awake_pages`, which depends on the memory of the Mac, and `welcomed`. `save_passwords` and `never_save_passwords` wait for stage 4.
+Not synced: `awake_pages`, which depends on the memory of the Mac, and `welcomed`. `save_passwords` and `never_save_passwords` sync with the passwords.
 
 Splitting this finely means that two Macs only conflict when they change the same thing.
 
@@ -221,7 +221,7 @@ limits    user_id, window_start, requests
 - Writing goes through database functions, which take the user only from the login token, check the write key, and have a fixed `search_path`: `create_account`, `put_records`, `change_keys`, `check_write_key`, `replace_everything`, `request_start_over`, `cancel_start_over`, `finish_start_over`.
 - `put_records` takes the revision each change was based on. If the record has changed since, it is refused and the current one is returned. The account's row is locked meanwhile, so revisions become visible in order and a Mac that asks for "everything after 41" misses nothing.
 - Deleting a login needs the service key, so an Edge Function, `delete-account`, does it.
-- Limits: 64 KB per record, 2,000 records and 2 MB per account, 100 records per call, and 60 writes a minute.
+- Limits: 64 KB per record, 10,000 records and 10 MB per account, 100 records per call, and 60 writes a minute.
 
 ## In the app
 
@@ -254,6 +254,10 @@ Fetch first, then send. If a record changed on both sides, the later edit wins; 
 A deletion is a small encrypted record that says so. The server cannot tell it from any other.
 
 Records that this version does not know, for example from a newer T-Shirt, are left alone.
+
+After an update that knows more kinds (`KINDS` in `merge.rs`), everything is fetched once more, so that nothing that was skipped stays missing.
+
+After Start Over, the account counts its revisions from the beginning. A Mac from before then notices because the server refuses its write key. It asks for the new sync password and joins as if for the first time.
 
 ## When something goes wrong
 
@@ -290,11 +294,32 @@ Records that this version does not know, for example from a newer T-Shirt, are l
 - **App:** two copies with different `T_SHIRT_DATA` folders and a pretend server, driven through automation. Then the real test project: logging in, a second Mac, a forgotten password, and logging out other Macs.
 - **Secrets:** a test run with full logging is searched for the password, code, keys and tokens.
 
-## Later stages
+## Tees, notes and bookmarks
 
-**Tees, notes and bookmarks.** Every node needs an ID that is the same on all Macs, because `NodeId` counts up on each Mac by itself. Order needs a value that can be put between two others without renumbering. Moves on two Macs could put two folders inside each other, which has to be resolved the same way everywhere. A note edited on two Macs keeps both versions.
+`core/src/sync/tees.rs` turns the sidebar into items and back.
 
-**Passwords.** The vault is one encrypted block, and the list of sites and usernames beside it is not encrypted. Syncing needs one record per login. A password replaced by sync is kept for 30 days, so that a wrong merge locks nobody out.
+- **Names.** `NodeId` counts up on each Mac by itself, so every synced row also has a random name that is the same everywhere.
+- **Items.** Where a row is (its kind, parent and order), its address and title, what the person chose for it, and the text of a note are separate records, so that moving a Tee on one Mac and renaming it on another both count. A bookmark is one record, as there can be thousands.
+- **Order** is a text that sorts between those of its neighbors, so that moving one row changes one record.
+- **Finding changes.** The sidebar is compared with what was synced last, 4 seconds after the last change and before each sync, also without a connection. A title that changes alone is not sent, as some pages change theirs all the time.
+- **What does not fit together** is settled the same way on every Mac: a row whose folder was deleted goes to the top level, and if two folders were put into each other, the one moved last does.
+- **What has not arrived yet**, such as a page whose folder is missing, is neither shown nor deleted.
+- **Nothing written is lost.** If a note changed on two Macs, or on one while the other deleted it, the text that would be lost gets a note of its own, named "(other version)". What another Mac deleted can be brought back with Undo Delete.
+- **Joining** adds the rows of the Mac below those of the account. Rows that are the same at the same place are not doubled. Undo after joining leaves them.
+- Not synced: new Tees that were not used yet, notes and addresses over 40,000 bytes, the name of the folder of bookmarks, history, downloads and windows.
+- A page that is loaded in the background goes to sleep when another Mac takes it elsewhere, and the one that is showing stays as it is.
+
+## Passwords
+
+Each login is one record, named by its site and username, so the same login on two Macs is the same record. Its value is the password. The settings for saving passwords sync along.
+
+- **Nothing about a login is stored unencrypted.** The library file is not encrypted, so what the sync remembers about logins is kept inside the vault, sealed with the key in the keychain, and not in `sync_items`. The list of sites and usernames that used to be beside the vault moves into it.
+- **All or nothing.** The vault, the sync state and the other items are saved in one transaction.
+- **A wrong change locks nobody out.** What a sync replaces or deletes is kept in the vault for 30 days. The password manager shows it, with **Use Again** or **Restore**. When a Mac joins, the account's password wins, and the Mac's own is kept the same way.
+- **Without the vault's key, the sync stops.** If macOS does not give it out, nothing is fetched or sent, and the tab says so. macOS is not asked again until the person wants something with their passwords.
+- **Wiped from memory.** The sync password, keys and session tokens are wiped after use. The copies that macOS makes for text fields cannot be.
+
+This does not protect against a program that runs as the same person on an unlocked Mac, nor against a sync password that can be guessed. An outside review comes before anybody but the owner uses it.
 
 ## Calls made while writing this
 

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::library::{Deletion, LibraryError};
 use crate::logins::SavedLogin;
+use crate::sync::tees::Names;
 use crate::sync::merge::{SyncState, Tracked};
 use crate::sync::{Edit, Item};
 use crate::{LinkTree, Node, NodeId, NodeKind, Place};
@@ -25,6 +26,26 @@ const DELETIONS_KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// The names of the sealed vault, and of the list of logins that used to be beside it.
 const VAULT: &str = "password vault";
 const LISTED: &str = "logins";
+/// The name of the names that rows have on every Mac.
+const NAMES: &str = "synced rows";
+
+/// Changes to the tree.
+pub(crate) struct TreeChange<'a> {
+    /// Rows with their positions.
+    pub nodes: Vec<(&'a Node, usize)>,
+    pub removed: &'a [NodeId],
+    pub next_id: i64,
+    pub deletion: Option<&'a Deletion>,
+}
+
+/// What can be saved along with the sync.
+#[derive(Default)]
+pub(crate) struct Along<'a> {
+    pub settings: Option<&'a crate::Settings>,
+    pub vault: Option<&'a str>,
+    pub names: Option<&'a Names>,
+    pub tree: Option<TreeChange<'a>>,
+}
 
 /// Everything about a window that is restored on the next launch.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -168,12 +189,26 @@ impl Store {
         let mut tree = LinkTree::default();
         let mut pending = vec![None];
         let add = |tree: &mut LinkTree, parent, nodes: Vec<Node>, pending: &mut Vec<_>| {
-            for node in nodes {
+            for mut node in nodes {
                 pending.push(Some(node.id));
-                let place = Place {
+                let mut place = Place {
                     parent,
                     index: usize::MAX,
                 };
+                // Versions up to 1.3.9 let people put the folder of bookmarks into other rows, and
+                // then made another.
+                if node.kind == NodeKind::Bookmarks {
+                    match tree.bookmarks() {
+                        Some(bookmarks) => {
+                            node.kind = NodeKind::Folder;
+                            if node.name.is_empty() {
+                                node.name = "Bookmarks".to_owned();
+                            }
+                            place.parent = Some(bookmarks);
+                        },
+                        None => (place.parent, place.index) = (None, 0),
+                    }
+                }
                 // This only fails for a project with a parent, which is never written.
                 let _ = tree.insert(node, place);
             }
@@ -207,41 +242,16 @@ impl Store {
         undone: Option<i64>,
     ) -> Result<(), LibraryError> {
         let transaction = self.connection.transaction()?;
-        for id in removed {
-            transaction.execute("DELETE FROM nodes WHERE id = ?1", [id.0])?;
-        }
-        {
-            let mut statement = transaction.prepare_cached(
-                "INSERT OR REPLACE INTO nodes
-                 (id, parent, position, kind, url, title, name, emoji, text, locked, links)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            )?;
-            for (node, position) in nodes {
-                statement.execute(params![
-                    node.id.0,
-                    node.parent.map(|parent| parent.0),
-                    *position as i64,
-                    kind_name(node.kind),
-                    node.url,
-                    node.title,
-                    node.name,
-                    node.emoji,
-                    node.text,
-                    node.locked,
-                    to_json(&node.links)?,
-                ])?;
-            }
-        }
-        if let Some(deletion) = deletion {
-            transaction.execute(
-                "INSERT INTO deletions (time, data) VALUES (?1, ?2)",
-                params![now(), to_json(deletion)?],
-            )?;
-        }
+        let change = TreeChange {
+            nodes: nodes.to_vec(),
+            removed,
+            next_id,
+            deletion,
+        };
+        write_tree(&transaction, &change)?;
         if let Some(id) = undone {
             transaction.execute("DELETE FROM deletions WHERE id = ?1", [id])?;
         }
-        write_value(&transaction, "next_id", &next_id)?;
         transaction.commit()?;
         Ok(())
     }
@@ -305,14 +315,12 @@ impl Store {
         .collect()
     }
 
-    /// Save everything about the sync, and maybe the settings and the sealed vault with it, all or
-    /// nothing.
+    /// Save everything about the sync, and what changes with it, all or nothing.
     pub(crate) fn save_sync(
         &self,
         state: &SyncState,
         items: &BTreeMap<Item, Tracked>,
-        settings: Option<&crate::Settings>,
-        vault: Option<&str>,
+        along: &Along,
     ) -> Result<(), LibraryError> {
         let transaction = self.connection.unchecked_transaction()?;
         transaction.execute("DELETE FROM sync_items", [])?;
@@ -334,14 +342,25 @@ impl Store {
             }
         }
         write_value(&transaction, "sync", state)?;
-        if let Some(settings) = settings {
+        if let Some(names) = along.names {
+            write_value(&transaction, NAMES, names)?;
+        }
+        if let Some(tree) = &along.tree {
+            write_tree(&transaction, tree)?;
+        }
+        if let Some(settings) = along.settings {
             write_value(&transaction, "settings", settings)?;
         }
-        if let Some(vault) = vault {
+        if let Some(vault) = along.vault {
             write_vault(&transaction, vault)?;
         }
         transaction.commit()?;
         Ok(())
+    }
+
+    /// The names that rows have on every Mac.
+    pub(crate) fn names(&self) -> Result<Names, LibraryError> {
+        Ok(self.value(NAMES)?.unwrap_or_default())
     }
 
     /// The sealed vault, and the list of logins that versions up to 1.3.9 kept beside it.
@@ -603,6 +622,41 @@ fn write_value<T: Serialize>(
         params![key, to_json(value)?],
     )?;
     Ok(())
+}
+
+fn write_tree(connection: &Connection, change: &TreeChange) -> Result<(), LibraryError> {
+    for id in change.removed {
+        connection.execute("DELETE FROM nodes WHERE id = ?1", [id.0])?;
+    }
+    {
+        let mut statement = connection.prepare_cached(
+            "INSERT OR REPLACE INTO nodes
+             (id, parent, position, kind, url, title, name, emoji, text, locked, links)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        )?;
+        for (node, position) in &change.nodes {
+            statement.execute(params![
+                node.id.0,
+                node.parent.map(|parent| parent.0),
+                *position as i64,
+                kind_name(node.kind),
+                node.url,
+                node.title,
+                node.name,
+                node.emoji,
+                node.text,
+                node.locked,
+                to_json(&node.links)?,
+            ])?;
+        }
+    }
+    if let Some(deletion) = change.deletion {
+        connection.execute(
+            "INSERT INTO deletions (time, data) VALUES (?1, ?2)",
+            params![now(), to_json(deletion)?],
+        )?;
+    }
+    write_value(connection, "next_id", &change.next_id)
 }
 
 /// Everything about logins is in the vault now, so the list beside it goes away.

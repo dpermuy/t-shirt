@@ -55,6 +55,8 @@ fn sync(app: &App, rest: &str) {
         shortcuts: value.contains("shortcuts"),
         sites: value.contains("sites"),
         passwords: value.contains("passwords"),
+        tees: value.contains("tees"),
+        bookmarks: value.contains("bookmarks"),
     };
     let text = value.to_owned();
     // Codes are secrets, but a test has to know them.
@@ -803,6 +805,53 @@ fn run(app: &App, line: &str) {
                 .map(|login| format!("{} {}", login.host, login.username))
                 .collect();
             println!("logins {}", logins.join(", "));
+        },
+        ("tees", _) => {
+            // Everything in the sidebar, in one line.
+            let text = {
+                let library = app.library.borrow();
+                let tree = library.tree();
+                let top = tree.children(None).to_vec();
+                linktree::markdown::export(tree, &top)
+            };
+            println!("tees {text:?}");
+        },
+        ("row", _) => {
+            // Change a row by its label: `delete|name|text|into LABEL|VALUE`.
+            use linktree::{NodeKind, Place};
+            let (what, rest) = rest.split_once(' ').unwrap_or_default();
+            let (label, value) = rest.split_once('|').unwrap_or((rest, ""));
+            let value = value.to_owned();
+            let find = |label: &str| {
+                let library = app.library.borrow();
+                let tree = library.tree();
+                let is_it = |id: &linktree::NodeId| {
+                    tree.get(*id).is_some_and(|node| node.label() == label)
+                };
+                tree.all().into_iter().find(is_it)
+            };
+            let Some(id) = find(label) else {
+                println!("row missing");
+                return;
+            };
+            match what {
+                "delete" => _ = app.edit(|library| library.delete(&[id])),
+                "name" => _ = app.edit(|library| library.update(id, |node| node.name = value)),
+                "text" => _ = app.edit(|library| {
+                    library.update(id, |node| if node.kind == NodeKind::Note {
+                        node.text = value;
+                    })
+                }),
+                "into" => {
+                    let place = Place {
+                        parent: find(&value),
+                        index: usize::MAX,
+                    };
+                    _ = app.edit(|library| library.move_to(&[id], place));
+                },
+                _ => {},
+            }
+            println!("row done");
         },
         ("vault", _) => println!("vault {}", crate::passwords::describe_for_test(app)),
         ("keep", _) => {

@@ -55,6 +55,7 @@ Every shortcut can be changed in Settings.
   - When you click a login field, T-Shirt suggests the accounts it has for that site.
   - Copied passwords leave the clipboard after a minute.
   - Weak passwords, and passwords used on more than one site, are flagged.
+  - They leave your Mac only if you switch them on in the sync preview, and are encrypted before that.
 - **Safer by default.**
   - Sites are loaded over HTTPS when they support it. If one doesn't, you are warned before it loads.
   - Downloads are marked as coming from the internet, so macOS checks them before they open.
@@ -110,7 +111,7 @@ T-Shirt needs no account, collects nothing about you, and sends nothing about yo
 
 Sync is an optional preview, and off unless you turn it on. When it is on, T-Shirt also contacts its sync server, which keeps your email address and an encrypted copy of what you chose to sync.
 
-Your Tees, history and settings are kept on your Mac in `~/Library/Application Support/T-Shirt`. Passwords are kept there too, encrypted with a key that stays in your keychain.
+Your Tees, history and settings are kept on your Mac in `~/Library/Application Support/T-Shirt`. Passwords and the names of their sites are kept there too, encrypted with a key that stays in your keychain. Tees, bookmarks and passwords are only synced if you switch each of them on.
 
 ---
 

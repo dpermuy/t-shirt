@@ -46,15 +46,20 @@ pub enum Category {
     Shortcuts,
     Sites,
     Passwords,
+    /// Pages, folders, projects and notes.
+    Tees,
+    Bookmarks,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [
+    pub const ALL: [Category; 7] = [
         Category::Settings,
         Category::Themes,
         Category::Shortcuts,
         Category::Sites,
         Category::Passwords,
+        Category::Tees,
+        Category::Bookmarks,
     ];
 }
 
@@ -68,6 +73,9 @@ pub struct Choices {
     pub sites: bool,
     /// Off until somebody turns it on, also for those who synced before this was possible.
     pub passwords: bool,
+    /// Off for the same reason, as are the bookmarks.
+    pub tees: bool,
+    pub bookmarks: bool,
 }
 
 impl Default for Choices {
@@ -78,6 +86,8 @@ impl Default for Choices {
             shortcuts: true,
             sites: true,
             passwords: false,
+            tees: false,
+            bookmarks: false,
         }
     }
 }
@@ -90,6 +100,8 @@ impl Choices {
             Category::Shortcuts => self.shortcuts,
             Category::Sites => self.sites,
             Category::Passwords => self.passwords,
+            Category::Tees => self.tees,
+            Category::Bookmarks => self.bookmarks,
         }
     }
 
@@ -100,6 +112,8 @@ impl Choices {
             Category::Shortcuts => self.shortcuts = is_on,
             Category::Sites => self.sites = is_on,
             Category::Passwords => self.passwords = is_on,
+            Category::Tees => self.tees = is_on,
+            Category::Bookmarks => self.bookmarks = is_on,
         }
     }
 
@@ -123,7 +137,7 @@ pub fn category(item: &Item) -> Option<Category> {
         "link_site" | "ad_site" => Some(Category::Sites),
         "never_site" | LOGIN => Some(Category::Passwords),
         "offer" if id == "save_passwords" => Some(Category::Passwords),
-        _ => None,
+        kind => super::tees::category_of(kind),
     }
 }
 
@@ -196,6 +210,8 @@ pub fn apply(settings: &mut Settings, all: &BTreeMap<Item, Value>, category: Cat
             apply_fields(settings, all, "offer", OFFERS);
             apply_sites(&mut settings.never_save_passwords, all, "never_site");
         },
+        // These are no settings either: see `super::tees`.
+        Category::Tees | Category::Bookmarks => {},
     }
 }
 
@@ -297,7 +313,7 @@ mod tests {
     use super::*;
     use crate::theme::{CustomTheme, SavedTheme};
 
-    const ALL: [Category; 5] = Category::ALL;
+    const ALL: [Category; 7] = Category::ALL;
 
     fn colors(background: &str) -> CustomTheme {
         CustomTheme {
@@ -382,7 +398,9 @@ mod tests {
 
     #[test]
     fn leaves_other_categories_alone() {
-        for chosen in ALL {
+        // The last two are no settings.
+        for chosen in &ALL[..5] {
+            let chosen = *chosen;
             let mut settings = Settings::default();
             apply(&mut settings, &items(&changed()), chosen);
             assert_ne!(settings, Settings::default());

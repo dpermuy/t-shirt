@@ -7,6 +7,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::markdown::{self, Entry};
+use crate::store::Along;
+use crate::sync::tees::Names;
 use crate::{LinkTree, Node, NodeId, NodeKind, Place, Settings, Store, TreeError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,9 +51,9 @@ impl From<TreeError> for Refusal {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct Deletion {
     /// Every deleted node and the place it had, with parents before their children.
-    nodes: Vec<(Node, Place)>,
+    pub(crate) nodes: Vec<(Node, Place)>,
     /// If only a single row was deleted, the children that took its place.
-    promoted: Vec<NodeId>,
+    pub(crate) promoted: Vec<NodeId>,
 }
 
 /// The link tree together with the file that it is saved in.
@@ -60,13 +62,16 @@ pub(crate) struct Deletion {
 /// is lost as long as the app is running: the error is kept for [`Self::take_error`], and the next
 /// change tries to save everything again.
 pub struct Library {
-    tree: LinkTree,
+    pub(crate) tree: LinkTree,
+    pub(crate) names: Names,
     store: Store,
     settings: Settings,
-    next_id: i64,
+    pub(crate) next_id: i64,
     /// Goes up with every change, so that windows can tell whether they are up to date.
-    revision: u64,
-    unsaved: bool,
+    pub(crate) revision: u64,
+    /// Goes up with every change that was made to the tree on this Mac.
+    tree_revision: u64,
+    pub(crate) unsaved: bool,
     error: Option<LibraryError>,
     #[cfg(test)]
     clock: Option<i64>,
@@ -92,8 +97,10 @@ impl Library {
             next_id: store.value("next_id")?.unwrap_or(1).max(highest_id + 1),
             settings,
             tree,
+            names: store.names()?,
             store,
             revision: 0,
+            tree_revision: 0,
             unsaved: false,
             error: None,
             #[cfg(test)]
@@ -116,6 +123,11 @@ impl Library {
         self.revision
     }
 
+    /// Like [`Self::revision`], but only for changes that were made to the tree on this Mac.
+    pub fn tree_revision(&self) -> u64 {
+        self.tree_revision
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -123,7 +135,11 @@ impl Library {
     pub fn set_settings(&mut self, settings: Settings) {
         let saved = match self.track(&settings) {
             Some((state, items)) => {
-                self.store.save_sync(&state, &items, Some(&settings), None)
+                let along = Along {
+                    settings: Some(&settings),
+                    ..Default::default()
+                };
+                self.store.save_sync(&state, &items, &along)
             },
             None => self.store.set_value("settings", &settings),
         };
@@ -170,7 +186,8 @@ impl Library {
     /// Add a single row.
     pub fn add(&mut self, node: Node, place: Place) -> Result<NodeId, Refusal> {
         let ids = self.add_all(vec![Entry { depth: 0, node }], place)?;
-        Ok(ids[0])
+        // The folder of bookmarks takes no empty pages.
+        Ok(*ids.first().ok_or(TreeError::Misplaced)?)
     }
 
     /// Add an outline, and return its outermost rows. Projects in it go to the top level. In the
@@ -433,9 +450,18 @@ impl Library {
         let mut restored = Vec::new();
         let mut outermost = Vec::new();
         let mut parents = Vec::new();
+        let mut old_bookmarks = None;
         for (node, mut place) in deletion.nodes {
             let id = node.id;
             if self.tree.get(id).is_some() {
+                continue;
+            }
+            if place.parent.is_some() && place.parent == old_bookmarks {
+                place.parent = self.tree.bookmarks();
+            }
+            if node.kind == NodeKind::Bookmarks && self.tree.bookmarks().is_some() {
+                // There is another by now, and there can only be one.
+                old_bookmarks = Some(id);
                 continue;
             }
             if place.parent.is_some_and(|id| self.tree.get(id).is_none()) {
@@ -526,7 +552,7 @@ impl Library {
     }
 
     /// Save nodes, and the order of the children of some parents.
-    fn save(
+    pub(crate) fn save(
         &mut self,
         changed: &[NodeId],
         parents: &[Option<NodeId>],
@@ -535,6 +561,7 @@ impl Library {
         undone: Option<i64>,
     ) {
         self.revision += 1;
+        self.tree_revision += 1;
         if self.unsaved {
             match self.store.save_all(&self.tree, self.next_id) {
                 Ok(()) => self.unsaved = false,
@@ -794,6 +821,47 @@ mod tests {
         assert_eq!(step(Library::place_outside), None);
         assert_eq!(step(Library::place_below).unwrap(), "P(A(B(C)) E) Q(F) D");
         assert_eq!(step(Library::place_below), None);
+    }
+
+    #[test]
+    fn the_folder_of_bookmarks_stays_at_the_top() {
+        let mut library = library("- [A](https://a.org)");
+        library.add_bookmark("b.org", "B").unwrap();
+        let (page, folder) = (find(&library, "A"), library.bookmarks().unwrap());
+        assert!(library.move_to(&[folder], place(Some(page), 0)).is_err());
+
+        // Nor is there another after undoing.
+        library.delete(&[folder]).unwrap();
+        library.add_bookmark("c.org", "C").unwrap();
+        library.undo_delete();
+        assert_eq!(shape(&library), "Bookmarks(B C) A");
+
+        // Earlier versions allowed it, and made another folder after that.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Tees.sqlite");
+        for has_another in [false, true] {
+            let mut library = Library::open(&path).unwrap();
+            if !has_another {
+                library.add_all(markdown::parse("- [A](https://a.org)"), TOP).unwrap();
+            }
+            library.add_bookmark("b.org", "B").unwrap();
+            library.store().execute_for_test(
+                "UPDATE nodes SET parent = (SELECT id FROM nodes WHERE kind = 'Page')
+                 WHERE kind = 'Bookmarks'",
+            );
+            if has_another {
+                library.store().execute_for_test(
+                    "INSERT INTO nodes SELECT 99, NULL, 0, kind, url, title, name, emoji, text, \
+                     locked, links FROM nodes WHERE kind = 'Bookmarks'",
+                );
+            }
+            drop(library);
+            let library = Library::open(&path).unwrap();
+            assert_eq!(shape(&library), match has_another {
+                false => "Bookmarks(B) A",
+                true => "Bookmarks(Bookmarks(B B)) A",
+            });
+        }
     }
 
     #[test]

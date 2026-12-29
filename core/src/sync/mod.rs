@@ -13,6 +13,7 @@ pub mod logins;
 pub mod merge;
 pub mod secrets;
 pub mod server;
+pub(crate) mod tees;
 
 /// Fills a slice with random bytes. The system's own source is up to the app.
 pub type Random<'a> = &'a mut dyn FnMut(&mut [u8]);

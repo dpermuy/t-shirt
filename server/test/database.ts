@@ -27,7 +27,7 @@ alter default privileges in schema public
     grant execute on functions to anon, authenticated, service_role;
 `;
 
-const MIGRATIONS = ["0001_sync", "0002_room_for_passwords"];
+const MIGRATIONS = ["0001_sync", "0002_more_room"];
 
 // deno-lint-ignore no-explicit-any
 export type Row = Record<string, any>;

@@ -13,7 +13,7 @@
 //! The server only takes a record that is based on the version it has. Whoever comes second sees
 //! the other edit first, and the later of the two wins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,10 +22,13 @@ use super::items::{Category, Choices, LOGIN, apply, category, items};
 use super::keys::{Owner, SyncKey};
 use super::logins::{self, Unlocked};
 use super::server::{MOST_RECORDS, NewKeys, Outgoing, Server, ServerError};
+use super::tees::{self, Names};
 use super::{Edit, Item, Random};
+use crate::library::Deletion;
 use crate::settings::Settings;
+use crate::store::{Along, TreeChange};
 use crate::vault::Vault;
-use crate::{Library, LibraryError};
+use crate::{Library, LibraryError, LinkTree};
 
 /// How far the clock of a Mac may be ahead of the server's before its edits get the server's.
 const MOST_AHEAD: i64 = 24 * 60 * 60 * 1000;
@@ -272,19 +275,19 @@ pub fn replace_keys(
     Err(Stop::Server(ServerError::Changed))
 }
 
-type Items = BTreeMap<Item, Tracked>;
+pub(crate) type Items = BTreeMap<Item, Tracked>;
 
 /// Track every item of a category as if it had never been changed, so that whatever the account
 /// has wins over it.
 fn track_category(
     tracked: &mut Items,
     settings: &Settings,
-    vault: Option<&Vault>,
+    others: BTreeMap<Item, Value>,
     device: &str,
     wanted: Category,
 ) {
     let mut ours = items(settings);
-    ours.extend(vault.map(logins::items).unwrap_or_default());
+    ours.extend(others);
     // The default sites that were removed here would come back with the next Mac that has them.
     let removed = items(&Settings::default())
         .into_keys()
@@ -312,7 +315,7 @@ fn track_category(
 
 impl Tracked {
     /// Whether this was only there when the Mac joined.
-    fn is_from_joining(&self) -> bool {
+    pub(crate) fn is_from_joining(&self) -> bool {
         self.is_changed && self.based_on == 0 && self.edit.time == 0
     }
 }
@@ -439,9 +442,69 @@ impl Library {
         result.map_err(|error| self.set_error(error)).ok()
     }
 
-    /// What is tracked, with the logins if they are synced and unlocked.
+    /// The items of a category that are no settings, as they are on this Mac.
+    fn others(&mut self, wanted: Category, vault: Option<&Vault>) -> BTreeMap<Item, Value> {
+        match wanted {
+            Category::Passwords => vault.map(logins::items).unwrap_or_default(),
+            Category::Tees | Category::Bookmarks => self.rows(&Items::new(), wanted),
+            _ => BTreeMap::new(),
+        }
+    }
+
+    fn rows(&mut self, tracked: &Items, wanted: Category) -> BTreeMap<Item, Value> {
+        let now = self.now();
+        let mut names = std::mem::take(&mut self.names);
+        let mut new_id = || self.new_name(now);
+        let rows = tees::items(self.tree(), &mut names, tracked, wanted, &mut new_id);
+        self.names = names;
+        rows
+    }
+
+    /// A random name for a row. It is not used if it cannot be made, as nothing is saved then.
+    fn new_name(&self, now: i64) -> String {
+        self.store().id_at(now).unwrap_or_default()
+    }
+
+    /// Track what is different in the sidebar since the last time. Returns whether anything is.
+    fn track_rows(&mut self, tracked: &mut Items, state: &SyncState) -> bool {
+        let mut is_changed = false;
+        for wanted in [Category::Tees, Category::Bookmarks] {
+            if !state.choices.has(wanted) {
+                continue;
+            }
+            let after = self.rows(tracked, wanted);
+            let before: BTreeMap<_, _> = tracked
+                .iter()
+                .filter(|(item, _)| category(item) == Some(wanted))
+                .filter_map(|(item, tracked)| Some((item.clone(), tracked.edit.value.clone()?)))
+                .collect();
+            is_changed |= track_changes(tracked, &before, &after, state, self.now());
+        }
+        is_changed
+    }
+
+    /// Remember when the sidebar was changed, also while there is no connection. Returns whether
+    /// there is something to send.
+    pub fn track_tees(&mut self) -> bool {
+        let Some(state) = self.sync_state() else {
+            return false;
+        };
+        let tracked = self.tracked();
+        let Some(mut tracked) = self.noted(tracked) else {
+            return false;
+        };
+        let is_changed = self.track_rows(&mut tracked, &state);
+        if is_changed {
+            let saved = self.save_sync(&state, tracked, None, None, None);
+            self.noted(saved);
+        }
+        is_changed
+    }
+
+    /// What is tracked, with the logins if they are synced and unlocked, and with what changed in
+    /// the sidebar.
     fn tracked_with(
-        &self,
+        &mut self,
         state: &SyncState,
         unlocked: Option<&mut Unlocked>,
     ) -> Result<Items, LibraryError> {
@@ -453,16 +516,18 @@ impl Library {
                 tracked.extend(synced);
             }
         }
+        self.track_rows(&mut tracked, state);
         Ok(tracked)
     }
 
-    /// Save what is tracked, each part where it belongs, and maybe settings.
+    /// Save what is tracked, each part where it belongs, and maybe settings and the tree.
     fn save_sync(
         &mut self,
         state: &SyncState,
         mut tracked: Items,
         settings: Option<&Settings>,
         unlocked: Option<&mut Unlocked>,
+        tree: Option<(&Names, TreeChange)>,
     ) -> Result<(), LibraryError> {
         let logins = tracked.extract_if(.., |item, _| item.kind == LOGIN).collect();
         let vault = match unlocked {
@@ -474,7 +539,17 @@ impl Library {
             },
             None => None,
         };
-        self.store().save_sync(state, &tracked, settings, vault.as_deref())
+        let (names, tree) = match tree {
+            Some((names, tree)) => (names, Some(tree)),
+            None => (&self.names, None),
+        };
+        let along = Along {
+            settings,
+            vault: vault.as_deref(),
+            names: Some(names),
+            tree,
+        };
+        self.store().save_sync(state, &tracked, &along)
     }
 
     /// Fetch everything again if an earlier version skipped what this one knows, and track what it
@@ -489,13 +564,15 @@ impl Library {
         };
         for wanted in Category::ALL.into_iter().filter(|wanted| state.choices.has(*wanted)) {
             let mut all = Items::new();
-            track_category(&mut all, self.settings(), None, &state.device, wanted);
+            // Nothing that is unlocked or in the sidebar was synced by a version that skipped it.
+            let others = BTreeMap::new();
+            track_category(&mut all, self.settings(), others, &state.device, wanted);
             for (item, new) in all {
                 tracked.entry(item).or_insert(new);
             }
         }
         (state.kinds, state.fetched, state.damaged) = (KINDS, 0, 0);
-        let saved = self.save_sync(&state, tracked, None, None);
+        let saved = self.save_sync(&state, tracked, None, None, None);
         self.noted(saved);
     }
 
@@ -512,7 +589,7 @@ impl Library {
             Some(state) => {
                 let mut tracked = self.tracked_with(&state, Some(&mut unlocked))?;
                 track_changes(&mut tracked, &before, &after, &state, self.now());
-                self.save_sync(&state, tracked, None, Some(&mut unlocked))
+                self.save_sync(&state, tracked, None, Some(&mut unlocked), None)
             },
             None => {
                 unlocked.vault.synced.clear();
@@ -542,12 +619,13 @@ impl Library {
         for category in Category::ALL {
             if state.choices.has(category) {
                 let vault = unlocked.as_ref().map(|unlocked| &unlocked.vault);
-                track_category(&mut tracked, &settings, vault, &state.device, category);
+                let others = self.others(category, vault);
+                track_category(&mut tracked, &settings, others, &state.device, category);
             }
         }
         let saved = self.store().set_value(BEFORE, &settings);
         self.noted(saved);
-        let saved = self.save_sync(&state, tracked, None, unlocked.as_mut());
+        let saved = self.save_sync(&state, tracked, None, unlocked.as_mut(), None);
         self.noted(saved);
     }
 
@@ -568,7 +646,8 @@ impl Library {
                 (true, false) => tracked.retain(|item, _| category(item) != Some(wanted)),
                 (false, true) => {
                     let vault = unlocked.as_ref().map(|unlocked| &unlocked.vault);
-                    track_category(&mut tracked, &settings, vault, &state.device, wanted);
+                    let others = self.others(wanted, vault);
+                    track_category(&mut tracked, &settings, others, &state.device, wanted);
                     state.fetched = 0;
                     state.damaged = 0;
                 },
@@ -576,7 +655,7 @@ impl Library {
             }
         }
         state.choices = choices;
-        let saved = self.save_sync(&state, tracked, None, unlocked.as_mut());
+        let saved = self.save_sync(&state, tracked, None, unlocked.as_mut(), None);
         self.noted(saved);
     }
 
@@ -629,7 +708,7 @@ impl Library {
         for ours in tracked.values_mut() {
             (ours.based_on, ours.is_changed) = (0, true);
         }
-        let saved = self.save_sync(&state, tracked, None, unlocked.as_mut());
+        let saved = self.save_sync(&state, tracked, None, unlocked.as_mut(), None);
         self.noted(saved);
     }
 
@@ -647,6 +726,9 @@ impl Library {
         }) else {
             return Ok(Vec::new());
         };
+        if !self.is_tree_saved() {
+            return Ok(Vec::new());
+        }
         let mut tracked = self.tracked_with(&state, unlocked.as_mut())?;
         for ours in tracked.values_mut().filter(|ours| ours.is_changed) {
             ours.edit.time = correct_time(ours.edit.time, fetched.server_time);
@@ -659,10 +741,8 @@ impl Library {
             })
             .collect();
         drop_doubles(&mut tracked, &edits);
-        for (item, mut edit, revision) in edits {
-            edit.time = correct_time(edit.time, fetched.server_time);
-            merge(&mut tracked, item, edit, revision);
-        }
+        self.match_rows(&mut tracked, &edits);
+        self.merge_all(&mut tracked, edits, fetched.server_time, &state);
         state.fetched = fetched.revision;
         state.highest = state.highest.max(fetched.revision);
         state.damaged += fetched.damaged;
@@ -684,6 +764,9 @@ impl Library {
         else {
             return Ok(Vec::new());
         };
+        if !self.is_tree_saved() {
+            return Ok(Vec::new());
+        }
         let mut tracked = self.tracked_with(&state, unlocked.as_mut())?;
         for (item, time, revision) in sent.stored {
             state.highest = state.highest.max(revision);
@@ -693,12 +776,10 @@ impl Library {
                 ours.is_changed &= ours.edit.time != time;
             }
         }
+        let mut edits = Vec::new();
         for (item, edit, revision) in sent.refused {
             match edit {
-                Some(mut edit) if tracked.contains_key(&item) => {
-                    edit.time = correct_time(edit.time, sent.server_time);
-                    merge(&mut tracked, item, edit, revision);
-                },
+                Some(edit) if tracked.contains_key(&item) => edits.push((item, edit, revision)),
                 Some(_) => {},
                 None => {
                     if let Some(ours) = tracked.get_mut(&item) {
@@ -707,6 +788,7 @@ impl Library {
                 },
             }
         }
+        self.merge_all(&mut tracked, edits, sent.server_time, &state);
         let mut changes = changes(&tracked);
         changes.retain(|change| {
             // What was chosen meanwhile waits until it was fetched.
@@ -718,7 +800,62 @@ impl Library {
         Ok(self.noted(saved).map(|()| changes).unwrap_or_default())
     }
 
-    /// Save what is tracked, and set the settings and saved logins to it.
+    /// Try again to save the tree, if that failed. What is not saved must not be sent.
+    fn is_tree_saved(&mut self) -> bool {
+        if self.unsaved {
+            self.save(&[], &[], &[], None, None);
+        }
+        !self.unsaved
+    }
+
+    /// Give rows that this Mac had before joining the names of the same ones in the account.
+    fn match_rows(&mut self, tracked: &mut Items, edits: &[(Item, Edit, i64)]) {
+        for wanted in [Category::Tees, Category::Bookmarks] {
+            let is_wanted = |item: &Item| category(item) == Some(wanted);
+            if !tracked.iter().any(|(item, ours)| is_wanted(item) && ours.is_from_joining()) {
+                continue;
+            }
+            let theirs: Items = edits
+                .iter()
+                .filter(|(item, ..)| is_wanted(item))
+                .map(|(item, edit, revision)| {
+                    let theirs = Tracked {
+                        edit: edit.clone(),
+                        based_on: *revision,
+                        is_changed: false,
+                    };
+                    (item.clone(), theirs)
+                })
+                .collect();
+            tees::match_rows(tracked, &mut self.names, &theirs, wanted);
+        }
+    }
+
+    /// Take in edits from the server. Text of a note that another edit replaces or deletes gets a
+    /// note of its own.
+    fn merge_all(
+        &mut self,
+        tracked: &mut Items,
+        edits: Vec<(Item, Edit, i64)>,
+        server_time: i64,
+        state: &SyncState,
+    ) {
+        let mut lost = Vec::new();
+        for (item, mut edit, revision) in edits {
+            edit.time = correct_time(edit.time, server_time);
+            if tracked.get(&item).is_some_and(|ours| ours.based_on != revision) {
+                lost.extend(tees::lost_text(tracked, &item, &edit));
+            }
+            merge(tracked, item, edit, revision);
+        }
+        let now = self.now();
+        lost.dedup();
+        for text in lost {
+            tees::keep_text(tracked, text, self.new_name(now), &state.device, now);
+        }
+    }
+
+    /// Save what is tracked, and set the settings, the saved logins and the sidebar to it.
     fn apply(
         &mut self,
         state: &SyncState,
@@ -741,9 +878,61 @@ impl Library {
                 apply(&mut settings, &all, category);
             }
         }
-        self.save_sync(state, tracked, Some(&settings), unlocked)?;
+        let (mut names, mut next_id) = (self.names.clone(), self.next_id);
+        let is_chosen = |wanted| state.choices.has(wanted);
+        let tree = match is_chosen(Category::Tees) || is_chosen(Category::Bookmarks) {
+            true => tees::tree(self.tree(), &mut names, &tracked, is_chosen, &mut next_id),
+            false => self.tree().clone(),
+        };
+        self.save_tree(state, tracked, &settings, unlocked, (names, next_id, tree))?;
         if settings != *self.settings() {
             self.replace_settings(settings);
+        }
+        Ok(())
+    }
+
+    /// Save what is tracked together with the sidebar that it describes.
+    fn save_tree(
+        &mut self,
+        state: &SyncState,
+        tracked: Items,
+        settings: &Settings,
+        unlocked: Option<&mut Unlocked>,
+        (names, next_id, tree): (Names, i64, LinkTree),
+    ) -> Result<(), LibraryError> {
+        let (before, after) = (self.tree.with_places(), tree.with_places());
+        let known: HashMap<_, _> = before
+            .iter()
+            .map(|(node, place)| (node.id, (*node, place.index)))
+            .collect();
+        let nodes = after
+            .iter()
+            .map(|(node, place)| (*node, place.index))
+            .filter(|new| known.get(&new.0.id) != Some(new))
+            .collect::<Vec<_>>();
+        // What another Mac deleted can be brought back here too.
+        let deleted: Vec<_> = before
+            .iter()
+            .filter(|(node, _)| tree.get(node.id).is_none())
+            .map(|(node, place)| ((*node).clone(), *place))
+            .collect();
+        let removed: Vec<_> = deleted.iter().map(|(node, _)| node.id).collect();
+        let deletion = Deletion {
+            nodes: deleted,
+            ..Default::default()
+        };
+        let is_changed = !nodes.is_empty() || !removed.is_empty();
+        let change = TreeChange {
+            nodes,
+            removed: &removed,
+            next_id,
+            deletion: (!removed.is_empty()).then_some(&deletion),
+        };
+        self.save_sync(state, tracked, Some(settings), unlocked, Some((&names, change)))?;
+        (self.names, self.next_id) = (names, next_id);
+        if is_changed {
+            self.tree = tree;
+            self.revision += 1;
         }
         Ok(())
     }
@@ -773,7 +962,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::Settings;
+    use crate::{Node, NodeId, NodeKind, Place, Settings};
     use crate::logins::SavedLogin;
     use crate::sync::keys::PasswordWrap;
     use crate::sync::server::memory::{MemoryServer, USER};
@@ -806,6 +995,8 @@ mod tests {
     fn everything() -> Choices {
         Choices {
             passwords: true,
+            tees: true,
+            bookmarks: true,
             ..Default::default()
         }
     }
@@ -1676,6 +1867,479 @@ mod tests {
         b.library = Library::in_memory().unwrap();
         b.library = Library::open(&path).unwrap();
         assert_ne!(b.library.sync_state().unwrap().fetched, 0);
+    }
+
+    /// The sidebar as text: every row with what it says, and those in it.
+    fn sidebar(library: &Library) -> String {
+        fn write(library: &Library, parent: Option<NodeId>) -> String {
+            let tree = library.tree();
+            let rows = tree.children(parent).iter().map(|id| {
+                let node = tree.get(*id).unwrap();
+                let what = match (node.kind, node.url.is_empty()) {
+                    (NodeKind::Note, _) => format!("{}={}", node.name, node.text),
+                    (_, true) => node.label().to_owned(),
+                    (..) => format!("{}@{}", node.name, node.url),
+                };
+                match write(library, Some(*id)) {
+                    inside if inside.is_empty() => what,
+                    inside => format!("{what}({inside})"),
+                }
+            });
+            rows.collect::<Vec<_>>().join(" ")
+        }
+        write(library, None)
+    }
+
+    impl TestMac {
+        fn sidebar(&self) -> String {
+            sidebar(&self.library)
+        }
+
+        fn row(&self, label: &str) -> NodeId {
+            let tree = self.library.tree();
+            let is_it = |id: &NodeId| {
+                let node = tree.get(*id).unwrap();
+                node.label() == label || node.url == label
+            };
+            tree.all().into_iter().find(is_it).unwrap_or_else(|| panic!("No {label}"))
+        }
+
+        fn add(&mut self, node: Node, parent: Option<&str>) -> NodeId {
+            let parent = parent.map(|parent| self.row(parent));
+            let place = Place {
+                parent,
+                index: usize::MAX,
+            };
+            self.library.add(node, place).unwrap()
+        }
+
+        fn move_into(&mut self, label: &str, parent: Option<&str>, index: usize) {
+            let place = Place {
+                parent: parent.map(|parent| self.row(parent)),
+                index,
+            };
+            self.library.move_to(&[self.row(label)], place).unwrap();
+        }
+
+        fn write(&mut self, note: &str, text: &str) {
+            let id = self.row(note);
+            self.library.update(id, |node| node.text = text.to_owned());
+            self.tick();
+            self.library.track_tees();
+        }
+    }
+
+    fn folder(name: &str) -> Node {
+        Node::named(NodeKind::Folder, name)
+    }
+
+    /// Have everything on both.
+    fn settle(a: &mut TestMac, b: &mut TestMac) {
+        for _ in 0..3 {
+            a.sync().unwrap();
+            b.sync().unwrap();
+        }
+        assert_eq!(a.sidebar(), b.sidebar());
+        assert!(!a.library.track_tees() && !b.library.track_tees());
+    }
+
+    #[test]
+    fn tees_reach_other_macs() {
+        let (_, mut a, mut b) = pair_with_passwords();
+        a.add(Node::named(NodeKind::Project, "Work"), None);
+        a.add(folder("Trip"), Some("Work"));
+        a.add(Node::page("a.org"), Some("Trip"));
+        a.add(Node::page("b.org"), Some("a.org"));
+        let mut note = Node::named(NodeKind::Note, "List");
+        note.text = "milk".to_owned();
+        a.add(note, Some("Trip"));
+        a.library.add_bookmark("c.org", "C").unwrap();
+        settle(&mut a, &mut b);
+        assert_eq!(b.sidebar(), "Bookmarks(@c.org) Work(Trip(@a.org(@b.org) List=milk))");
+
+        // Moving, renaming and going elsewhere on different Macs all count.
+        a.move_into("a.org", Some("Work"), 0);
+        let page = b.row("a.org");
+        b.library.update(page, |node| node.name = "Named".to_owned());
+        settle(&mut a, &mut b);
+        assert_eq!(a.sidebar(), "Bookmarks(@c.org) Work(Named@a.org(@b.org) Trip(List=milk))");
+        assert_eq!(b.row("Named"), page);
+
+        // A deletion can be undone on the other Mac.
+        a.library.delete(&[a.row("Trip")]).unwrap();
+        settle(&mut a, &mut b);
+        assert_eq!(b.sidebar(), "Bookmarks(@c.org) Work(Named@a.org(@b.org))");
+        b.library.undo_delete();
+        settle(&mut a, &mut b);
+        assert_eq!(a.sidebar(), "Bookmarks(@c.org) Work(Named@a.org(@b.org) Trip(List=milk))");
+    }
+
+    #[test]
+    fn new_tees_stay_where_they_are_until_they_are_used() {
+        let (_, mut a, mut b) = pair_with_passwords();
+        a.add(Node::page("a.org"), None);
+        settle(&mut a, &mut b);
+        b.library.add(Node::new(NodeKind::Page), Place { parent: None, index: 0 }).unwrap();
+        a.add(Node::page("b.org"), None);
+        for _ in 0..2 {
+            a.sync().unwrap();
+            b.sync().unwrap();
+        }
+        assert_eq!(a.sidebar(), "@a.org @b.org");
+        assert_eq!(b.sidebar(), "New Tee @a.org @b.org");
+        let page = b.row("New Tee");
+        b.library.update(page, |node| node.url = "c.org".to_owned());
+        settle(&mut a, &mut b);
+        assert_eq!(a.sidebar(), "@c.org @a.org @b.org");
+    }
+
+    #[test]
+    fn titles_do_not_count_alone() {
+        let (server, mut a, mut b) = pair_with_passwords();
+        let page = a.add(Node::page("a.org"), None);
+        a.library.update(page, |node| node.title = "Inbox".to_owned());
+        settle(&mut a, &mut b);
+        assert_eq!(b.library.tree().get(b.row("a.org")).unwrap().title, "Inbox");
+        let revision = server.account().unwrap().unwrap().revision;
+        a.library.update(page, |node| node.title = "(1) Inbox".to_owned());
+        assert!(!a.library.track_tees());
+        settle(&mut a, &mut b);
+        assert_eq!(server.account().unwrap().unwrap().revision, revision);
+        assert_eq!(a.library.tree().get(page).unwrap().title, "(1) Inbox");
+    }
+
+    #[test]
+    fn a_note_written_on_two_macs_keeps_both_versions() {
+        let (_, mut a, mut b) = pair_with_passwords();
+        a.add(Node::named(NodeKind::Note, "List"), None);
+        a.write("List", "milk");
+        a.add(Node::page("a.org"), None);
+        settle(&mut a, &mut b);
+        a.write("List", "milk, eggs");
+        b.write("List", "milk, bread");
+        settle(&mut a, &mut b);
+        assert_eq!(a.sidebar(), "List=milk, bread List (other version)=milk, eggs @a.org");
+
+        // Whoever only went on writing loses nothing, and one that was deleted comes back.
+        a.write("List", "milk, bread, tea");
+        b.write("List", "milk, bread, tea, rice");
+        b.library.delete(&[b.row("List (other version)")]).unwrap();
+        settle(&mut a, &mut b);
+        assert_eq!(a.sidebar(), "List=milk, bread, tea, rice @a.org");
+        a.write("List", "important");
+        b.library.delete(&[b.row("List")]).unwrap();
+        b.tick();
+        b.library.track_tees();
+        settle(&mut a, &mut b);
+        assert!(a.sidebar().contains("(other version)=important"), "{}", a.sidebar());
+    }
+
+    #[test]
+    fn folders_that_were_put_into_each_other_come_apart() {
+        let (_, mut a, mut b) = pair_with_passwords();
+        for name in ["One", "Two"] {
+            a.add(folder(name), None);
+            a.add(Node::page(format!("{name}.org")), Some(name));
+        }
+        settle(&mut a, &mut b);
+        a.move_into("One", Some("Two"), 0);
+        b.move_into("Two", Some("One"), 0);
+        settle(&mut a, &mut b);
+        let sidebar = a.sidebar();
+        for name in ["One", "Two", "One.org", "Two.org"] {
+            assert_eq!(sidebar.split(['(', ')', ' ', '@']).filter(|part| *part == name).count(), 1);
+        }
+        // What was added to a folder that another Mac deleted is still there.
+        a.library.delete(&[a.row("One")]).unwrap();
+        a.sync().unwrap();
+        if b.library.tree().all().iter().any(|id| *id == b.row("One")) {
+            b.add(Node::page("new.org"), Some("One"));
+        }
+        settle(&mut a, &mut b);
+        assert!(a.sidebar().contains("@new.org"));
+    }
+
+    #[test]
+    fn the_same_rows_are_not_doubled_when_a_mac_joins() {
+        let server = MemoryServer::default();
+        let mut macs = ["a", "b"].map(|device| {
+            let mut mac = TestMac::new(&server, device);
+            mac.add(folder("Trip"), None);
+            mac.add(Node::page("a.org"), Some("Trip"));
+            mac.add(Node::page(format!("{device}.only")), Some("Trip"));
+            mac.library.add_bookmark("c.org", "C").unwrap();
+            mac.join(everything());
+            mac
+        });
+        let [a, b] = &mut macs;
+        settle(a, b);
+        assert_eq!(a.sidebar(), "Bookmarks(@c.org) Trip(@a.org @a.only @b.only)");
+        // Leaving and joining again changes nothing, but what was written meanwhile is kept.
+        let before = a.sidebar();
+        b.library.leave();
+        b.join(everything());
+        settle(a, b);
+        assert_eq!(a.sidebar(), before);
+    }
+
+    #[test]
+    fn what_did_not_arrive_yet_is_not_deleted() {
+        let (server, mut a, mut b) = pair_with_passwords();
+        a.add(folder("Trip"), None);
+        a.add(Node::page("a.org"), Some("Trip"));
+        a.sync().unwrap();
+        let all = server.0.lock().unwrap().records.clone();
+        // The folder and the address of the page are missing for now.
+        let state = b.library.sync_state().unwrap();
+        for (name, record) in &all {
+            let (item, _) = a.key.open(&state.owner(), name, &record.sealed).unwrap();
+            let is_folder = item.kind == "tee" && item.id.ends_with(&trip_name(&a));
+            if is_folder || item.kind == "tee_page" {
+                server.0.lock().unwrap().records.remove(name);
+            }
+        }
+        b.sync().unwrap();
+        assert_eq!(b.sidebar(), "");
+        b.sync().unwrap();
+        server.0.lock().unwrap().records.extend(all);
+        b.library.rekeyed(1);
+        b.sync().unwrap();
+        assert_eq!(b.sidebar(), "Trip(@a.org)");
+        a.sync().unwrap();
+        assert_eq!(a.sidebar(), "Trip(@a.org)");
+    }
+
+    fn trip_name(mac: &TestMac) -> String {
+        let names = serde_json::to_value(&mac.library.names).unwrap();
+        names[mac.row("Trip").0.to_string()].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn long_notes_stay_on_their_mac() {
+        let (_, mut a, mut b) = pair_with_passwords();
+        a.add(Node::named(NodeKind::Note, "List"), None);
+        a.write("List", "short");
+        settle(&mut a, &mut b);
+        let long = "x".repeat(50_000);
+        a.write("List", &long);
+        for _ in 0..2 {
+            a.sync().unwrap();
+            b.sync().unwrap();
+        }
+        assert_eq!(b.sidebar(), "List=short");
+        assert_eq!(a.sidebar(), format!("List={long}"));
+    }
+
+    #[test]
+    fn thousands_of_bookmarks_are_no_problem() {
+        let server = MemoryServer::default();
+        let macs = ["a", "b"].map(|device| {
+            let mut mac = TestMac::new(&server, device);
+            let parent = Some(mac.library.bookmarks().unwrap());
+            let rows = (0..4000).map(|index| crate::markdown::Entry {
+                depth: 0,
+                node: Node {
+                    url: format!("https://{index}.org/"),
+                    ..Node::new(NodeKind::Bookmark)
+                },
+            });
+            mac.library.add_all(rows.collect(), Place { parent, index: 0 }).unwrap();
+            mac.join(everything());
+            mac
+        });
+        let [mut a, mut b] = macs;
+        let start = std::time::Instant::now();
+        settle(&mut a, &mut b);
+        assert_eq!(b.library.tree().len(), 4001);
+        eprintln!("settled after {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        a.library.add_bookmark("new.org", "").unwrap();
+        assert!(a.library.track_tees());
+        eprintln!("tracked one after {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn rows_that_are_not_chosen_stay_apart() {
+        let (_, mut a, mut b) = pair_with_passwords();
+        b.choose(Choices {
+            tees: false,
+            ..everything()
+        });
+        b.add(Node::page("b.org"), None);
+        a.add(Node::page("a.org"), None);
+        a.library.add_bookmark("c.org", "C").unwrap();
+        for _ in 0..2 {
+            a.sync().unwrap();
+            b.sync().unwrap();
+        }
+        assert_eq!(a.sidebar(), "Bookmarks(@c.org) @a.org");
+        assert_eq!(b.sidebar(), "Bookmarks(@c.org) @b.org");
+        b.choose(everything());
+        settle(&mut a, &mut b);
+        // Those of the account come first.
+        assert_eq!(a.sidebar(), "Bookmarks(@c.org) @a.org @b.org");
+    }
+
+    #[test]
+    fn the_tree_is_there_after_reopening() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library");
+        let (server, mut a, _) = pair_with_passwords();
+        a.add(folder("Trip"), None);
+        a.add(Node::page("a.org"), Some("Trip"));
+        a.sync().unwrap();
+        let mut c = TestMac::new(&server, "c");
+        c.library = Library::open(&path).unwrap();
+        c.join(everything());
+        c.sync().unwrap();
+        a.move_into("a.org", None, 0);
+        a.sync().unwrap();
+        c.sync().unwrap();
+        let before = c.sidebar();
+        c.library = Library::in_memory().unwrap();
+        c.library = Library::open(&path).unwrap();
+        assert_eq!(c.sidebar(), before);
+        assert_eq!(before, "@a.org Trip");
+        assert!(!c.library.track_tees());
+    }
+
+    #[derive(Clone, Debug)]
+    enum Move {
+        Add(u8, u8),
+        Relocate(u8, u8, u8),
+        Name(u8, u8),
+        Visit(u8, u8),
+        Text(u8, u8),
+        Delete(u8),
+        DeleteAlone(u8),
+        Undo,
+        Bookmark(u8),
+        Sync,
+    }
+
+    impl Arbitrary for Move {
+        fn arbitrary(g: &mut Gen) -> Self {
+            let (a, b, c) = (u8::arbitrary(g), u8::arbitrary(g), u8::arbitrary(g));
+            match u8::arbitrary(g) % 14 {
+                0..=2 => Move::Add(a, b),
+                3..=5 => Move::Relocate(a, b, c),
+                6 => Move::Name(a, b % 4),
+                7 => Move::Visit(a, b % 4),
+                8 => Move::Text(a, b),
+                9 => Move::Delete(a),
+                10 => Move::DeleteAlone(a),
+                11 => match a % 2 {
+                    0 => Move::Undo,
+                    _ => Move::Bookmark(b),
+                },
+                _ => Move::Sync,
+            }
+        }
+    }
+
+    quickcheck! {
+        fn sidebars_end_up_the_same(joined: [bool; 3], steps: Vec<(u8, Move)>) -> bool {
+            let server = MemoryServer::default();
+            let mut macs = ["a", "b", "c"].map(|device| TestMac::new(&server, device));
+            for (mac, is_joined) in macs.iter_mut().zip(joined) {
+                if is_joined {
+                    mac.join(everything());
+                }
+            }
+            let mut count = 0;
+            let mut kept: std::collections::BTreeSet<String> = Default::default();
+            for (mac, step) in steps.into_iter().take(60) {
+                let mac = &mut macs[usize::from(mac % 3)];
+                let all = mac.library.tree().all();
+                let pick = |index: u8| all.get(usize::from(index) % all.len().max(1)).copied();
+                let urls = |mac: &TestMac, ids: Vec<NodeId>| -> Vec<String> {
+                    let tree = mac.library.tree();
+                    ids.into_iter().map(|id| tree.get(id).unwrap().emoji.clone()).collect()
+                };
+                mac.tick();
+                match step {
+                    Move::Add(kind, parent) => {
+                        count += 1;
+                        let kinds =
+                            [NodeKind::Page, NodeKind::Folder, NodeKind::Note, NodeKind::Project];
+                        let mut node = Node::named(kinds[usize::from(kind % 4)], "New");
+                        node.emoji = format!("#{count}");
+                        let place = Place { parent: pick(parent).filter(|_| kind > 80), index: 1 };
+                        let emoji = node.emoji.clone();
+                        if mac.library.add(node, place).is_ok() {
+                            kept.insert(emoji);
+                        }
+                    },
+                    Move::Relocate(id, parent, index) => {
+                        let parent = pick(parent).filter(|_| index % 4 > 0);
+                        if let Some(id) = pick(id) {
+                            let place = Place { parent, index: usize::from(index % 5) };
+                            let _ = mac.library.move_to(&[id], place);
+                        }
+                    },
+                    Move::Name(id, name) => if let Some(id) = pick(id) {
+                        let name = NAMES[usize::from(name)].to_owned();
+                        mac.library.update(id, |node| if node.kind != NodeKind::Bookmarks {
+                            node.name = name;
+                        });
+                    },
+                    Move::Visit(id, page) => if let Some(id) = pick(id) {
+                        mac.library.update(id, |node| if node.kind == NodeKind::Page {
+                            node.url = format!("{page}.org");
+                        });
+                    },
+                    Move::Text(id, text) => if let Some(id) = pick(id) {
+                        mac.library.update(id, |node| if node.kind == NodeKind::Note {
+                            node.text = format!("text {text}");
+                        });
+                    },
+                    Move::Delete(id) => if let Some(id) = pick(id) {
+                        let gone = urls(mac, mac.library.tree().branch(id));
+                        kept.retain(|emoji| !gone.contains(emoji));
+                        let _ = mac.library.delete(&[id]);
+                    },
+                    Move::DeleteAlone(id) => if let Some(id) = pick(id) {
+                        let gone = urls(mac, vec![id]);
+                        kept.retain(|emoji| !gone.contains(emoji));
+                        let _ = mac.library.delete_alone(id);
+                    },
+                    Move::Undo => _ = mac.library.undo_delete(),
+                    Move::Bookmark(page) => {
+                        mac.library.add_bookmark(&format!("{page}.net"), "").unwrap();
+                    },
+                    Move::Sync => match mac.library.sync_state() {
+                        Some(_) => mac.sync().unwrap(),
+                        None => mac.join(everything()),
+                    },
+                }
+                if count % 2 == 0 {
+                    mac.library.track_tees();
+                }
+            }
+            for _ in 0..5 {
+                for mac in &mut macs {
+                    if mac.library.sync_state().is_none() {
+                        mac.join(everything());
+                    }
+                    mac.sync().unwrap();
+                }
+            }
+            // The folder of bookmarks is there once somebody needed it on that Mac.
+            let [a, b, c] = macs.each_ref().map(|mac| {
+                let sidebar = mac.sidebar();
+                let rest = sidebar.strip_prefix("Bookmarks").filter(|rest| !rest.starts_with('('));
+                rest.unwrap_or(&sidebar).trim().to_owned()
+            });
+            let tree = macs[0].library.tree();
+            let there: std::collections::BTreeSet<_> =
+                tree.all().into_iter().map(|id| tree.get(id).unwrap().emoji.clone()).collect();
+            let lost: Vec<_> = kept.iter().filter(|emoji| !there.contains(*emoji)).collect();
+            if a != b || b != c || !lost.is_empty() {
+                eprintln!("{a}\n{b}\n{c}\nlost {lost:?}");
+            }
+            a == b && b == c && lost.is_empty() &&
+                macs.iter_mut().all(|mac| !mac.library.track_tees())
+        }
     }
 
     #[derive(Clone, Debug)]

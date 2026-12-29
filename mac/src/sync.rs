@@ -36,6 +36,9 @@ use crate::ui;
 
 pub mod network;
 
+/// How long to wait after the last change in the sidebar, in seconds. Pages can go through some
+/// addresses before they are where they should be.
+const AFTER_TEES: f64 = 4.0;
 /// How long to wait after a change, in seconds, as more may follow.
 const AFTER_CHANGE: f64 = 2.0;
 /// How long to wait between syncs that nothing else causes.
@@ -142,6 +145,8 @@ struct Sync {
     failures: i32,
     /// The number of the last timer. Earlier ones do nothing.
     timer: u64,
+    /// The same for changes in the sidebar.
+    tees_timer: u64,
     start_over_at: Option<i64>,
     /// The recovery code that the account has now, and whose it is, until the person saw it.
     new_code: Option<(String, [u8; 16])>,
@@ -172,6 +177,7 @@ thread_local! {
             is_wanted: false,
             failures: 0,
             timer: 0,
+            tees_timer: 0,
             start_over_at: None,
             new_code: None,
         })
@@ -369,6 +375,28 @@ pub fn changed(app: &App) {
     }
 }
 
+/// The sidebar was changed on this Mac. This waits for a pause, and then only syncs if other Macs
+/// have to know.
+pub fn tees_changed(app: &App) {
+    let choices = choices(app);
+    if !choices.tees && !choices.bookmarks {
+        return;
+    }
+    let timer = with(|sync| {
+        sync.tees_timer += 1;
+        sync.tees_timer
+    });
+    ui::after(AFTER_TEES, move || {
+        if with(|sync| sync.tees_timer) == timer {
+            crate::run_loop::defer(|app| {
+                if app.library.borrow_mut().track_tees() {
+                    changed(app);
+                }
+            });
+        }
+    });
+}
+
 /// Sync because the person asked, which also asks for the key again.
 pub fn sync_now(app: &App) {
     with(|sync| {
@@ -482,7 +510,27 @@ fn take_in<T>(
     let before = app.settings();
     let choices = choices(app);
     let unlocked = unlocked(app, choices)?;
+    let has_tees = choices.tees || choices.bookmarks;
+    if has_tees {
+        // What is being typed counts too.
+        for window in app.windows() {
+            window.save_note(app);
+        }
+    }
+    let addresses = if has_tees { app.awake_addresses() } else { Vec::new() };
     let result = app.edit(|library| action(library, unlocked));
+    // Pages in the background that went elsewhere on another Mac load again when they are shown.
+    for (id, address) in addresses {
+        let is_other = app
+            .library
+            .borrow()
+            .tree()
+            .get(id)
+            .is_some_and(|node| node.url != address);
+        if is_other {
+            app.put_to_sleep(id);
+        }
+    }
     if app.settings() != before {
         app.settings_changed();
     }

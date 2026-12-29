@@ -99,6 +99,8 @@ thread_local! {
                 shortcuts: true,
                 sites: true,
                 passwords: false,
+                tees: false,
+                bookmarks: false,
             },
             code_sent: None,
             has_joined: false,
@@ -547,6 +549,8 @@ impl Builder {
                 Category::Shortcuts => ("Shortcuts", "Keyboard shortcuts you changed"),
                 Category::Sites => ("Site lists", "Sites with their own link or ad blocker rules"),
                 Category::Passwords => ("Passwords", "Saved logins, and how they are saved"),
+                Category::Tees => ("Tees", "Pages, folders, projects and notes"),
+                Category::Bookmarks => ("Bookmarks", "Bookmarks and their folders"),
             };
             let button = ui::text_button(title, self.view.mtm(), move |sender| {
                 let is_on = sender
@@ -654,7 +658,7 @@ pub fn page(app: &App) -> Page {
         Step::Email => {
             page.title("Keep settings and themes the same on all your Macs");
             page.line("Encrypted on this Mac before they are sent. We can't read them.");
-            page.line("You choose what to sync, and can add your saved passwords.");
+            page.line("You choose what to sync. Tees, bookmarks and passwords are off at first.");
             page.line("Sync is a beta.");
             page.top += 14.0;
             let known = sync::email(app);
@@ -1070,8 +1074,9 @@ fn overview(app: &App, mut page: Builder) -> Page {
     if with(|state| state.has_joined) {
         page.top += 12.0;
         page.line("This Mac now has the settings of your account. It can go back to its own.");
-        if sync::choices(app).passwords {
-            page.line("Saved passwords stay as they are now.");
+        let choices = sync::choices(app);
+        if choices.passwords || choices.tees || choices.bookmarks {
+            page.line("Tees, bookmarks and saved passwords stay as they are now.");
         }
         page.top += 2.0;
         page.button("Undo", LEFT, 90.0, |app| {

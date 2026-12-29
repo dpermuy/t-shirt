@@ -133,8 +133,12 @@ impl App {
 
     /// Change the library, and update every window.
     pub fn edit<T>(&self, change: impl FnOnce(&mut Library) -> T) -> T {
+        let before = self.library.borrow().tree_revision();
         let result = change(&mut self.library.borrow_mut());
         self.report_library_error();
+        if self.library.borrow().tree_revision() != before {
+            crate::sync::tees_changed(self);
+        }
         for window in self.windows() {
             window.refresh(self);
         }
@@ -224,6 +228,23 @@ impl App {
         for (_, window, id) in hidden.into_iter().skip(limit) {
             window.put_to_sleep(self, id);
         }
+    }
+
+    /// The addresses of the pages that are loaded but not shown or playing in any window.
+    pub fn awake_addresses(&self) -> Vec<(NodeId, String)> {
+        let windows: Vec<_> = self
+            .windows()
+            .into_iter()
+            .filter(|window| !window.is_private)
+            .collect();
+        let library = self.library.borrow();
+        windows
+            .iter()
+            .flat_map(|window| window.hidden_pages())
+            .map(|(id, _)| id)
+            .filter(|id| !windows.iter().any(|window| window.selected_id() == Some(*id)))
+            .filter_map(|id| Some((id, library.tree().get(id)?.url.clone())))
+            .collect()
     }
 
     pub fn put_to_sleep(&self, id: NodeId) {

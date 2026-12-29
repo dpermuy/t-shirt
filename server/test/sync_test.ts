@@ -160,7 +160,7 @@ test("keeps_limits_of_size", async ({ db, a }) => {
   await refuses(() => put(db, a, many), "too_large");
   await db.run(
     `insert into records (user_id, name, revision, key_generation, sealed)
-     select $1, 'n' || n, 1, 1, 'x' from generate_series(1, 4999) n`,
+     select $1, 'n' || n, 1, 1, 'x' from generate_series(1, 9999) n`,
     [a],
   );
   await refuses(() => put(db, a, [record("one more")]), "full");
@@ -170,6 +170,7 @@ test("keeps_the_limit_of_an_account", async ({ db, a }) => {
   const large = (from: number, count: number) =>
     Array.from({ length: count }, (_, index) => record(`l${from + index}`, 0, "x".repeat(65536)));
   await put(db, a, large(0, 80));
+  await put(db, a, large(80, 80));
   await refuses(() => put(db, a, [record("one more")]), "full");
 });
 
