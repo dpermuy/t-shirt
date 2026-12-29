@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>T-Shirt, a web browser for the Mac</title>
+<meta name="description" content="A web browser for the Mac that keeps your pages in a tree in the sidebar, not in a row of tabs. Free and open source.">
+<meta name="theme-color" content="#282828">
+<meta name="color-scheme" content="dark">
+<meta property="og:title" content="T-Shirt, a web browser for the Mac">
+<meta property="og:description" content="Keep your pages in a tee, not a row of tabs.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://dpermuy.github.io/t-shirt/media/share.jpg">
+<link rel="icon" href="media/icon.png">
+<link rel="apple-touch-icon" href="media/icon.png">
+<link rel="preload" href="fonts/semi-medium.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/mono-regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="script.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to the content</a>
+
+<header class="sidebar">
+  <a class="wordmark" href="./">t-shirt</a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="rows">Menu</button>
+  <a class="button small" href="https://github.com/dpermuy/t-shirt/releases/latest/download/T-Shirt.zip">Download</a>
+  <nav id="rows" aria-label="This site">
+    <h2>The browser</h2>
+    <ul>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#tees">How it works</a>
+        <ul>
+          <li><a href="#tees-and-links">Tees</a></li>
+          <li><a href="#notes">Notes</a></li>
+          <li><a href="#address">Address field</a></li>
+          <li><a href="#copy">Copying</a></li>
+        </ul>
+      </li>
+      <li><a href="#private">Private</a></li>
+      <li><a href="#sync">Sync</a></li>
+      <li><a href="#themes">Themes</a></li>
+      <li><a href="#speed">Speed</a></li>
+    </ul>
+    <h2>More</h2>
+    <ul>
+      <li><a href="#install">Install</a></li>
+      <li><a href="privacy.html">Privacy policy</a></li>
+      <li><a href="terms.html">Terms</a></li>
+      <li><a href="https://github.com/dpermuy/t-shirt">Source code</a></li>
+    </ul>
+  </nav>
+</header>
+<div class="frame" aria-hidden="true"></div>
+
+<main id="content">
+  <section id="overview" class="hero">
+    <h1>Keep your pages in a tee, not a row of tabs.</h1>
+    <p class="lead">T-Shirt is a web browser for the Mac. Every page is a row in the sidebar, and every link opens beneath the page it came from.</p>
+    <p class="actions">
+      <a class="button" href="https://github.com/dpermuy/t-shirt/releases/latest/download/T-Shirt.zip">Download for Mac</a>
+      <a class="button quiet" href="https://github.com/dpermuy/t-shirt">View the source</a>
+    </p>
+    <p class="fine">Free. For macOS 13 or later on Apple silicon. 6 MB.</p>
+    <img class="shot" src="media/hero.jpg" width="2000" height="1250" alt="T-Shirt with a trip to Lisbon in its sidebar. Lines join the pages about Belém Tower and Alfama to the page they were opened from. The Wikipedia article on Lisbon is open beside them.">
+  </section>
+
+  <div id="tees">
+  <section id="tees-and-links" class="feature">
+    <div>
+      <h2>Pages grow into Tees.</h2>
+      <p>Each page you open is a Tee: a row that stays until you close it. Follow a link and it becomes a sub-Tee, so you can always see how you got there.</p>
+      <p>Group Tees into projects, and close a whole branch when you are done with it.</p>
+    </div>
+    <video src="media/tees.mp4" poster="media/tees.jpg" width="996" height="860" muted loop playsinline preload="none" aria-label="Links on a page about Lisbon open as rows beneath it in the sidebar."></video>
+  </section>
+
+  <section id="notes" class="feature">
+    <div>
+      <h2>Notes sit beside your pages.</h2>
+      <p>Keep a packing list next to the hotels. Notes have to-do lists, bullets and bold text, and live in the same sidebar.</p>
+      <p>Fold a branch away and it shows how much is inside.</p>
+    </div>
+    <video src="media/notes.mp4" poster="media/notes.jpg" width="996" height="860" muted loop playsinline preload="none" aria-label="A packing list is typed into a note. Then a branch in the sidebar folds away."></video>
+  </section>
+
+  <section id="address" class="feature">
+    <div>
+      <h2>Press <kbd>⌘L</kbd> to go anywhere.</h2>
+      <p>Hide the sidebar and the page gets the room. The address field drops in when you need it, and leaves when you don’t.</p>
+    </div>
+    <video src="media/address.mp4" poster="media/address.jpg" width="996" height="860" muted loop playsinline preload="none" aria-label="The sidebar shrinks to icons. The address field drops in and suggests pages for “tram 28”."></video>
+  </section>
+
+  <section id="copy" class="feature">
+    <div>
+      <h2>Highlight it. It’s copied.</h2>
+      <p>Select text on a page or in a note, and it is on your clipboard. You can switch this off.</p>
+    </div>
+    <video src="media/copy.mp4" poster="media/copy.jpg" width="996" height="860" muted loop playsinline preload="none" aria-label="A sentence is selected, and a small message says that it was copied."></video>
+  </section>
+  </div>
+
+  <section id="private" class="feature">
+    <div>
+      <h2>Private by default.</h2>
+      <p>Ads and trackers are blocked. Sites load over a secure connection, or you are warned first.</p>
+      <p>Saved passwords are encrypted with a key in your Mac’s keychain, and filled in with Touch ID.</p>
+    </div>
+    <video src="media/private.mp4" poster="media/private.jpg" width="996" height="860" muted loop playsinline preload="none" aria-label="Two ads disappear from a page about hotels. Then a login is filled in with Touch ID."></video>
+  </section>
+
+  <section id="sync" class="feature">
+    <div>
+      <h2>The same on all your Macs.</h2>
+      <p>Log in with your email address and choose what to sync: Tees, bookmarks, passwords, themes and settings.</p>
+      <p>Everything you sync is encrypted on your Mac first. The server can’t read it, and neither can we. You don’t need an account for anything else.</p>
+    </div>
+    <video src="media/sync.mp4" poster="media/sync.jpg" width="996" height="860" muted loop playsinline preload="none" aria-label="Things to sync are ticked in the settings. The same rows then appear in the sidebar of a second Mac."></video>
+  </section>
+
+  <section id="themes" class="feature">
+    <div>
+      <h2>Make it yours.</h2>
+      <p>Pick one of twenty themes, or save your own. Let the desktop show through the window.</p>
+      <p id="try">Try one on this page:</p>
+      <div id="swatches" role="group" aria-labelledby="try"></div>
+    </div>
+    <video src="media/themes.mp4" poster="media/themes.jpg" width="996" height="860" muted loop playsinline preload="none" aria-label="The window changes through six themes and then turns see-through."></video>
+  </section>
+
+  <section id="speed">
+    <h2>Light on your Mac.</h2>
+    <p>T-Shirt uses the web engine that comes with macOS, and puts pages to sleep when you haven’t used them for a while. With the same ten sites open, it used 30% less memory than Chrome.</p>
+    <table class="panel">
+      <caption>Memory with ten sites open</caption>
+      <tbody>
+        <tr class="ours"><th scope="row">T-Shirt</th><td><span style="--part: .385"></span>1.84 GB</td></tr>
+        <tr><th scope="row">Edge</th><td><span style="--part: .485"></span>2.32 GB</td></tr>
+        <tr><th scope="row">Chrome</th><td><span style="--part: .552"></span>2.64 GB</td></tr>
+        <tr><th scope="row">Firefox</th><td><span style="--part: 1"></span>4.78 GB</td></tr>
+      </tbody>
+    </table>
+    <p class="fine">Measured in December 2026 with T-Shirt 1.3.0 and its ad blocker on. <a href="https://github.com/dpermuy/t-shirt#speed-and-memory">How we measured</a></p>
+  </section>
+
+  <section id="install">
+    <h2>Install it.</h2>
+    <ol class="steps">
+      <li><h3>Download</h3><p><a href="https://github.com/dpermuy/t-shirt/releases/latest/download/T-Shirt.zip">Get the zip</a>, open it, and move <span class="whole">T-Shirt</span> to your Applications folder.</p></li>
+      <li><h3>Allow it once</h3><p>macOS stops the first start, because the app isn’t signed with an Apple developer account. Open System Settings, then Privacy &amp; Security, and choose <b>Open Anyway</b>.</p></li>
+      <li><h3>Bring your things</h3><p>Import bookmarks and passwords from your old browser. T-Shirt offers its own updates from then on.</p></li>
+    </ol>
+  </section>
+
+  <footer>
+    <p>T-Shirt is open source under the Mozilla Public License 2.0. The article in the picture is from <a href="https://en.wikipedia.org/wiki/Lisbon">Wikipedia</a> (CC BY-SA 4.0).</p>
+    <p><a href="privacy.html">Privacy policy</a><a href="terms.html">Terms</a><a href="https://github.com/dpermuy/t-shirt/issues">Report a problem</a></p>
+  </footer>
+</main>
+</body>
+</html>

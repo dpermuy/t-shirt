@@ -1,0 +1,51 @@
+# Publishes the folder `site` as the website whenever it changes on main.
+name: Website
+
+on:
+  push:
+    branches: ["main"]
+    paths: ["site/**", ".github/workflows/site.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    # The owner's Mac has the fonts, which may be on the website but not in this repository.
+    if: github.repository == 'dpermuy/t-shirt'
+    runs-on: [self-hosted, macOS, ARM64, t-shirt]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Put the site together
+        run: |
+          site/fonts.sh
+          COPYFILE_DISABLE=1 tar --format ustar --no-xattrs --exclude '*.sh' -cf "${RUNNER_TEMP}/artifact.tar" -C site .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

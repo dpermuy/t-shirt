@@ -7,16 +7,16 @@
 
 <p align="center">
   <b>A web browser for the Mac that keeps your pages in a <s>tree</s> tee, not a row of tabs.</b><br>
-  <a href="https://github.com/dpermuy/t-shirt/releases/latest">Download for Mac</a> · macOS 13 or later · Apple silicon · 5 MB
+  <a href="https://github.com/dpermuy/t-shirt/releases/latest">Download for Mac</a> · macOS 13 or later · Apple silicon · 6 MB
 </p>
 
-![T-Shirt with a trip planned in its sidebar: a project, its pages with the pages opened from them beneath, and a note, beside the Wikipedia article on Lisbon](docs/readme/hero.png)
+![A tour of T-Shirt in nine steps: pages become Tees in the sidebar; links open as subtees; notes sit beside pages and branches fold away; ⌘L drops in the address field; highlighted text is copied; ads are blocked and passwords filled in; the page fills the screen; Tees, bookmarks, passwords and themes sync to another Mac; and the window changes through themes and turns see-through](docs/readme/how-it-works.gif)
 
 ## How it works
 
 Every page you open is a **Tee**, a row in the sidebar. Follow a link and the new page becomes a **subtee** under the one you came from, so the sidebar shows how you got everywhere. Group Tees into **projects**, add **folders** and **notes**, and close a whole line of reading in one go when you are done with it.
 
-![A tour of T-Shirt in eight steps: pages become Tees in the sidebar; links open as subtees; notes sit beside pages and branches fold away; ⌘L drops in the address field; highlighted text is copied; ads are blocked and passwords filled in; the page fills the screen, with the sidebar at its left edge; and the window changes through themes and turns see-through](docs/readme/how-it-works.gif)
+![T-Shirt with a trip planned in its sidebar: a project, its pages with the pages opened from them beneath, and a note, beside the Wikipedia article on Lisbon](docs/readme/hero.png)
 
 Nothing in the sidebar is lost when you quit. Only the eight pages you used last stay loaded. The rest go to sleep, which frees all of their memory, and load again when you come back to them.
 
@@ -55,13 +55,14 @@ Every shortcut can be changed in Settings.
   - When you click a login field, T-Shirt suggests the accounts it has for that site.
   - Copied passwords leave the clipboard after a minute.
   - Weak passwords, and passwords used on more than one site, are flagged.
-  - They leave your Mac only if you switch them on in the sync preview, and are encrypted before that.
+  - They leave your Mac only if you switch them on in Sync, and are encrypted before that.
 - **Safer by default.**
   - Sites are loaded over HTTPS when they support it. If one doesn't, you are warned before it loads.
   - Downloads are marked as coming from the internet, so macOS checks them before they open.
   - Sites ask before they use your camera or microphone.
   - Private windows keep nothing.
 - **Notes beside your pages.** Notes support bold, italic, struck-out text, bullets and to-do lists, and live in the tree with the pages they belong to.
+- **The same on all your Macs.** Log in under Settings, Sync, and choose what to sync: Tees, bookmarks, passwords, themes and settings. Everything is encrypted on your Mac before it is sent. Everything else works without an account.
 - **Looks how you like it.** Pick one of 20 themes, or make your own and save them by name, and let the desktop show through.
 - **Copies what you select.** Select text on a page or in a note, and it is on the clipboard. You can turn this off in Settings.
 - **Brings your things with you.** Import bookmarks from Safari, Chrome, Firefox, Edge, Brave and Arc, and passwords exported from the Passwords app, Safari, Chrome or Firefox.
@@ -105,11 +106,11 @@ Part of that comes from the ad blocker, and from pages going to sleep. With both
 
 ## Privacy
 
-T-Shirt needs no account, collects nothing about you, and sends nothing about your browsing anywhere. On its own it only contacts:
+T-Shirt needs no account. Without one it collects nothing about you, and sends nothing about your browsing anywhere. On its own it only contacts:
 - GitHub, to check for updates;
 - EasyList, for the ad blocker's lists.
 
-Sync is an optional preview, and off unless you turn it on. When it is on, T-Shirt also contacts its sync server, which keeps your email address and an encrypted copy of what you chose to sync.
+Sync is optional, and off until you log in. T-Shirt then also contacts its sync server, which keeps your email address and an encrypted copy of what you chose to sync. The [privacy policy](site/privacy.html) says more.
 
 Your Tees, history and settings are kept on your Mac in `~/Library/Application Support/T-Shirt`. Passwords and the names of their sites are kept there too, encrypted with a key that stays in your keychain. Tees, bookmarks and passwords are only synced if you switch each of them on.
 
@@ -161,6 +162,8 @@ A new certificate makes macOS take the next release for a new app once, so keep 
 |---|---|
 | `core` | The `linktree` crate: the tree, saving, undo, shortcuts, Markdown and the ad blocker's filter lists. It knows nothing about Macs or WebKit, so versions for Windows and Linux can use it as it is. |
 | `mac` | The app. `app.rs` owns everything, `window.rs` is a browser window, `sidebar.rs` and `cell.rs` are its rows, `engine.rs` wraps `WKWebView`, `page_view.rs` holds it, and `delegate.rs` is what pages report. `updater.rs` installs new releases, which `core/src/update.rs` picks. |
+| `server` | The sync server: a Supabase project's tables and rules, and the tests. See [server/README.md](server/README.md). |
+| `site` | The website, which is published whenever it changes on `main`. `docs/readme/media.sh` draws its clips and the animation on this page. |
 | `docs` | The design, in [docs/specs/2026-12-16-tee-browser-design.md](docs/specs/2026-12-16-tee-browser-design.md), and the pictures on this page. |
 
 `engine.rs` turns WebKit's delegate calls into `Event`s for `delegate.rs`. WebKit calls the app while it is busy, so `delegate.rs` puts its work off with `defer`, as explained in `mac/src/run_loop.rs`. When WebKit waits for an answer, such as to a dialog, it gets a `Reply`, which answers on its own if it is dropped.
