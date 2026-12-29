@@ -65,6 +65,19 @@ main { margin-left: var(--width); padding: 0 clamp(24px, 5vw, 72px); }
 main > *, #tees > section { max-width: 1080px; margin-inline: auto; }
 section { padding: 64px 0; }
 .hero { padding-top: clamp(64px, 11vh, 112px); }
+/* "tree" is crossed out, and "tee" takes its place. Only "tee" is in the text of the page. */
+.swap { position: relative; white-space: nowrap; }
+.swap::before { content: "tree"; content: "tree" / ""; position: absolute; left: 0; opacity: 0; }
+.swap::after { content: ""; position: absolute; left: -.04em; top: .56em; width: 2.1em; height: .08em; border-radius: .04em; background: var(--link); opacity: 0; transform-origin: left; }
+.swap span { display: inline-block; }
+@media (prefers-reduced-motion: no-preference) {
+  .swap::before { animation: leave .35s 1.75s ease-in both; }
+  .swap::after { animation: strike .4s .9s cubic-bezier(.65, 0, .35, 1) both, leave .35s 1.75s ease-in forwards; }
+  .swap span { animation: arrive .45s 2s cubic-bezier(.2, .8, .2, 1) both; }
+}
+@keyframes strike { from { opacity: 1; transform: scaleX(0); } to { opacity: 1; transform: scaleX(1); } }
+@keyframes leave { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-.35em); } }
+@keyframes arrive { from { opacity: 0; transform: translateY(.35em); margin-right: .472em; } to { opacity: 1; transform: none; margin-right: 0; } }
 .lead { max-width: 56ch; margin-top: 24px; font-size: 17px; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 32px 0 16px; }
 .shot { display: block; width: 100%; height: auto; margin-top: 56px; border: 1px solid var(--line); border-radius: var(--tray); }

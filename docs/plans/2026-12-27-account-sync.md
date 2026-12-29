@@ -23,7 +23,7 @@
 - New crates go in `[workspace.dependencies]`: `argon2 = "0.5"`, `hkdf = "0.12"`, `hmac = "0.12"`, `sha2 = "0.10"`, `unicode-normalization = "0.1"`, `zeroize = "1"`, `zxcvbn = "3"`. Check that each builds with Rust 1.89.
 - Style: operators at the end of the line, `match` on a bool, doc comments in full sentences. Format by hand; do not run `cargo fmt`.
 - Mac test builds need `CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false`. Always set `T_SHIRT_DATA` to a scratch folder. Never touch the owner's library or keychain items.
-- Work on the branch `sync-design`. Commit locally after each task; do not push. Commit messages end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
+- Work on the branch `sync-design`. Commit locally after each task; do not push.
 
 ## Review Focus
 

@@ -21,7 +21,7 @@
 - Servo tests run one per process: `cargo nextest run` or one `--exact` test per `cargo test` call.
 - Format with `RUSTC_BOOTSTRAP=1 rustfmt --edition 2024 --config unstable_features=true --config binop_separator=Back --config imports_granularity=Module --config group_imports=StdExternalCrate <files>`.
 - Disk on this Mac is tight (about 12 GB free). Build only the release profile; do not create a new `target/debug`.
-- Commit messages: normal prose, ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Commit locally; do not push.
+- Commit messages: normal prose. Commit locally; do not push.
 
 ## Review Focus
 
