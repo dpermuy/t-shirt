@@ -18,6 +18,7 @@ const THEME = "Midnight Marmalade";
 
 const done = (what: string) => console.log(`ok  ${what}`);
 const ALL = "settings,themes,shortcuts,sites";
+const WITH_PASSWORDS = `${ALL},passwords`;
 
 interface Setup {
   server: PretendServer;
@@ -48,7 +49,7 @@ async function part(test: (setup: Setup) => Promise<void>) {
       });
     }
     for (const mac of macs) {
-      const key = await Deno.readFile(`${mac.folder}/sync key of a test`).catch(() => null);
+      const key = await Deno.readFile(`${mac.folder}/T-Shirt sync key of a test`).catch(() => null);
       const hex = key && [...key].map((byte) => byte.toString(16).padStart(2, "0")).join("");
       assert(!hex || !(mac.log + dump).includes(hex));
     }
@@ -218,7 +219,7 @@ async function sessions(setup: Setup) {
   await a.quit();
   a.start();
   await a.run("sync now");
-  await a.until("renewed", () => Promise.resolve(a.count("keychain read") > 0));
+  await a.until("renewed", () => Promise.resolve(a.count("keychain read T-Shirt sync key") > 0));
   await a.untilStatus("Synced(Some(");
   server.renewalTime = 0;
   done("a login that is cancelled changes nothing");
@@ -230,7 +231,7 @@ async function sessions(setup: Setup) {
     await sleep(2500);
   }
   assertEquals(await a.status(), "Locked");
-  assertEquals(a.count("keychain read"), 1);
+  assertEquals(a.count("keychain read T-Shirt sync key"), 1);
   await a.quit();
   a.start();
   await a.untilStatus("Synced(Some(");
@@ -315,7 +316,170 @@ async function changesToTheAccount(setup: Setup) {
   done("deleting the account keeps what is on the Macs");
 }
 
-const parts = [plainSyncing, sessions, changesToTheAccount];
+/** The saved logins of a Mac, as `site username password`, and the earlier ones. */
+const vault = (mac: Mac) => mac.ask("vault", "vault ");
+
+async function untilVault(mac: Mac, expected: string) {
+  await mac.run("sync now");
+  await mac.until(expected, async () => (await vault(mac)) === expected);
+}
+
+/** Send what a Mac has. */
+async function send(mac: Mac, server: PretendServer) {
+  const before = server.requests.filter((request) => request.includes("put_records")).length;
+  await mac.run("sync now");
+  await mac.until("sent", () =>
+    Promise.resolve(
+      server.requests.filter((request) => request.includes("put_records")).length > before,
+    ));
+  await mac.untilStatus("Synced(Some(");
+}
+
+async function passwords(setup: Setup) {
+  const { server, a, b, secrets } = setup;
+  const logins = ["pw-one", "pw-two", "pw-three", "pw-four", "bank.example", "shop.example"];
+  secrets.push(...logins);
+  assertEquals(await a.ask("keep bank.example ana pw-one", "keep "), "Ok(())");
+  await join(setup);
+  await a.untilStatus("Synced(Some(");
+  const count = (await server.dump()).records.length;
+  assertEquals(await a.step("choose", WITH_PASSWORDS), "Ok(())");
+  await a.until("sent", async () => (await server.dump()).records.length > count);
+  await b.run("sync now");
+  await sleep(1000);
+  assertEquals(await vault(b), "[] earlier []");
+  done("passwords stay on a Mac until they are switched on there");
+
+  assertEquals(await b.step("choose", WITH_PASSWORDS), "Ok(())");
+  await untilVault(b, "[bank.example ana pw-one] earlier []");
+  assertEquals(await b.ask("logins", "logins "), "bank.example ana");
+  await b.run("keep shop.example ana pw-two");
+  await b.run("keep bank.example ana pw-three");
+  await send(b, server);
+  await untilVault(
+    a,
+    "[bank.example ana pw-three, shop.example ana pw-two] earlier [bank.example ana pw-one]",
+  );
+  await a.run("forget shop.example ana");
+  await send(a, server);
+  await untilVault(
+    b,
+    "[bank.example ana pw-three] earlier [shop.example ana pw-two]",
+  );
+  done("saving, changing and deleting logins gets to the other Mac, which keeps what was there");
+
+  // Both change the same login without knowing of each other, and the later one wins.
+  server.isOffline = true;
+  await a.run("keep bank.example ana pw-one");
+  await sleep(50);
+  await b.run("keep bank.example ana pw-four");
+  server.isOffline = false;
+  for (const mac of [a, b, a]) {
+    await mac.run("sync now");
+    await mac.untilStatus("Synced(Some(");
+    await sleep(300);
+  }
+  await a.until("the same", async () => (await vault(a)).startsWith("[bank.example ana pw-four]"));
+  assert((await vault(b)).startsWith("[bank.example ana pw-four]"));
+  done("the later change wins");
+
+  await b.quit();
+  b.start({ T_SHIRT_TEST_KEYCHAIN: "refuse passwords" });
+  await b.untilStatus("Locked");
+  await a.run("keep new.example ana pw-two");
+  await send(a, server);
+  await b.run("setting new_window_page https://example.com/30");
+  await sleep(2500);
+  assertEquals(await b.status(), "Locked");
+  await b.quit();
+  b.start();
+  await b.until("there", async () => (await vault(b)).includes("new.example ana pw-two"));
+  await a.run("sync now");
+  await a.untilSetting("new_window_page", "example.com/30");
+  done("a refused key stops the sync, and nothing is lost");
+
+  for (const mac of [a, b]) {
+    await mac.quit();
+    for await (const file of Deno.readDir(mac.folder)) {
+      if (!file.isFile) continue;
+      const bytes = await Deno.readFile(`${mac.folder}/${file.name}`);
+      const text = new TextDecoder("latin1").decode(bytes);
+      for (const login of logins) {
+        assert(!text.includes(login), `${login} is in ${file.name}`);
+      }
+    }
+    mac.start();
+  }
+  done("no login is on the disk unencrypted");
+}
+
+/** The server or the network fails at the worst moments. */
+async function failures(setup: Setup) {
+  const { server, a, b, secrets } = setup;
+  server.failing = { path: "/rest/v1/accounts", isDone: false };
+  assertEquals(await a.step("code", `${EMAIL} 123456`), "Err(Stop(Server(Unavailable)))");
+  // The code was used up, and the login goes on without another.
+  const verified = () => server.requests.filter((request) => request.includes("verify")).length;
+  const before = verified();
+  assertEquals(await a.step("code", `${EMAIL} 123456`), "Ok(New)");
+  assertEquals(verified(), before);
+  done("an account that could not be read does not use up the code");
+
+  keepCode(secrets, await a.step("create", PASSWORDS[0]));
+  server.failing = { path: "/rpc/create_account", isDone: false };
+  assertEquals(await a.step("begin", ALL), "Err(Stop(Server(Unavailable)))");
+  server.failing = { path: "/rpc/create_account", isDone: true };
+  assertEquals(await a.step("begin", ALL), "Ok(())");
+  await a.untilStatus("Synced(Some(");
+  done("making the account can be tried again, and a lost answer does no harm");
+
+  await b.step("code", `${EMAIL} 123456`);
+  await b.step("unlock", PASSWORDS[0]);
+  assertEquals(await b.step("begin", ALL), "Ok(())");
+  await shareTheme(setup);
+  await b.run("setting search_engine Kagi");
+  await send(b, server);
+  await a.run("sync now");
+  await a.untilSetting("search_engine", "Kagi");
+
+  // Start over on B. A still has the numbers of the old account.
+  await b.run("sync logout");
+  await b.step("code", `${EMAIL} 123456`);
+  assertEquals(await b.step("startover"), "Ok(())");
+  await server.db.run("update accounts set start_over_at = 1000");
+  assertEquals(await b.step("finishstartover"), "Ok(())");
+  keepCode(secrets, await b.step("create", PASSWORDS[1]));
+  assertEquals(await b.step("begin", ALL), "Ok(())");
+  await b.untilStatus("Synced(Some(");
+  for (let page = 0; page < 3; page++) {
+    await b.run(`setting new_window_page https://example.com/${40 + page}`);
+    await send(b, server);
+  }
+  await a.run("sync now");
+  await a.untilStatus("NewPassword");
+  await a.step("code", `${EMAIL} 123456`);
+  assertEquals(await a.step("unlock", PASSWORDS[1]), "Ok(())");
+  assertEquals(await a.step("begin", ALL), "Ok(())");
+  await a.untilStatus("Synced(Some(");
+  await a.untilSetting("new_window_page", "example.com/42");
+  done("a Mac from before starting over joins the new account");
+
+  // Another account on the same Mac ends the session with the first.
+  const other = "ben@example.com";
+  const sessions = () => new Set([...server.access.keys()].map((t) => server.sessionOf.get(t)));
+  const old = sessions();
+  assertEquals(await a.step("code", `${other} 123456`), "Ok(New)");
+  keepCode(secrets, await a.step("create", PASSWORDS[0]));
+  assertEquals(await a.step("begin", ALL), "Ok(())");
+  await a.untilStatus("Synced(Some(");
+  await a.until("logged out", () =>
+    Promise.resolve([...old].filter((session) => sessions().has(session)).length < old.size));
+  await b.run("sync now");
+  await b.untilStatus("Synced(Some(");
+  done("logging in with another address ends the old session");
+}
+
+const parts = [plainSyncing, sessions, changesToTheAccount, passwords, failures];
 const results = await Promise.allSettled(parts.map(part));
 for (const result of results) {
   if (result.status === "rejected") console.error(result.reason);

@@ -32,6 +32,8 @@ export class PretendServer {
   renewalTime = 0;
   /** How long it takes to answer anything about the synced data, in milliseconds. */
   answerTime = 0;
+  /** The next request to a path with this in it fails, before or after it did what it should. */
+  failing: { path: string; isDone: boolean } | null = null;
   /** Every request, without what it says. */
   requests: string[] = [];
   private marked: Row = {};
@@ -40,7 +42,7 @@ export class PretendServer {
   constructor(readonly db: Database) {
     this.server = Deno.serve(
       { port: 0, hostname: "127.0.0.1", onListen: () => {} },
-      (request) => this.answer(request),
+      (request) => this.answerOrFail(request),
     );
   }
 
@@ -102,6 +104,18 @@ export class PretendServer {
       expires_in: 3600,
       user: { id: user, email },
     });
+  }
+
+  private async answerOrFail(request: Request): Promise<Response> {
+    const failing = this.failing;
+    if (!failing || !new URL(request.url).pathname.includes(failing.path)) {
+      return this.answer(request);
+    }
+    this.failing = null;
+    if (failing.isDone) {
+      await this.answer(request);
+    }
+    return new Response("<html>Bad gateway</html>", { status: 502 });
   }
 
   private async answer(request: Request): Promise<Response> {

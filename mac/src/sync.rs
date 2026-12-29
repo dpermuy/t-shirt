@@ -17,16 +17,20 @@ use std::sync::mpsc::{Sender, channel};
 
 use block2::RcBlock;
 use linktree::sync::items::Choices;
+use linktree::LibraryError;
 use linktree::sync::keys::{KeyError, Owner, SyncKey};
+use linktree::sync::logins::Unlocked;
 use linktree::sync::merge::{Change, Fetched, SentChanges, Stop, SyncState, fetch, replace_keys, send};
 use linktree::sync::secrets::new_recovery_code;
 use linktree::sync::server::{Account, NewKeys, Server, ServerError};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::NSNotification;
 use security_framework::random::SecRandom;
+use zeroize::Zeroizing;
 
 use self::network::{LoginError, Project, Session, Supabase};
 use crate::app::App;
+use crate::key_store;
 use crate::run_loop::defer_from_any_thread;
 use crate::ui;
 
@@ -117,6 +121,8 @@ struct Login {
     key: Option<SyncKey>,
     /// The ways into a new key, for a new account.
     new_keys: Option<NewKeys>,
+    /// The account could not be read after the code was accepted.
+    is_unread: bool,
     /// The account was made just now, so that nothing here can be in it yet.
     is_created: bool,
 }
@@ -294,75 +300,7 @@ pub fn start_over_at() -> Option<i64> {
     })
 }
 
-// The keychain.
-
-/// The keychain item of the sync key, under the library's folder, as for the passwords.
-#[cfg(not(feature = "automation"))]
-mod key_store {
-    use security_framework::passwords::{
-        delete_generic_password, get_generic_password, set_generic_password,
-    };
-    use security_framework_sys::base::errSecItemNotFound;
-
-    use crate::app::App;
-
-    const SERVICE: &str = "T-Shirt sync key";
-
-    fn account(app: &App) -> String {
-        app.data_directory.to_string_lossy().into_owned()
-    }
-
-    /// The key, or nothing if there is none, or an error if macOS does not give it out.
-    pub fn read(app: &App) -> Result<Option<Vec<u8>>, ()> {
-        match get_generic_password(SERVICE, &account(app)) {
-            Ok(key) => Ok(Some(key)),
-            Err(error) if error.code() == errSecItemNotFound => Ok(None),
-            Err(error) => {
-                log::warn!("Could not read the sync key: {error}");
-                Err(())
-            },
-        }
-    }
-
-    pub fn write(app: &App, key: &[u8]) -> Result<(), ()> {
-        set_generic_password(SERVICE, &account(app), key).map_err(|error| {
-            log::warn!("Could not keep the sync key: {error}");
-        })
-    }
-
-    pub fn delete(app: &App) {
-        let _ = delete_generic_password(SERVICE, &account(app));
-    }
-}
-
-/// Tests keep the key in a file, so that they never touch the keychain.
-#[cfg(feature = "automation")]
-mod key_store {
-    use crate::app::App;
-
-    fn path(app: &App) -> std::path::PathBuf {
-        app.data_directory.join("sync key of a test")
-    }
-
-    pub fn read(app: &App) -> Result<Option<Vec<u8>>, ()> {
-        println!("keychain read");
-        match std::env::var("T_SHIRT_TEST_KEYCHAIN").as_deref() {
-            Ok("refuse") => Err(()),
-            _ => Ok(std::fs::read(path(app)).ok()),
-        }
-    }
-
-    pub fn write(app: &App, key: &[u8]) -> Result<(), ()> {
-        if std::env::var("T_SHIRT_TEST_KEYCHAIN").as_deref() == Ok("refuse to write") {
-            return Err(());
-        }
-        std::fs::write(path(app), key).map_err(|_| ())
-    }
-
-    pub fn delete(app: &App) {
-        let _ = std::fs::remove_file(path(app));
-    }
-}
+// The key.
 
 /// Have the sync key ready, or say why there is none.
 fn load_key(app: &App) -> Result<SyncKey, Status> {
@@ -372,7 +310,7 @@ fn load_key(app: &App) -> Result<SyncKey, Status> {
     if with(|sync| sync.is_refused) {
         return Err(Status::Locked);
     }
-    let key = match key_store::read(app) {
+    let key = match key_store::read(app, key_store::SYNC) {
         Ok(Some(bytes)) => <[u8; 32]>::try_from(bytes).map_err(|_| Status::LogInAgain)?,
         Ok(None) => return Err(Status::LogInAgain),
         Err(()) => {
@@ -437,7 +375,19 @@ pub fn sync_now(app: &App) {
         sync.is_refused = false;
         sync.failures = 0;
     });
+    crate::passwords::ask_again();
     sync(app);
+}
+
+/// The saved passwords, if they are synced.
+fn unlocked(app: &App, choices: Choices) -> Result<Option<Unlocked<'static>>, Status> {
+    if !choices.passwords {
+        return Ok(None);
+    }
+    crate::passwords::unlocked(app).map(Some).map_err(|error| {
+        log::warn!("Could not unlock the saved passwords: {error}");
+        Status::Locked
+    })
 }
 
 /// Sync after some seconds, instead of when that was planned before.
@@ -481,7 +431,9 @@ fn sync(app: &App) {
         with(|sync| sync.is_wanted = true);
         return;
     }
-    if let Err(status) = load_key(app) {
+    // Without the passwords nothing of theirs could be taken in, so nothing is fetched either.
+    let is_ready = load_key(app).and_then(|_| unlocked(app, state.choices));
+    if let Err(status) = is_ready {
         set_status(app, status);
         return;
     }
@@ -516,20 +468,31 @@ fn begin_run(app: &App, run: Run) {
 fn received(app: &App, run: Run, fetched: Fetched) {
     with(|sync| sync.start_over_at = fetched.start_over_at);
     crate::run_loop::defer(crate::sync_settings::refresh);
-    match take_in(app, |library| library.receive(fetched)) {
+    match take_in(app, |library, unlocked| library.receive(fetched, unlocked)) {
         Ok(changes) => send_round(app, run, changes, ROUNDS),
-        Err(error) => unreadable(app, &error),
+        Err(status) => stop(app, status),
     }
 }
 
-/// Let the library take something in, and show it if that changed any setting.
-fn take_in<T>(app: &App, action: impl FnOnce(&mut linktree::Library) -> T) -> T {
+/// Let the library take something in, and show it if that changed anything.
+fn take_in<T>(
+    app: &App,
+    action: impl FnOnce(&mut linktree::Library, Option<Unlocked>) -> Result<T, LibraryError>,
+) -> Result<T, Status> {
     let before = app.settings();
-    let result = app.edit(action);
+    let choices = choices(app);
+    let unlocked = unlocked(app, choices)?;
+    let result = app.edit(|library| action(library, unlocked));
     if app.settings() != before {
         app.settings_changed();
     }
-    result
+    if choices.passwords {
+        crate::passwords::synced(app);
+    }
+    result.map_err(|error| {
+        log::error!("Could not read what is synced: {error}");
+        Status::Unreadable
+    })
 }
 
 fn send_round(app: &App, run: Run, changes: Vec<Change>, rounds: usize) {
@@ -542,9 +505,9 @@ fn send_round(app: &App, run: Run, changes: Vec<Change>, rounds: usize) {
             return;
         }
         match result {
-            Ok(sent) => match take_in(app, |library| library.sent(sent)) {
+            Ok(sent) => match take_in(app, |library, unlocked| library.sent(sent, unlocked)) {
                 Ok(changes) => send_round(app, run, changes, rounds - 1),
-                Err(error) => unreadable(app, &error),
+                Err(status) => stop(app, status),
             },
             Err(problem) => failed(app, run, problem),
         }
@@ -555,11 +518,10 @@ fn send_round(app: &App, run: Run, changes: Vec<Change>, rounds: usize) {
     ask(app, job, done);
 }
 
-/// Stop, as going on could delete what is on this Mac. Joining again helps.
-fn unreadable(app: &App, error: &linktree::LibraryError) {
-    log::error!("Could not read what is synced: {error}");
+/// Stop until the person does something, as going on could delete what is on this Mac.
+fn stop(app: &App, status: Status) {
     with(|sync| sync.is_running = false);
-    set_status(app, Status::Unreadable);
+    set_status(app, status);
 }
 
 fn finished(app: &App) {
@@ -743,12 +705,21 @@ pub fn log_in(
     done: impl FnOnce(&App, Result<LoggedIn, Problem>) + 'static,
 ) {
     let project = network::project();
+    // The code works only once, so if just the account could not be read last time, the login
+    // goes on from there.
+    let earlier = with(|sync| {
+        let login = sync.login.as_mut().filter(|login| login.is_unread)?;
+        login.session.take_if(|session| session.email == email && session.expires > now())
+    });
     let epoch = start_login();
     work(
         move || {
             let project = project.ok_or(LoginError::Unavailable)?;
-            let session = network::log_in(&project, &email, &code)?;
-            let account = Supabase::new(project, session.access.clone()).account()?;
+            let session = match earlier {
+                Some(session) => session,
+                None => network::log_in(&project, &email, &code)?,
+            };
+            let account = Supabase::new(project, session.access.clone()).account();
             Ok::<_, Problem>((session, account))
         },
         move |app, result| {
@@ -759,14 +730,16 @@ pub fn log_in(
                     return;
                 },
             };
-            let found = match account {
-                Some(_) => LoggedIn::Existing,
-                None => LoggedIn::New,
+            let found = match &account {
+                Ok(Some(_)) => Ok(LoggedIn::Existing),
+                Ok(None) => Ok(LoggedIn::New),
+                Err(error) => Err((*error).into()),
             };
             let session = with(|sync| match &mut sync.login {
                 Some(login) if sync.epoch == epoch => {
                     login.session = Some(session);
-                    login.account = account;
+                    login.is_unread = account.is_err();
+                    login.account = account.ok().flatten();
                     None
                 },
                 _ => Some(session),
@@ -776,7 +749,7 @@ pub fn log_in(
                     end_session(session);
                     done(app, Err(Problem::Cancelled));
                 },
-                None => done(app, Ok(found)),
+                None => done(app, found),
             }
         },
     );
@@ -796,6 +769,28 @@ fn end_session(session: Session) {
     if let Some(project) = network::project() {
         work(
             move || network::log_out(&project, &session.access, false),
+            |_, _| {},
+        );
+    }
+}
+
+/// End the session that this Mac had until now, as another takes its place.
+fn end_last_session(app: &App) {
+    let last = with(|sync| sync.session.take());
+    if let Some(session) = last.filter(|session| session.expires > now()) {
+        end_session(session);
+        return;
+    }
+    let (Some(project), Some(state)) = (network::project(), state(app)) else {
+        return;
+    };
+    let refresh = with(|sync| sync.key.as_ref()?.open_session(&state.session).ok());
+    if let Some(refresh) = refresh {
+        work(
+            move || {
+                let session = network::renew(&project, &refresh).ok()?;
+                network::log_out(&project, &session.access, false).ok()
+            },
             |_, _| {},
         );
     }
@@ -852,7 +847,7 @@ fn login_details() -> Option<(String, String, Option<Account>)> {
 }
 
 /// Make the keys of a new account. The server hears of them in [`begin`].
-pub fn create(password: String, done: impl FnOnce(&App, Result<[u8; 16], Problem>) + 'static) {
+pub fn create(password: Zeroizing<String>, done: impl FnOnce(&App, Result<[u8; 16], Problem>) + 'static) {
     let details = login_details();
     let code = new_recovery_code(&mut random);
     during_login(
@@ -889,7 +884,7 @@ pub fn use_recovery_code(is_used: bool) {
 }
 
 /// Unlock an account with its password.
-pub fn unlock(password: String, done: impl FnOnce(&App, Result<(), Problem>) + 'static) {
+pub fn unlock(password: Zeroizing<String>, done: impl FnOnce(&App, Result<(), Problem>) + 'static) {
     let details = login_details();
     during_login(
         move || {
@@ -905,7 +900,7 @@ pub fn unlock(password: String, done: impl FnOnce(&App, Result<(), Problem>) + '
 /// Unlock an account with its recovery code, and give it a new password.
 pub fn unlock_with_recovery(
     code: [u8; 16],
-    password: String,
+    password: Zeroizing<String>,
     done: impl FnOnce(&App, Result<(), Problem>) + 'static,
 ) {
     let details = login_details();
@@ -930,14 +925,29 @@ pub fn unlock_with_recovery(
 }
 
 /// Whether this Mac already syncs with the account that is being logged in to, so that there is
-/// nothing to choose.
+/// nothing to choose. If somebody started over since, the account has the same user, but nothing
+/// that this Mac knows about it is true any more.
 pub fn is_known(app: &App) -> bool {
-    let user = with(|sync| {
-        let login = sync.login.as_ref()?;
-        login.account.as_ref()?;
-        Some(login.session.as_ref()?.user.clone())
-    });
-    user.is_some() && user == state(app).map(|state| state.user)
+    let Some(state) = state(app) else {
+        return false;
+    };
+    with(|sync| {
+        let Some((login, account)) = sync
+            .login
+            .as_ref()
+            .and_then(|login| Some((login, login.account.as_ref()?)))
+        else {
+            return false;
+        };
+        // The session of this Mac is encrypted with the key it knew.
+        let is_same_key = login.key.as_ref().is_none_or(|key| {
+            state.session.is_empty() || key.open_session(&state.session).is_ok()
+        });
+        // A new key after logging out other Macs has a higher number, and goes on counting.
+        let is_later = account.owner.generation > state.generation &&
+            account.revision >= state.highest;
+        account.owner.user == state.user && (is_same_key || is_later)
+    })
 }
 
 /// Start syncing with the account that was unlocked. If another Mac made the account meanwhile,
@@ -955,13 +965,19 @@ pub fn begin(app: &App, choices: Choices, done: impl FnOnce(&App, Result<(), Pro
             let (_, access, _) = details.ok_or(Problem::Cancelled)?;
             let server = Supabase::new(project.ok_or(Problem::Cancelled)?, access);
             let created = server.create(&keys);
-            Ok((created, server.account()?))
+            let account = server.account()?;
+            // An answer can get lost, so what counts is whose keys the account has.
+            let is_ours = account.as_ref().is_some_and(|account| account.wrap == keys.wrap);
+            match (account, created) {
+                (None, created) => Err(created.err().unwrap_or(ServerError::NoAccount).into()),
+                (account, _) => Ok((is_ours, account)),
+            }
         },
-        |login, (created, account)| {
+        |login, (is_ours, account)| {
             login.account = account;
             login.new_keys = None;
-            login.is_created = created.is_ok();
-            if created.is_err() {
+            login.is_created = is_ours;
+            if !is_ours {
                 login.key = None;
             }
         },
@@ -985,6 +1001,13 @@ pub fn begin(app: &App, choices: Choices, done: impl FnOnce(&App, Result<(), Pro
 fn go_through(app: &App, choices: Choices) -> Result<(), Problem> {
     let is_created = with(|sync| sync.login.as_ref().is_some_and(|login| login.is_created));
     let is_known = is_known(app) && !is_created;
+    let unlocked = match is_known {
+        true => None,
+        false => {
+            crate::passwords::ask_again();
+            unlocked(app, choices).map_err(|_| Problem::Keychain)?
+        },
+    };
     let is_ready = with(|sync| {
         sync.login.as_ref().is_some_and(|login| {
             login.session.is_some() && login.account.is_some() && login.key.is_some()
@@ -995,18 +1018,20 @@ fn go_through(app: &App, choices: Choices) -> Result<(), Problem> {
     else {
         return Err(Problem::Cancelled);
     };
-    if key_store::write(app, key.bytes()).is_err() {
+    if key_store::write(app, key_store::SYNC, key.bytes()).is_err() {
         with(|sync| {
             sync.login = Some(Login {
                 session: Some(session),
                 account: Some(account),
                 key: Some(key),
                 new_keys: None,
+                is_unread: false,
                 is_created,
             });
         });
         return Err(Problem::Keychain);
     }
+    end_last_session(app);
     {
         let mut library = app.library.borrow_mut();
         match is_known {
@@ -1015,14 +1040,15 @@ fn go_through(app: &App, choices: Choices) -> Result<(), Problem> {
                 library.leave();
                 let mut device = [0; 8];
                 random(&mut device);
-                library.join(SyncState {
+                let state = SyncState {
                     user: account.owner.user,
                     email: session.email.clone(),
                     device: device.map(|byte| format!("{byte:02x}")).concat(),
                     generation: account.owner.generation,
                     choices,
                     ..Default::default()
-                });
+                };
+                library.join(state, unlocked);
             },
         }
     }
@@ -1039,16 +1065,23 @@ fn go_through(app: &App, choices: Choices) -> Result<(), Problem> {
 
 // Once it is on.
 
-/// Sync only what is chosen on this Mac.
-pub fn choose(app: &App, choices: Choices) {
-    app.library.borrow_mut().choose(choices);
+/// Sync only what is chosen on this Mac. Fails if that is passwords, and macOS does not give out
+/// their key.
+pub fn choose(app: &App, choices: Choices) -> Result<(), Problem> {
+    crate::passwords::ask_again();
+    let unlocked = match unlocked(app, choices) {
+        Ok(unlocked) => unlocked,
+        Err(_) => return Err(Problem::Keychain),
+    };
+    app.library.borrow_mut().choose(choices, unlocked);
     sync(app);
+    Ok(())
 }
 
 /// Unlock the account with another password from now on. Macs that sync already go on.
 pub fn change_password(
     app: &App,
-    password: String,
+    password: Zeroizing<String>,
     done: impl FnOnce(&App, Result<(), Problem>) + 'static,
 ) {
     let job = move |server: &Supabase, key: &SyncKey, state: &SyncState| {
@@ -1097,7 +1130,7 @@ pub fn change_recovery_code(
 /// Shut out every other Mac with a new sync key, password and recovery code.
 pub fn log_out_others(
     app: &App,
-    password: String,
+    password: Zeroizing<String>,
     done: impl FnOnce(&App, Result<[u8; 16], Problem>) + 'static,
 ) {
     let job = move |server: &Supabase, key: &SyncKey, state: &SyncState| {
@@ -1116,7 +1149,7 @@ pub fn log_out_others(
             if with(|sync| sync.epoch) != epoch {
                 return Err(Problem::Cancelled);
             }
-            let is_kept = key_store::write(app, new.key.bytes()).is_ok();
+            let is_kept = key_store::write(app, key_store::SYNC, new.key.bytes()).is_ok();
             app.library.borrow_mut().rekeyed(new.owner.generation);
             // The session is encrypted with the key, so it has to be saved again.
             let session = with(|sync| {
@@ -1141,13 +1174,17 @@ pub fn log_out(app: &App) {
 
 /// Go back to how this Mac was before it joined, and stop syncing.
 pub fn undo_join(app: &App) {
-    take_in(app, |library| library.undo_join());
+    let before = app.settings();
+    app.edit(linktree::Library::undo_join);
+    if app.settings() != before {
+        app.settings_changed();
+    }
     forget(app);
 }
 
 /// Forget the key and the session.
 fn forget(app: &App) {
-    key_store::delete(app);
+    key_store::delete(app, key_store::SYNC);
     let session = with(|sync| {
         sync.begin_epoch();
         sync.timer += 1;
@@ -1214,8 +1251,13 @@ pub fn keep_data(app: &App, done: impl FnOnce(&App, Result<(), Problem>) + 'stat
 
 /// Go on with a server that has an older copy, by sending it what this Mac has.
 pub fn send_this_macs_data(app: &App) {
-    app.library.borrow_mut().accept_older_server();
-    sync(app);
+    match unlocked(app, choices(app)) {
+        Ok(unlocked) => {
+            app.library.borrow_mut().accept_older_server(unlocked);
+            sync(app);
+        },
+        Err(status) => set_status(app, status),
+    }
 }
 
 /// Noticing when there is internet again.

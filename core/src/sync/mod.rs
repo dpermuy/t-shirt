@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod items;
 pub mod keys;
+pub mod logins;
 pub mod merge;
 pub mod secrets;
 pub mod server;

@@ -5,59 +5,90 @@
 //! Saved passwords, sealed together with a key kept in the keychain.
 //!
 //! A script in every page reports logins to the app (see `passwords.js`), and the app offers
-//! to save them. The library keeps which sites have which accounts, so that suggesting them
-//! needs no password. The passwords are sealed together in the library (see `linktree::vault`),
-//! and only their key is in the keychain, which asks for it at most once after each update.
+//! to save them. The passwords and the names of their sites are sealed together in the library
+//! (see `linktree::vault`), and only their key is in the keychain, which asks for it at most once
+//! after each update.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use linktree::logins::{ExportedLogin, FieldPlace, LoginReport, SavedLogin, logins_for};
-use linktree::vault::{self, KEY_LENGTH, StoredLogin};
-use security_framework::passwords::{get_generic_password, set_generic_password};
+use linktree::sync::logins::Unlocked;
+use linktree::vault::{self, EarlierLogin, KEY_LENGTH, StoredLogin, Vault};
 use security_framework::random::SecRandom;
-use security_framework_sys::base::errSecItemNotFound;
 
 use crate::app::App;
+use crate::key_store;
 use crate::keychain_items;
 use crate::page::Page;
 use crate::ui;
 use crate::window::BrowserWindow;
 
+/// Logins with their passwords, and earlier ones.
+pub type WithPasswords = (Vec<(SavedLogin, Option<String>)>, Vec<EarlierLogin>);
+
 /// The script that reports logins and fills them in, which every page gets.
 pub const SCRIPT: &str = include_str!("passwords.js");
 
-const KEY: &str = "logins";
-const VAULT: &str = "password vault";
-/// The keychain item of the vault's key, under the library's folder, so that tests that keep
-/// a library of their own never use the real one.
-const KEY_SERVICE: &str = "T-Shirt saved passwords";
-
 thread_local! {
     static VAULT_KEY: Cell<Option<[u8; KEY_LENGTH]>> = const { Cell::new(None) };
+    /// macOS did not give out the key, and is not asked again until the person wants something
+    /// with their passwords, as pages would ask all the time.
+    static IS_REFUSED: Cell<bool> = const { Cell::new(false) };
+    /// Which logins there are, as every page wants to know.
+    static SAVED: RefCell<Option<Vec<SavedLogin>>> = const { RefCell::new(None) };
 }
 
 /// List a login as saved, as versions up to 1.3 did beside its keychain item.
 #[cfg(feature = "automation")]
 pub fn list_for_test(app: &App, host: &str, username: &str) {
-    let mut logins = saved(app);
-    logins.push(SavedLogin {
+    let login = SavedLogin {
         host: host.to_owned(),
         username: username.to_owned(),
-    });
-    set_saved(app, logins);
+    };
+    if let Err(error) = change(app, |vault| vault.add_listed(vec![login])) {
+        log::warn!("Could not list a login: {error}");
+    }
+}
+
+/// The saved logins and the earlier ones, with their passwords, which are not real in tests.
+#[cfg(feature = "automation")]
+pub fn describe_for_test(app: &App) -> String {
+    match read(app) {
+        Ok(mut vault) => {
+            vault.logins.sort_by(|a, b| (&a.host, &a.username).cmp(&(&b.host, &b.username)));
+            let show = |login: &StoredLogin| {
+                format!("{} {} {}", login.host, login.username, login.password)
+            };
+            let logins: Vec<_> = vault.logins.iter().map(show).collect();
+            let earlier: Vec<_> = vault.earlier.iter().map(|earlier| show(&earlier.login)).collect();
+            format!("[{}] earlier [{}]", logins.join(", "), earlier.join(", "))
+        },
+        Err(error) => error,
+    }
 }
 
 /// Every saved login, without passwords.
 pub fn saved(app: &App) -> Vec<SavedLogin> {
-    app.with_store(|store| store.value::<Vec<SavedLogin>>(KEY))
-        .unwrap_or_default()
+    if let Some(saved) = SAVED.with_borrow(Clone::clone) {
+        return saved;
+    }
+    match read(app) {
+        Ok(vault) => {
+            let saved = vault.saved();
+            SAVED.set(Some(saved.clone()));
+            saved
+        },
+        Err(error) => {
+            log::warn!("Could not read the saved passwords: {error}");
+            Vec::new()
+        },
+    }
 }
 
-fn set_saved(app: &App, mut logins: Vec<SavedLogin>) {
-    logins.sort();
-    logins.dedup();
-    app.with_store(|store| store.set_value(KEY, &logins));
+/// The person wants something with their passwords, so macOS may be asked for the key again.
+pub fn ask_again() {
+    IS_REFUSED.set(false);
 }
 
 /// The key of the vault, from the keychain, made the first time there is something to seal.
@@ -65,20 +96,27 @@ fn vault_key(app: &App, may_make: bool) -> Result<[u8; KEY_LENGTH], String> {
     if let Some(key) = VAULT_KEY.get() {
         return Ok(key);
     }
-    let account = app.data_directory.to_string_lossy();
-    let key = match get_generic_password(KEY_SERVICE, &account) {
-        Ok(bytes) => <[u8; KEY_LENGTH]>::try_from(bytes.as_slice()).map_err(|_| {
+    const REFUSED: &str = "macOS did not let T-Shirt use the key of your saved passwords.";
+    if IS_REFUSED.get() {
+        return Err(REFUSED.to_owned());
+    }
+    let key = match key_store::read(app, key_store::VAULT) {
+        Ok(Some(bytes)) => <[u8; KEY_LENGTH]>::try_from(bytes).map_err(|_| {
             "The key of your saved passwords in the keychain is damaged.".to_owned()
         })?,
-        Err(error) if error.code() == errSecItemNotFound && may_make => {
+        Ok(None) if may_make => {
             let key = random()?;
-            set_generic_password(KEY_SERVICE, &account, &key).map_err(|error| error.to_string())?;
+            key_store::write(app, key_store::VAULT, &key)
+                .map_err(|()| "macOS could not keep a key for your passwords.".to_owned())?;
             key
         },
-        Err(error) if error.code() == errSecItemNotFound => {
+        Ok(None) => {
             return Err("The key of your saved passwords is missing from the keychain.".to_owned());
         },
-        Err(error) => return Err(error.to_string()),
+        Err(()) => {
+            IS_REFUSED.set(true);
+            return Err(REFUSED.to_owned());
+        },
     };
     VAULT_KEY.set(Some(key));
     Ok(key)
@@ -92,40 +130,81 @@ fn random<const LENGTH: usize>() -> Result<[u8; LENGTH], String> {
     Ok(bytes)
 }
 
-/// Every login in the vault, with its password.
-fn stored(app: &App) -> Result<Vec<StoredLogin>, String> {
-    let sealed: Option<String> = app
-        .library
-        .borrow()
-        .store()
-        .value(VAULT)
-        .map_err(|error| error.to_string())?;
-    match sealed {
-        None => Ok(Vec::new()),
-        Some(sealed) => vault::open(&vault_key(app, false)?, &sealed).map_err(|e| e.to_string()),
+/// Everything about passwords. Without any, this does not ask the keychain.
+fn read(app: &App) -> Result<Vault, String> {
+    let sealed = app.library.borrow().store().sealed_vault();
+    let (sealed, listed) = sealed.map_err(|error| error.to_string())?;
+    let mut vault = match sealed {
+        None => Vault::default(),
+        Some(sealed) => {
+            vault::open(&vault_key(app, false)?, &sealed).map_err(|error| error.to_string())?
+        },
+    };
+    if !listed.is_empty() {
+        vault.add_listed(listed);
+        // Any change moves the list into the vault. Not now, as the library may be in use.
+        crate::run_loop::defer(|app| {
+            if let Err(error) = change(app, |_| {}) {
+                log::warn!("Could not move the list of logins into the vault: {error}");
+            }
+        });
     }
+    Ok(vault)
 }
 
-fn set_stored(app: &App, logins: &[StoredLogin]) -> Result<(), String> {
-    let sealed = vault::seal(&vault_key(app, true)?, &random()?, logins);
-    app.library
-        .borrow()
-        .store()
-        .set_value(VAULT, &sealed)
-        .map_err(|error| error.to_string())
+/// Everything about passwords, for a change to it.
+pub fn unlocked(app: &App) -> Result<Unlocked<'static>, String> {
+    let vault = read(app)?;
+    let is_there = app.library.borrow().store().sealed_vault();
+    let is_there = is_there.is_ok_and(|(sealed, _)| sealed.is_some());
+    vault_key(app, !is_there)?;
+    Ok(Unlocked {
+        vault,
+        seal: &|vault| {
+            let key = VAULT_KEY.get().ok_or("The saved passwords are locked.")?;
+            Ok(vault::seal(&key, &random()?, vault))
+        },
+    })
+}
+
+/// Change something about passwords, all or nothing.
+fn change(app: &App, change: impl FnOnce(&mut Vault)) -> Result<(), String> {
+    let unlocked = unlocked(app)?;
+    let changed = app.library.borrow_mut().change_vault(unlocked, change);
+    changed.map_err(|error| error.to_string())?;
+    SAVED.set(None);
+    crate::sync::changed(app);
+    Ok(())
+}
+
+/// A sync may have changed the saved passwords.
+pub fn synced(app: &App) {
+    SAVED.set(None);
+    crate::password_manager::refresh(app);
 }
 
 /// The password of a saved login, if the vault has it. Versions up to 1.3 kept passwords in
 /// the keychain instead, where this build cannot read them without asking for each one, so
 /// those logins have none until they are imported again.
 fn password(app: &App, login: &SavedLogin) -> Option<String> {
-    match stored(app) {
-        Ok(logins) => vault::password_of(&logins, &login.host, &login.username).map(str::to_owned),
+    match read(app) {
+        Ok(vault) => {
+            vault::password_of(&vault.logins, &login.host, &login.username).map(str::to_owned)
+        },
         Err(error) => {
             log::warn!("Could not read the saved passwords: {error}");
             None
         },
     }
+}
+
+/// Delete what versions up to 1.3 kept of a login. Tests leave the keychain alone, unless they
+/// are about this.
+fn delete_old_item(host: &str, username: &str) {
+    if cfg!(feature = "automation") && std::env::var_os("T_SHIRT_TEST_OLD_ITEMS").is_none() {
+        return;
+    }
+    keychain_items::delete(None, host, username);
 }
 
 /// The host of a page, when passwords may be saved and filled in on it: only on secure pages,
@@ -180,7 +259,15 @@ pub fn offer_to_save(app: &App, window: &Rc<BrowserWindow>, page: &Page, report:
     ui::alert(
         Some(&window.ns),
         &title,
-        "T-Shirt keeps it encrypted on this Mac and fills it in the next time you log in.",
+        match crate::sync::choices(app).passwords {
+            true => {
+                "T-Shirt keeps it encrypted, also on your other Macs, and fills it in the next \
+                 time you log in."
+            },
+            false => {
+                "T-Shirt keeps it encrypted on this Mac and fills it in the next time you log in."
+            },
+        },
         buttons,
         None,
         app.mtm,
@@ -208,48 +295,49 @@ pub fn keep(app: &App, host: &str, username: &str, password: &str) -> Result<(),
     Ok(())
 }
 
-/// Keep logins in the vault and the list of saved ones, all or none.
+/// Keep logins in the vault, all or none.
 fn keep_all(app: &App, logins: &[ExportedLogin]) -> Result<(), String> {
-    let mut stored = stored(app)?;
-    for login in logins {
-        vault::put(
-            &mut stored,
-            StoredLogin {
+    change(app, |vault| {
+        for login in logins {
+            vault.put(StoredLogin {
                 host: login.host.clone(),
                 username: login.username.clone(),
                 password: login.password.clone(),
-            },
-        );
-    }
-    set_stored(app, &stored)?;
-    let mut saved = saved(app);
+            });
+        }
+    })?;
     for login in logins {
-        saved.push(SavedLogin {
-            host: login.host.clone(),
-            username: login.username.clone(),
-        });
         // What an earlier version kept of it is out of date now.
-        keychain_items::delete(None, &login.host, &login.username);
+        delete_old_item(&login.host, &login.username);
     }
-    set_saved(app, saved);
     Ok(())
 }
 
-/// Every saved login with its password, if the vault has it. Only for the password manager,
-/// once its user proved they own the Mac.
-pub fn all_with_passwords(app: &App) -> Result<Vec<(SavedLogin, Option<String>)>, String> {
-    let stored = stored(app)?;
-    Ok(saved(app)
+/// Go back to a password that a sync replaced, or to a login that it deleted.
+pub fn restore(app: &App, login: StoredLogin) -> Result<(), String> {
+    change(app, |vault| vault.restore(login, crate::sync::now()))?;
+    crate::password_manager::refresh(app);
+    Ok(())
+}
+
+/// Every saved login with its password, if the vault has it, and what a sync replaced or deleted
+/// lately. Only for the password manager, once its user proved they own the Mac.
+pub fn all_with_passwords(app: &App) -> Result<WithPasswords, String> {
+    let vault = read(app)?;
+    let logins = vault
+        .saved()
         .into_iter()
         .map(|login| {
-            let password = vault::password_of(&stored, &login.host, &login.username);
+            let password = vault::password_of(&vault.logins, &login.host, &login.username);
             let password = password.map(str::to_owned);
             (login, password)
         })
-        .collect())
+        .collect();
+    Ok((logins, vault.earlier))
 }
 
 fn save(app: &App, host: &str, report: &LoginReport) {
+    ask_again();
     match keep(app, host, &report.username, &report.password) {
         Ok(()) => {},
         Err(error) => {
@@ -433,23 +521,16 @@ pub fn forget(app: &App, login: &SavedLogin) {
 
 /// Forget saved logins, and their passwords, with what versions up to 1.3 kept of them.
 pub fn forget_all(app: &App, forgotten: &[SavedLogin]) {
-    let is_forgotten = |host: &str, username: &str| {
-        forgotten
-            .iter()
-            .any(|login| login.host == host && login.username == username)
-    };
-    let result = stored(app).and_then(|mut stored| {
-        stored.retain(|other| !is_forgotten(&other.host, &other.username));
-        set_stored(app, &stored)
+    let result = change(app, |vault| {
+        for login in forgotten {
+            vault.forget(&login.host, &login.username);
+        }
     });
     if let Err(error) = result {
         log::warn!("Could not forget a password: {error}");
     }
     for login in forgotten {
-        keychain_items::delete(None, &login.host, &login.username);
+        delete_old_item(&login.host, &login.username);
     }
-    let mut logins = saved(app);
-    logins.retain(|other| !forgotten.contains(other));
-    set_saved(app, logins);
     crate::password_manager::refresh(app);
 }

@@ -88,7 +88,7 @@ impl Library {
         if store.add_ids(&mut settings)? {
             store.set_value("settings", &settings)?;
         }
-        Ok(Self {
+        let mut library = Self {
             next_id: store.value("next_id")?.unwrap_or(1).max(highest_id + 1),
             settings,
             tree,
@@ -98,7 +98,9 @@ impl Library {
             error: None,
             #[cfg(test)]
             clock: None,
-        })
+        };
+        library.learn_kinds();
+        Ok(library)
     }
 
     pub fn tree(&self) -> &LinkTree {
@@ -120,7 +122,9 @@ impl Library {
 
     pub fn set_settings(&mut self, settings: Settings) {
         let saved = match self.track(&settings) {
-            Some((state, items)) => self.store.save_sync(&state, &items, Some(&settings)),
+            Some((state, items)) => {
+                self.store.save_sync(&state, &items, Some(&settings), None)
+            },
             None => self.store.set_value("settings", &settings),
         };
         if let Err(error) = saved {

@@ -16,7 +16,7 @@ const SHORTEST: usize = 12;
 const JUDGED: usize = 100;
 
 /// The EFF's long list for passphrases, by the Electronic Frontier Foundation, under the Creative
-/// Commons Attribution license (CC BY 3.0 US), without its numbers:
+/// Commons Attribution license (CC BY 3.0 US), without its numbers and a few words that some would rather not get:
 /// <https://www.eff.org/dice>.
 const WORDS: &str = include_str!("words.txt");
 
@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn suggests_five_words() {
-        assert_eq!(words().count(), 7776);
+        assert_eq!(words().count(), 7769);
         for seed in 0..1000 {
             let password = suggest_password(&mut random(seed));
             let parts: Vec<_> = password.split(' ').collect();
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn skips_numbers_that_would_favor_some_words() {
-        // 65,535 is past the last multiple of 7,776 that fits, so it is not used.
+        // 65,535 is past the last multiple of 7,769 that fits, so it is not used.
         let mut numbers = [0xffff_u16, 0, 1, 2, 3, 4].into_iter();
         let password = suggest_password(&mut |bytes: &mut [u8]| {
             bytes.copy_from_slice(&numbers.next().unwrap().to_be_bytes());

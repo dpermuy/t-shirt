@@ -25,6 +25,7 @@ use objc2_foundation::{
     NSURLSessionDelegate, NSURLSessionTask, NSURLSessionTaskDelegate,
 };
 use serde_json::{Value, json};
+use zeroize::Zeroize;
 
 /// The project that everyone's data is in. The key says which project it is and is no secret:
 /// what people may do is decided by the server's rules and their login.
@@ -360,6 +361,19 @@ pub struct Supabase {
     project: Project,
     access: String,
     time: Cell<Option<i64>>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.access.zeroize();
+        self.refresh.zeroize();
+    }
+}
+
+impl Drop for Supabase {
+    fn drop(&mut self) {
+        self.access.zeroize();
+    }
 }
 
 impl Supabase {

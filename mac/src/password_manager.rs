@@ -9,6 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use linktree::vault::{EARLIER_KEPT_FOR, EarlierLogin};
 use linktree::logins::{SavedLogin, is_weak, reused};
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
@@ -43,6 +44,10 @@ struct Entry {
     password: Option<String>,
     is_weak: bool,
     is_reused: bool,
+    /// What it was before another Mac changed it, the latest first.
+    earlier: Vec<EarlierLogin>,
+    /// Another Mac deleted it, and only what it was is left.
+    is_deleted: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,6 +66,8 @@ struct Manager {
     detail: Retained<LayoutView>,
     count: Retained<NSTextField>,
     entries: RefCell<Vec<Entry>>,
+    /// Why the passwords could not be read, if so.
+    error: RefCell<Option<String>>,
     /// The logins whose passwords an earlier version left in the keychain, which this build may
     /// not read yet.
     missing: RefCell<Vec<SavedLogin>>,
@@ -99,6 +106,7 @@ pub fn show(app: &App) {
     crate::auth::authenticate("show your saved passwords", |is_owner| {
         IS_ASKING.set(false);
         if is_owner {
+            crate::passwords::ask_again();
             defer(|app| tools::show(app, ToolKind::Passwords, open));
         }
     });
@@ -109,7 +117,10 @@ pub fn refresh(app: &App) {
     if let Some(manager) = manager() {
         manager.load(app);
         manager.show_list();
-        manager.show_detail();
+        // A sync can come at any time, and nothing that is being typed may get lost.
+        if manager.mode.get() == Mode::Viewing {
+            manager.show_detail();
+        }
     }
 }
 
@@ -232,6 +243,7 @@ fn open(app: &App, browser: &Rc<BrowserWindow>) -> Tool {
         detail,
         count,
         entries: RefCell::default(),
+        error: RefCell::default(),
         missing: RefCell::default(),
         selected: RefCell::default(),
         mode: Cell::new(Mode::Viewing),
@@ -261,39 +273,57 @@ fn open(app: &App, browser: &Rc<BrowserWindow>) -> Tool {
 
 impl Manager {
     fn load(&self, app: &App) {
-        let (logins, missing) = match crate::passwords::all_with_passwords(app) {
-            Ok(logins) => {
+        let (logins, missing, mut earlier) = match crate::passwords::all_with_passwords(app) {
+            Ok((logins, earlier)) => {
                 let missing = logins
                     .iter()
                     .filter(|(_, password)| password.is_none())
                     .map(|(login, _)| login.clone())
                     .collect();
-                (logins, missing)
+                *self.error.borrow_mut() = None;
+                (logins, missing, earlier)
             },
             Err(error) => {
                 log::warn!("Could not read the saved passwords: {error}");
-                let logins = crate::passwords::saved(app);
-                (
-                    logins.into_iter().map(|login| (login, None)).collect(),
-                    Vec::new(),
-                )
+                *self.error.borrow_mut() = Some(error);
+                Default::default()
             },
         };
+        earlier.sort_by_key(|earlier| std::cmp::Reverse(earlier.time));
         *self.missing.borrow_mut() = missing;
         let known: Vec<(&SavedLogin, &str)> = logins
             .iter()
             .filter_map(|(login, password)| Some((login, password.as_deref()?)))
             .collect();
         let mut reused = reused(&known).into_iter();
-        let entries = logins
+        let mut entries: Vec<Entry> = logins
             .iter()
             .map(|(login, password)| Entry {
                 login: login.clone(),
                 password: password.clone(),
                 is_weak: password.as_deref().is_some_and(is_weak),
                 is_reused: password.is_some() && reused.next().unwrap_or(false),
+                earlier: Vec::new(),
+                is_deleted: false,
             })
             .collect();
+        for earlier in earlier {
+            let login = SavedLogin {
+                host: earlier.login.host.clone(),
+                username: earlier.login.username.clone(),
+            };
+            match entries.iter_mut().find(|entry| entry.login == login) {
+                Some(entry) => entry.earlier.push(earlier),
+                None => entries.push(Entry {
+                    login,
+                    password: None,
+                    is_weak: false,
+                    is_reused: false,
+                    earlier: vec![earlier],
+                    is_deleted: true,
+                }),
+            }
+        }
         *self.entries.borrow_mut() = entries;
         let is_gone =
             self.selected.borrow().as_ref().is_some_and(|selected| {
@@ -372,6 +402,7 @@ impl Manager {
             host.setFrame(rect(MARGIN, top + 8.0, list_width - 2.0 * MARGIN - 20.0, 18.0));
             self.list.addSubview(&host);
             let username = match login.username.as_str() {
+                _ if entry.is_deleted => "Deleted on another Mac",
                 "" => "No username",
                 username => username,
             };
@@ -405,9 +436,13 @@ impl Manager {
         }
         let height = (visible.len() as f64 * ROW_HEIGHT).max(10.0);
         self.list.setFrame(rect(0.0, 0.0, list_width, height));
-        let total = entries.len();
+        let total = entries.iter().filter(|entry| !entry.is_deleted).count();
+        let shown = visible
+            .iter()
+            .filter(|login| entries.iter().any(|e| e.login == **login && !e.is_deleted))
+            .count();
         self.count
-            .setStringValue(&ui::string(&match (visible.len(), total) {
+            .setStringValue(&ui::string(&match (shown, total) {
                 (_, 1) => "1 login".to_owned(),
                 (shown, total) if shown == total => format!("{total} logins"),
                 (shown, total) => format!("{shown} of {total}"),
@@ -442,7 +477,7 @@ impl Manager {
         let caption = |text: &str, top: f64| {
             let label = ui::label(text, 12.0, mtm);
             label.setTextColor(Some(&crate::theme::secondary()));
-            label.setFrame(rect(PADDING, top, inner, 16.0));
+            label.setFrame(rect(PADDING, top, inner, 18.0));
             self.detail.addSubview(&label);
         };
         let button = |title: &str, left: f64, top: f64, width: f64, action: fn(&Manager)| {
@@ -507,18 +542,20 @@ impl Manager {
             return top + 30.0;
         }
         let Some(entry) = entry else {
-            let empty = ui::label(
-                match entries.is_empty() {
-                    true => "No saved passwords yet.",
-                    false => "Choose a login.",
-                },
-                15.0,
-                mtm,
-            );
+            let error = self.error.borrow();
+            let text = match &*error {
+                Some(error) => error.as_str(),
+                None if entries.is_empty() => "No saved passwords yet.",
+                None => "Choose a login.",
+            };
+            let empty = NSTextField::wrappingLabelWithString(&ui::string(text), mtm);
+            empty.setFont(Some(&ui::font(15.0, 0.0)));
+            empty.setSelectable(false);
             empty.setTextColor(Some(&crate::theme::secondary()));
-            empty.setFrame(rect(PADDING, PADDING + 8.0, inner, 20.0));
+            let height = empty.sizeThatFits(NSSize::new(inner, 1000.0)).height;
+            empty.setFrame(rect(PADDING, PADDING + 8.0, inner, height));
             self.detail.addSubview(&empty);
-            return PADDING + 28.0;
+            return PADDING + 8.0 + height;
         };
         let heading = ui::label(&entry.login.host, 26.0, mtm);
         heading.setFont(Some(&ui::display_font(26.0, 0.23)));
@@ -605,6 +642,27 @@ impl Manager {
             }
         }
         top += 64.0;
+        if entry.is_deleted {
+            let time = entry.earlier.first().map_or(0, |earlier| earlier.time);
+            let note = NSTextField::wrappingLabelWithString(
+                &ui::string(&format!(
+                    "Another Mac deleted this login. T-Shirt keeps it here until {}, in case that \
+                     was a mistake.",
+                    crate::sync_settings::date(time + EARLIER_KEPT_FOR)
+                )),
+                mtm,
+            );
+            note.setFont(Some(&ui::font(13.0, 0.0)));
+            note.setSelectable(false);
+            note.setTextColor(Some(&crate::theme::secondary()));
+            let height = note.sizeThatFits(NSSize::new(inner, 1000.0)).height;
+            note.setFrame(rect(PADDING, top, inner, height));
+            self.detail.addSubview(&note);
+            top += height + 18.0;
+            button("Restore", PADDING, top, small, Manager::use_earlier);
+            button("Delete", PADDING + small + 8.0, top, small, Manager::confirm_delete);
+            return top + 30.0;
+        }
         caption("Password", top);
         let Some(password) = &entry.password else {
             let is_missing = self.missing.borrow().contains(&entry.login);
@@ -694,12 +752,47 @@ impl Manager {
         note.setFrame(rect(PADDING, top, inner, height));
         self.detail.addSubview(&note);
         top += height + 26.0;
+        if let Some(earlier) = entry.earlier.first() {
+            caption("Before another Mac changed it", top);
+            let shown = match self.is_revealed.get() {
+                true => earlier.login.password.clone(),
+                false => "•".repeat(earlier.login.password.chars().count().clamp(8, 16)),
+            };
+            value(&shown, top + 20.0, self.is_revealed.get());
+            let title = match is_tight {
+                true => "Use It",
+                false => "Use Again",
+            };
+            button(title, last, top + below, small, Manager::use_earlier);
+            top += below + 50.0;
+        }
         button("Edit", PADDING, top, small, |manager| {
             manager.mode.set(Mode::Editing);
             manager.show_detail();
         });
         button("Delete", PADDING + small + 8.0, top, small, Manager::confirm_delete);
         top + 30.0
+    }
+
+    /// Go back to what the chosen login was before another Mac changed or deleted it.
+    fn use_earlier(&self) {
+        let selected = self.selected.borrow().clone();
+        let earlier = self
+            .entries
+            .borrow()
+            .iter()
+            .find(|entry| Some(&entry.login) == selected.as_ref())
+            .and_then(|entry| entry.earlier.first().cloned());
+        let Some(earlier) = earlier else {
+            return;
+        };
+        defer(move |app| {
+            if let Err(error) = crate::passwords::restore(app, earlier.login) &&
+                let Some(manager) = manager()
+            {
+                manager.problem(&error);
+            }
+        });
     }
 
     fn selected_password(&self) -> Option<String> {
@@ -841,7 +934,10 @@ impl Manager {
         ui::alert(
             Some(&self.window),
             &format!("Delete the password{who} on {}?", login.host),
-            "Its password is deleted from this Mac too.",
+            match App::get().is_some_and(|app| crate::sync::choices(&app).passwords) {
+                true => "It is also deleted on your other Macs that sync passwords.",
+                false => "Its password is deleted from this Mac too.",
+            },
             &["Delete", "Cancel"],
             None,
             self.window.mtm(),
@@ -883,10 +979,15 @@ pub fn describe() -> String {
             let entry = entries.iter().find(|entry| entry.login == *login);
             let flags = entry.map_or(String::new(), |entry| {
                 format!(
-                    "{}{}{}",
+                    "{}{}{}{}",
+                    match (entry.is_deleted, entry.earlier.is_empty()) {
+                        (true, _) => " deleted",
+                        (false, false) => " changed",
+                        (false, true) => "",
+                    },
                     if entry.is_weak { " weak" } else { "" },
                     if entry.is_reused { " reused" } else { "" },
-                    if entry.password.is_none() {
+                    if entry.password.is_none() && !entry.is_deleted {
                         " missing"
                     } else {
                         ""

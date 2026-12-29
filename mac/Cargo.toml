@@ -29,6 +29,7 @@ image = { workspace = true }
 libc = { workspace = true }
 http = { workspace = true }
 linktree = { path = "../core" }
+zeroize = { workspace = true }
 log = { workspace = true, features = ["release_max_level_info"] }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["default", "objc2-quartz-core", "objc2-uniform-type-identifiers"] }

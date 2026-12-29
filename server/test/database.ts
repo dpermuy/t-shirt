@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 // PostgreSQL with the tables of the sync server, and stand-ins for the parts of Supabase that they
-// use. The migration runs unchanged.
+// use. The migrations run unchanged.
 
 import { PGlite } from "@electric-sql/pglite";
 
@@ -27,7 +27,7 @@ alter default privileges in schema public
     grant execute on functions to anon, authenticated, service_role;
 `;
 
-const MIGRATION = new URL("../supabase/migrations/0001_sync.sql", import.meta.url);
+const MIGRATIONS = ["0001_sync", "0002_room_for_passwords"];
 
 // deno-lint-ignore no-explicit-any
 export type Row = Record<string, any>;
@@ -71,6 +71,9 @@ export class Database {
 export async function open(): Promise<Database> {
   const raw = new PGlite();
   await raw.exec(STAND_INS);
-  await raw.exec(await Deno.readTextFile(MIGRATION));
+  for (const name of MIGRATIONS) {
+    const file = new URL(`../supabase/migrations/${name}.sql`, import.meta.url);
+    await raw.exec(await Deno.readTextFile(file));
+  }
   return new Database(raw);
 }

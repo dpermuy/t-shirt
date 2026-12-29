@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::library::{Deletion, LibraryError};
+use crate::logins::SavedLogin;
 use crate::sync::merge::{SyncState, Tracked};
 use crate::sync::{Edit, Item};
 use crate::{LinkTree, Node, NodeId, NodeKind, Place};
@@ -20,6 +21,10 @@ const SCHEMA_VERSION: i64 = 2;
 
 /// How long deleted rows can be brought back.
 const DELETIONS_KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// The names of the sealed vault, and of the list of logins that used to be beside it.
+const VAULT: &str = "password vault";
+const LISTED: &str = "logins";
 
 /// Everything about a window that is restored on the next launch.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -116,6 +121,8 @@ impl Store {
             return Err(LibraryError::Damaged);
         }
         connection.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+        // What is deleted is overwritten too, such as the list of sites with passwords.
+        connection.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
 
         let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > SCHEMA_VERSION {
@@ -298,12 +305,14 @@ impl Store {
         .collect()
     }
 
-    /// Save everything about the sync, and maybe the settings with it, all or nothing.
+    /// Save everything about the sync, and maybe the settings and the sealed vault with it, all or
+    /// nothing.
     pub(crate) fn save_sync(
         &self,
         state: &SyncState,
         items: &BTreeMap<Item, Tracked>,
         settings: Option<&crate::Settings>,
+        vault: Option<&str>,
     ) -> Result<(), LibraryError> {
         let transaction = self.connection.unchecked_transaction()?;
         transaction.execute("DELETE FROM sync_items", [])?;
@@ -328,6 +337,22 @@ impl Store {
         if let Some(settings) = settings {
             write_value(&transaction, "settings", settings)?;
         }
+        if let Some(vault) = vault {
+            write_vault(&transaction, vault)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The sealed vault, and the list of logins that versions up to 1.3.9 kept beside it.
+    pub fn sealed_vault(&self) -> Result<(Option<String>, Vec<SavedLogin>), LibraryError> {
+        Ok((self.value(VAULT)?, self.value(LISTED)?.unwrap_or_default()))
+    }
+
+    /// Save the sealed vault without anything about the sync.
+    pub(crate) fn save_vault(&self, vault: &str) -> Result<(), LibraryError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        write_vault(&transaction, vault)?;
         transaction.commit()?;
         Ok(())
     }
@@ -577,6 +602,13 @@ fn write_value<T: Serialize>(
         "INSERT OR REPLACE INTO settings (key, data) VALUES (?1, ?2)",
         params![key, to_json(value)?],
     )?;
+    Ok(())
+}
+
+/// Everything about logins is in the vault now, so the list beside it goes away.
+fn write_vault(connection: &Connection, vault: &str) -> Result<(), LibraryError> {
+    write_value(connection, VAULT, &vault)?;
+    connection.execute("DELETE FROM settings WHERE key = ?1", [LISTED])?;
     Ok(())
 }
 

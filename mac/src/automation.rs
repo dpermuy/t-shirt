@@ -54,6 +54,7 @@ fn sync(app: &App, rest: &str) {
         themes: value.contains("themes"),
         shortcuts: value.contains("shortcuts"),
         sites: value.contains("sites"),
+        passwords: value.contains("passwords"),
     };
     let text = value.to_owned();
     // Codes are secrets, but a test has to know them.
@@ -65,27 +66,27 @@ fn sync(app: &App, rest: &str) {
             let code = text.split(' ').nth(1).unwrap_or_default().to_owned();
             sync::log_in(email, code, say("code"));
         },
-        "create" => sync::create(text, move |_, code| {
+        "create" => sync::create(text.into(), move |_, code| {
             println!("sync create {:?}", code.map(show));
         }),
-        "unlock" => sync::unlock(text, say("unlock")),
+        "unlock" => sync::unlock(text.into(), say("unlock")),
         "recover" => {
             let (code, password) = text.split_once(' ').unwrap_or_default();
             match linktree::sync::secrets::read_recovery_code(code) {
-                Some(code) => sync::unlock_with_recovery(code, password.to_owned(), say("recover")),
+                Some(code) => sync::unlock_with_recovery(code, password.to_owned().into(), say("recover")),
                 None => println!("sync recover not a code"),
             }
         },
         "begin" => sync::begin(app, choices, say("begin")),
-        "choose" => sync::choose(app, choices),
+        "choose" => println!("sync choose {:?}", sync::choose(app, choices)),
         "now" => sync::sync_now(app),
         "status" => println!("sync status {:?}", sync::status()),
         "cancel" => sync::cancel(),
-        "password" => sync::change_password(app, text, say("password")),
+        "password" => sync::change_password(app, text.into(), say("password")),
         "recovery" => sync::change_recovery_code(app, move |_, code| {
             println!("sync recovery {:?}", code.map(show));
         }),
-        "others" => sync::log_out_others(app, text, move |_, code| {
+        "others" => sync::log_out_others(app, text.into(), move |_, code| {
             println!("sync others {:?}", code.map(show));
         }),
         "logout" => sync::log_out(app),
@@ -802,6 +803,23 @@ fn run(app: &App, line: &str) {
                 .map(|login| format!("{} {}", login.host, login.username))
                 .collect();
             println!("logins {}", logins.join(", "));
+        },
+        ("vault", _) => println!("vault {}", crate::passwords::describe_for_test(app)),
+        ("keep", _) => {
+            // Save a login: `site username password`, one word each.
+            let words: Vec<&str> = rest.split(' ').collect();
+            if let [host, username, password] = words[..] {
+                println!("keep {:?}", crate::passwords::keep(app, host, username, password));
+            }
+        },
+        ("forget", _) => {
+            if let Some((host, username)) = rest.split_once(' ') {
+                let login = linktree::logins::SavedLogin {
+                    host: host.to_owned(),
+                    username: username.to_owned(),
+                };
+                crate::passwords::forget(app, &login);
+            }
         },
         ("importpasswords", _) => {
             let text = std::fs::read_to_string(rest).unwrap_or_default();

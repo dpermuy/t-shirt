@@ -259,7 +259,18 @@ async function managing(server: PretendServer, a: Person, b: Person) {
   await a.picture("paused");
   for (const name of ["Settings", "Themes", "Shortcuts", "Site lists"]) await a.press(name);
   await a.sees("Synced just now");
-  done("switches");
+  await a.mac.ask("keep bank.example ana pw-one", "keep ");
+  const count = async () => (await server.dump()).records.length;
+  const before = await count();
+  await a.press("Passwords");
+  await a.mac.until("sent", async () => await count() === before + 2);
+  await a.picture("with-passwords");
+  await a.press("Passwords");
+  await a.mac.ask("keep bank.example ana pw-two", "keep ");
+  await a.press("Sync Now");
+  await a.sees("Synced just now");
+  assertEquals(await count(), before + 2);
+  done("switches, also for passwords");
 
   await a.press("Change Sync Password…");
   await a.sees("Change your sync password");
@@ -342,6 +353,63 @@ async function join(a: Person, b: Person) {
   await b.mac.step("unlock", PASSWORD);
   assertEquals(await b.mac.step("begin", "settings,themes,shortcuts,sites"), "Ok(())");
   await b.mac.untilStatus("Synced(Some(");
+}
+
+async function passwords(server: PretendServer, a: Person, b: Person) {
+  // Whoever is not the owner of the Mac cannot switch them on.
+  await a.mac.quit();
+  a.mac.start({ T_SHIRT_TEST_AUTH: "refuse" });
+  await a.mac.ask("keep bank.example ana pw-one", "keep ");
+  await join(a, b);
+  const count = (await server.dump()).records.length;
+  await a.mac.run("synctab");
+  await a.press("Passwords");
+  await sleep(500);
+  await a.press("Sync Now");
+  await a.sees("Synced just now");
+  assertEquals((await server.dump()).records.length, count);
+  done("passwords are only synced by the owner of the Mac");
+
+  await a.mac.quit();
+  a.mac.start({ T_SHIRT_TEST_AUTH: "allow" });
+  await a.mac.run("resize 1000 720");
+  await a.mac.untilStatus("Synced(Some(");
+  const sync = async (...macs: Mac[]) => {
+    for (const mac of macs) {
+      await mac.run("sync now");
+      await sleep(700);
+      await mac.untilStatus("Synced(Some(");
+    }
+  };
+  for (const mac of [a.mac, b.mac]) {
+    await mac.step("choose", "settings,themes,shortcuts,sites,passwords");
+  }
+  await a.mac.ask("keep shop.example ana pw-two", "keep ");
+  await sync(a.mac, b.mac);
+  const shown = () => b.mac.ask("passwords", "passwords ");
+  const until = (part: string) => b.mac.until(part, async () => (await shown()).includes(part));
+  await b.mac.run("passwords open");
+  await until("rows=[bank.example|ana");
+  await a.mac.ask("keep bank.example ana pw-three", "keep ");
+  await a.mac.run("forget shop.example ana");
+  await sync(a.mac, b.mac);
+  await until("bank.example|ana changed");
+  await until("shop.example|ana deleted");
+  await b.sees("[Use Again]");
+  await b.picture("password-changed");
+  await b.press("Use Again");
+  await b.mac.until("back", async () =>
+    (await b.mac.ask("vault", "vault ")).startsWith("[bank.example ana pw-one] "));
+  await b.mac.run("passwords select 1");
+  await b.sees("Another Mac deleted this login.", "[Restore]");
+  await b.picture("password-deleted");
+  await b.press("Restore");
+  await sync(b.mac, a.mac);
+  await a.mac.until("back", async () =>
+    (await a.mac.ask("vault", "vault ")).startsWith(
+      "[bank.example ana pw-one, shop.example ana pw-two]",
+    ));
+  done("a password that another Mac changed or deleted can be used again");
 }
 
 async function recoveryCodes(server: PretendServer, a: Person, b: Person) {
@@ -475,7 +543,7 @@ async function lists(server: PretendServer, a: Person, b: Person) {
   done("closing the settings, another window and quitting save what was typed");
 }
 
-const parts = [turningItOn, givingUp, managing, hidden, recoveryCodes, lists];
+const parts = [turningItOn, givingUp, managing, hidden, passwords, recoveryCodes, lists];
 const results = await Promise.allSettled(parts.map(part));
 for (const result of results) {
   if (result.status === "rejected") console.error(result.reason);

@@ -26,15 +26,16 @@ const SETTINGS: &[&str] = &[
 ];
 /// The same for those that belong to the theme.
 const LOOKS: &[&str] = &["transparency", "see_through_pages"];
+/// The same for those that belong to the passwords.
+const OFFERS: &[&str] = &["save_passwords"];
+/// The kind of the items that are saved logins. They are only ever kept in the vault.
+pub(crate) const LOGIN: &str = "login";
 /// The settings that stay on each Mac.
 #[cfg(test)]
 const NOT_SYNCED: &[&str] = &[
     // This depends on how much memory the Mac has.
     "awake_pages",
     "welcomed",
-    // These come with the passwords.
-    "save_passwords",
-    "never_save_passwords",
 ];
 
 /// What people can choose to sync.
@@ -44,14 +45,16 @@ pub enum Category {
     Themes,
     Shortcuts,
     Sites,
+    Passwords,
 }
 
 impl Category {
-    pub const ALL: [Category; 4] = [
+    pub const ALL: [Category; 5] = [
         Category::Settings,
         Category::Themes,
         Category::Shortcuts,
         Category::Sites,
+        Category::Passwords,
     ];
 }
 
@@ -63,6 +66,8 @@ pub struct Choices {
     pub themes: bool,
     pub shortcuts: bool,
     pub sites: bool,
+    /// Off until somebody turns it on, also for those who synced before this was possible.
+    pub passwords: bool,
 }
 
 impl Default for Choices {
@@ -72,6 +77,7 @@ impl Default for Choices {
             themes: true,
             shortcuts: true,
             sites: true,
+            passwords: false,
         }
     }
 }
@@ -83,6 +89,7 @@ impl Choices {
             Category::Themes => self.themes,
             Category::Shortcuts => self.shortcuts,
             Category::Sites => self.sites,
+            Category::Passwords => self.passwords,
         }
     }
 
@@ -92,6 +99,7 @@ impl Choices {
             Category::Themes => self.themes = is_on,
             Category::Shortcuts => self.shortcuts = is_on,
             Category::Sites => self.sites = is_on,
+            Category::Passwords => self.passwords = is_on,
         }
     }
 
@@ -113,6 +121,8 @@ pub fn category(item: &Item) -> Option<Category> {
         "theme" => Some(Category::Themes),
         "shortcut" => Some(Category::Shortcuts),
         "link_site" | "ad_site" => Some(Category::Sites),
+        "never_site" | LOGIN => Some(Category::Passwords),
+        "offer" if id == "save_passwords" => Some(Category::Passwords),
         _ => None,
     }
 }
@@ -121,7 +131,7 @@ pub fn category(item: &Item) -> Option<Category> {
 pub fn items(settings: &Settings) -> BTreeMap<Item, Value> {
     let mut items = BTreeMap::new();
     let fields = serde_json::to_value(settings).unwrap_or_default();
-    for (kind, names) in [("setting", SETTINGS), ("look", LOOKS)] {
+    for (kind, names) in [("setting", SETTINGS), ("look", LOOKS), ("offer", OFFERS)] {
         for name in names {
             items.insert(Item::new(kind, name), fields[name].clone());
         }
@@ -149,6 +159,7 @@ pub fn items(settings: &Settings) -> BTreeMap<Item, Value> {
     for (kind, sites) in [
         ("link_site", &settings.excluded_sites),
         ("ad_site", &settings.ad_blocker_off_sites),
+        ("never_site", &settings.never_save_passwords),
     ] {
         for site in sites.iter().map(|site| site.trim()) {
             if !site.is_empty() {
@@ -179,6 +190,11 @@ pub fn apply(settings: &mut Settings, all: &BTreeMap<Item, Value>, category: Cat
         Category::Sites => {
             apply_sites(&mut settings.excluded_sites, all, "link_site");
             apply_sites(&mut settings.ad_blocker_off_sites, all, "ad_site");
+        },
+        // The logins themselves are no settings: see `super::logins`.
+        Category::Passwords => {
+            apply_fields(settings, all, "offer", OFFERS);
+            apply_sites(&mut settings.never_save_passwords, all, "never_site");
         },
     }
 }
@@ -281,12 +297,7 @@ mod tests {
     use super::*;
     use crate::theme::{CustomTheme, SavedTheme};
 
-    const ALL: [Category; 4] = [
-        Category::Settings,
-        Category::Themes,
-        Category::Shortcuts,
-        Category::Sites,
-    ];
+    const ALL: [Category; 5] = Category::ALL;
 
     fn colors(background: &str) -> CustomTheme {
         CustomTheme {
@@ -356,8 +367,6 @@ mod tests {
         let expected = Settings {
             awake_pages: unsynced.awake_pages,
             welcomed: unsynced.welcomed,
-            save_passwords: unsynced.save_passwords,
-            never_save_passwords: unsynced.never_save_passwords,
             ..from.clone()
         };
         assert_eq!(to, expected);
@@ -399,10 +408,12 @@ mod tests {
             "theme",
             "custom_theme",
             "saved_themes",
+            "never_save_passwords",
         ]
         .into();
         known.extend(SETTINGS);
         known.extend(LOOKS);
+        known.extend(OFFERS);
         known.extend(NOT_SYNCED);
         // A new setting has to be added to one of the lists.
         assert_eq!(fields.keys().map(String::as_str).collect::<BTreeSet<_>>(), known);
@@ -509,5 +520,8 @@ mod tests {
         };
         assert!(choices.has(Category::Themes) && !choices.has(Category::Sites));
         assert!(choices.any() && Choices::default().sites);
+        // Whoever synced before there were passwords did not agree to them.
+        let before: Choices = serde_json::from_value(json!({"sites": true})).unwrap();
+        assert!(!before.passwords && !Choices::default().passwords);
     }
 }

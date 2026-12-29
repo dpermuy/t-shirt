@@ -18,15 +18,21 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::items::{Category, Choices, apply, category, items};
+use super::items::{Category, Choices, LOGIN, apply, category, items};
 use super::keys::{Owner, SyncKey};
+use super::logins::{self, Unlocked};
 use super::server::{MOST_RECORDS, NewKeys, Outgoing, Server, ServerError};
 use super::{Edit, Item, Random};
 use crate::settings::Settings;
+use crate::vault::Vault;
 use crate::{Library, LibraryError};
 
 /// How far the clock of a Mac may be ahead of the server's before its edits get the server's.
 const MOST_AHEAD: i64 = 24 * 60 * 60 * 1000;
+
+/// Goes up when this version syncs a kind of item, or a setting, that earlier ones did not. Those
+/// skipped it, so everything has to be fetched again then.
+const KINDS: u32 = 1;
 
 /// The name under which the settings from before joining are kept.
 const BEFORE: &str = "settings before sync";
@@ -50,6 +56,8 @@ pub struct SyncState {
     pub last_synced: Option<i64>,
     /// How many records could not be read.
     pub damaged: usize,
+    /// The [`KINDS`] of the version that fetched last.
+    pub kinds: u32,
 }
 
 impl SyncState {
@@ -62,7 +70,7 @@ impl SyncState {
 }
 
 /// The last edit of an item, on this Mac or another.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Tracked {
     pub edit: Edit,
     /// The revision at which the server had the item last, or 0.
@@ -130,7 +138,11 @@ pub fn fetch(server: &dyn Server, key: &SyncKey, state: &SyncState) -> Result<Fe
     if account.owner.generation != state.generation {
         return Err(Stop::NewKeys);
     }
+    // After starting over, an account has the same user and counts from the beginning. That looks
+    // like an older copy, or like damaged records, but the server knows this Mac's key no more.
+    let check_key = || server.put(&key.write_key(), state.generation, &[]);
     if account.revision < state.highest {
+        check_key()?;
         return Err(Stop::OlderServer);
     }
     let mut fetched = Fetched {
@@ -156,6 +168,9 @@ pub fn fetch(server: &dyn Server, key: &SyncKey, state: &SyncState) -> Result<Fe
                 fetched.damaged += 1;
             },
         }
+    }
+    if fetched.damaged > 0 {
+        check_key()?;
     }
     Ok(fetched)
 }
@@ -261,8 +276,15 @@ type Items = BTreeMap<Item, Tracked>;
 
 /// Track every item of a category as if it had never been changed, so that whatever the account
 /// has wins over it.
-fn track_category(tracked: &mut Items, settings: &Settings, device: &str, wanted: Category) {
-    let ours = items(settings);
+fn track_category(
+    tracked: &mut Items,
+    settings: &Settings,
+    vault: Option<&Vault>,
+    device: &str,
+    wanted: Category,
+) {
+    let mut ours = items(settings);
+    ours.extend(vault.map(logins::items).unwrap_or_default());
     // The default sites that were removed here would come back with the next Mac that has them.
     let removed = items(&Settings::default())
         .into_keys()
@@ -346,6 +368,41 @@ fn drop_doubles(tracked: &mut Items, edits: &[(Item, Edit, i64)]) {
     }
 }
 
+/// Track the difference between items before and after a change that was made on this Mac. Returns
+/// whether there is one in what is synced.
+fn track_changes(
+    tracked: &mut Items,
+    before: &BTreeMap<Item, Value>,
+    after: &BTreeMap<Item, Value>,
+    state: &SyncState,
+    now: i64,
+) -> bool {
+    let changed: Vec<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|item| before.get(item) != after.get(item))
+        .filter(|item| category(item).is_some_and(|category| state.choices.has(category)))
+        .cloned()
+        .collect();
+    let is_changed = !changed.is_empty();
+    for item in changed {
+        let last = tracked.get(&item);
+        let edit = Edit {
+            // Later than what it replaces, even if this Mac's clock is slow.
+            time: last.map_or(now, |last| now.max(last.edit.time + 1)),
+            device: state.device.clone(),
+            value: after.get(&item).cloned(),
+        };
+        let new = Tracked {
+            edit,
+            based_on: last.map_or(0, |last| last.based_on),
+            is_changed: true,
+        };
+        tracked.insert(item, new);
+    }
+    is_changed
+}
+
 fn changes(tracked: &Items) -> Vec<Change> {
     tracked
         .iter()
@@ -382,9 +439,88 @@ impl Library {
         result.map_err(|error| self.set_error(error)).ok()
     }
 
-    fn save_sync(&mut self, state: &SyncState, tracked: &Items) {
-        let saved = self.store().save_sync(state, tracked, None);
+    /// What is tracked, with the logins if they are synced and unlocked.
+    fn tracked_with(
+        &self,
+        state: &SyncState,
+        unlocked: Option<&mut Unlocked>,
+    ) -> Result<Items, LibraryError> {
+        let mut tracked = self.tracked()?;
+        if let Some(unlocked) = unlocked.filter(|_| state.choices.passwords) {
+            let synced = std::mem::take(&mut unlocked.vault.synced);
+            // It can be left over from a sync that this Mac took part in before.
+            if unlocked.vault.synced_as == state.device {
+                tracked.extend(synced);
+            }
+        }
+        Ok(tracked)
+    }
+
+    /// Save what is tracked, each part where it belongs, and maybe settings.
+    fn save_sync(
+        &mut self,
+        state: &SyncState,
+        mut tracked: Items,
+        settings: Option<&Settings>,
+        unlocked: Option<&mut Unlocked>,
+    ) -> Result<(), LibraryError> {
+        let logins = tracked.extract_if(.., |item, _| item.kind == LOGIN).collect();
+        let vault = match unlocked {
+            Some(unlocked) => {
+                unlocked.vault.synced = logins;
+                unlocked.vault.synced_as = state.device.clone();
+                unlocked.vault.drop_old(self.now());
+                Some((unlocked.seal)(&unlocked.vault).map_err(LibraryError::Other)?)
+            },
+            None => None,
+        };
+        self.store().save_sync(state, &tracked, settings, vault.as_deref())
+    }
+
+    /// Fetch everything again if an earlier version skipped what this one knows, and track what it
+    /// did not.
+    pub(crate) fn learn_kinds(&mut self) {
+        let Some(mut state) = self.sync_state().filter(|state| state.kinds < KINDS) else {
+            return;
+        };
+        let tracked = self.tracked();
+        let Some(mut tracked) = self.noted(tracked) else {
+            return;
+        };
+        for wanted in Category::ALL.into_iter().filter(|wanted| state.choices.has(*wanted)) {
+            let mut all = Items::new();
+            track_category(&mut all, self.settings(), None, &state.device, wanted);
+            for (item, new) in all {
+                tracked.entry(item).or_insert(new);
+            }
+        }
+        (state.kinds, state.fetched, state.damaged) = (KINDS, 0, 0);
+        let saved = self.save_sync(&state, tracked, None, None);
         self.noted(saved);
+    }
+
+    /// Change the saved passwords, and track what is different.
+    pub fn change_vault(
+        &mut self,
+        mut unlocked: Unlocked,
+        change: impl FnOnce(&mut Vault),
+    ) -> Result<(), LibraryError> {
+        let before = logins::items(&unlocked.vault);
+        change(&mut unlocked.vault);
+        let after = logins::items(&unlocked.vault);
+        match self.sync_state().filter(|state| state.choices.passwords) {
+            Some(state) => {
+                let mut tracked = self.tracked_with(&state, Some(&mut unlocked))?;
+                track_changes(&mut tracked, &before, &after, &state, self.now());
+                self.save_sync(&state, tracked, None, Some(&mut unlocked))
+            },
+            None => {
+                unlocked.vault.synced.clear();
+                unlocked.vault.drop_old(self.now());
+                let sealed = (unlocked.seal)(&unlocked.vault).map_err(LibraryError::Other)?;
+                self.store().save_vault(&sealed)
+            },
+        }
     }
 
     /// Change something about the state, such as the session.
@@ -396,27 +532,34 @@ impl Library {
         }
     }
 
-    /// Take part in a sync. Nothing changes until the first fetch.
-    pub fn join(&mut self, state: SyncState) {
+    /// Take part in a sync. Nothing changes until the first fetch. To sync passwords, they have to
+    /// be unlocked.
+    pub fn join(&mut self, mut state: SyncState, mut unlocked: Option<Unlocked>) {
+        state.choices.passwords &= unlocked.is_some();
+        state.kinds = KINDS;
         let settings = self.settings().clone();
         let mut tracked = Items::new();
         for category in Category::ALL {
             if state.choices.has(category) {
-                track_category(&mut tracked, &settings, &state.device, category);
+                let vault = unlocked.as_ref().map(|unlocked| &unlocked.vault);
+                track_category(&mut tracked, &settings, vault, &state.device, category);
             }
         }
         let saved = self.store().set_value(BEFORE, &settings);
         self.noted(saved);
-        self.save_sync(&state, &tracked);
+        let saved = self.save_sync(&state, tracked, None, unlocked.as_mut());
+        self.noted(saved);
     }
 
-    /// Sync only what is chosen. What the account and this Mac have stays.
-    pub fn choose(&mut self, choices: Choices) {
+    /// Sync only what is chosen. What the account and this Mac have stays. To begin with passwords,
+    /// they have to be unlocked.
+    pub fn choose(&mut self, mut choices: Choices, mut unlocked: Option<Unlocked>) {
         let Some(mut state) = self.sync_state() else {
             return;
         };
+        choices.passwords &= unlocked.is_some() || state.choices.passwords;
         let settings = self.settings().clone();
-        let tracked = self.tracked();
+        let tracked = self.tracked_with(&state, unlocked.as_mut());
         let Some(mut tracked) = self.noted(tracked) else {
             return;
         };
@@ -424,7 +567,8 @@ impl Library {
             match (state.choices.has(wanted), choices.has(wanted)) {
                 (true, false) => tracked.retain(|item, _| category(item) != Some(wanted)),
                 (false, true) => {
-                    track_category(&mut tracked, &settings, &state.device, wanted);
+                    let vault = unlocked.as_ref().map(|unlocked| &unlocked.vault);
+                    track_category(&mut tracked, &settings, vault, &state.device, wanted);
                     state.fetched = 0;
                     state.damaged = 0;
                 },
@@ -432,7 +576,8 @@ impl Library {
             }
         }
         state.choices = choices;
-        self.save_sync(&state, &tracked);
+        let saved = self.save_sync(&state, tracked, None, unlocked.as_mut());
+        self.noted(saved);
     }
 
     /// Take no part in the sync any more. Settings stay as they are.
@@ -472,30 +617,37 @@ impl Library {
     }
 
     /// Go on with a server that went back in time, and send it everything that this Mac has.
-    pub fn accept_older_server(&mut self) {
+    pub fn accept_older_server(&mut self, mut unlocked: Option<Unlocked>) {
         let Some(mut state) = self.sync_state() else {
             return;
         };
         (state.fetched, state.highest, state.damaged) = (0, 0, 0);
-        let tracked = self.tracked();
+        let tracked = self.tracked_with(&state, unlocked.as_mut());
         let Some(mut tracked) = self.noted(tracked) else {
             return;
         };
         for ours in tracked.values_mut() {
             (ours.based_on, ours.is_changed) = (0, true);
         }
-        self.save_sync(&state, &tracked);
+        let saved = self.save_sync(&state, tracked, None, unlocked.as_mut());
+        self.noted(saved);
     }
 
-    /// Take in what was fetched. Returns what to send.
-    pub fn receive(&mut self, fetched: Fetched) -> Result<Vec<Change>, LibraryError> {
+    /// Take in what was fetched. Returns what to send. If passwords are synced, they have to be
+    /// unlocked, or nothing happens.
+    pub fn receive(
+        &mut self,
+        fetched: Fetched,
+        mut unlocked: Option<Unlocked>,
+    ) -> Result<Vec<Change>, LibraryError> {
         // If more was chosen meanwhile, everything has to be fetched again. Until then nothing is
         // sent, as the account may have the same themes.
-        let Some(mut state) = self.sync_state().filter(|state| state.fetched == fetched.after)
-        else {
+        let Some(mut state) = self.sync_state().filter(|state| {
+            state.fetched == fetched.after && (unlocked.is_some() || !state.choices.passwords)
+        }) else {
             return Ok(Vec::new());
         };
-        let mut tracked = self.tracked()?;
+        let mut tracked = self.tracked_with(&state, unlocked.as_mut())?;
         for ours in tracked.values_mut().filter(|ours| ours.is_changed) {
             ours.edit.time = correct_time(ours.edit.time, fetched.server_time);
         }
@@ -514,16 +666,25 @@ impl Library {
         state.fetched = fetched.revision;
         state.highest = state.highest.max(fetched.revision);
         state.damaged += fetched.damaged;
-        self.apply(&state, &tracked);
-        Ok(changes(&tracked))
+        let changes = changes(&tracked);
+        let saved = self.apply(&state, tracked, unlocked.as_mut());
+        // What could not be saved is fetched again next time.
+        Ok(self.noted(saved).map(|()| changes).unwrap_or_default())
     }
 
     /// Note what became of the changes that were sent. Returns what is still to send.
-    pub fn sent(&mut self, sent: SentChanges) -> Result<Vec<Change>, LibraryError> {
-        let Some(mut state) = self.sync_state() else {
+    pub fn sent(
+        &mut self,
+        sent: SentChanges,
+        mut unlocked: Option<Unlocked>,
+    ) -> Result<Vec<Change>, LibraryError> {
+        let Some(mut state) = self
+            .sync_state()
+            .filter(|state| unlocked.is_some() || !state.choices.passwords)
+        else {
             return Ok(Vec::new());
         };
-        let mut tracked = self.tracked()?;
+        let mut tracked = self.tracked_with(&state, unlocked.as_mut())?;
         for (item, time, revision) in sent.stored {
             state.highest = state.highest.max(revision);
             if let Some(ours) = tracked.get_mut(&item) {
@@ -546,18 +707,30 @@ impl Library {
                 },
             }
         }
-        self.apply(&state, &tracked);
         let mut changes = changes(&tracked);
         changes.retain(|change| {
             // What was chosen meanwhile waits until it was fetched.
             let is_from_joining = tracked.get(&change.item).is_some_and(Tracked::is_from_joining);
             !is_from_joining && !sent.damaged.contains(&change.item)
         });
-        Ok(changes)
+        let saved = self.apply(&state, tracked, unlocked.as_mut());
+        // What could not be saved is fetched again next time.
+        Ok(self.noted(saved).map(|()| changes).unwrap_or_default())
     }
 
-    /// Save what is tracked, and set the settings to it.
-    fn apply(&mut self, state: &SyncState, tracked: &Items) {
+    /// Save what is tracked, and set the settings and saved logins to it.
+    fn apply(
+        &mut self,
+        state: &SyncState,
+        tracked: Items,
+        mut unlocked: Option<&mut Unlocked>,
+    ) -> Result<(), LibraryError> {
+        if let Some(unlocked) = unlocked.as_deref_mut().filter(|_| state.choices.passwords) {
+            let all = tracked
+                .iter()
+                .map(|(item, tracked)| (item, tracked.edit.value.as_ref()));
+            logins::apply(&mut unlocked.vault, all, self.now());
+        }
         let all: BTreeMap<Item, Value> = tracked
             .iter()
             .filter_map(|(item, tracked)| Some((item.clone(), tracked.edit.value.clone()?)))
@@ -568,11 +741,11 @@ impl Library {
                 apply(&mut settings, &all, category);
             }
         }
-        let saved = self.store().save_sync(state, tracked, Some(&settings));
-        self.noted(saved);
+        self.save_sync(state, tracked, Some(&settings), unlocked)?;
         if settings != *self.settings() {
             self.replace_settings(settings);
         }
+        Ok(())
     }
 
     /// Track the difference between the settings and new ones, if this library syncs. Returns
@@ -580,17 +753,6 @@ impl Library {
     pub(crate) fn track(&mut self, settings: &Settings) -> Option<(SyncState, Items)> {
         let state = self.sync_state()?;
         let (before, after) = (items(self.settings()), items(settings));
-        let changed: Vec<_> = before
-            .keys()
-            .chain(after.keys())
-            .filter(|item| before.get(item) != after.get(item))
-            .filter(|item| category(item).is_some_and(|category| state.choices.has(category)))
-            .cloned()
-            .collect();
-        if changed.is_empty() {
-            return None;
-        }
-        let now = self.now();
         let mut tracked = match self.tracked() {
             Ok(tracked) => tracked,
             Err(error) => {
@@ -598,20 +760,8 @@ impl Library {
                 return None;
             },
         };
-        for item in changed {
-            let last = tracked.get(&item);
-            let edit = Edit {
-                // Later than what it replaces, even if this Mac's clock is slow.
-                time: last.map_or(now, |last| now.max(last.edit.time + 1)),
-                device: state.device.clone(),
-                value: after.get(&item).cloned(),
-            };
-            let new = Tracked {
-                edit,
-                based_on: last.map_or(0, |last| last.based_on),
-                is_changed: true,
-            };
-            tracked.insert(item, new);
+        if !track_changes(&mut tracked, &before, &after, &state, self.now()) {
+            return None;
         }
         Some((state, tracked))
     }
@@ -624,9 +774,11 @@ mod tests {
 
     use super::*;
     use crate::Settings;
+    use crate::logins::SavedLogin;
     use crate::sync::keys::PasswordWrap;
     use crate::sync::server::memory::{MemoryServer, USER};
     use crate::theme::{Colors, Rgb};
+    use crate::vault::{self, StoredLogin};
 
     const DAY: i64 = 24 * 60 * 60 * 1000;
     const START: i64 = 1_800_000_000_000;
@@ -639,6 +791,22 @@ mod tests {
                 let mixed = next.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_be_bytes();
                 chunk.copy_from_slice(&mixed[..chunk.len()]);
             }
+        }
+    }
+
+    fn login(host: &str, password: &str) -> StoredLogin {
+        StoredLogin {
+            host: host.to_owned(),
+            username: "ana".to_owned(),
+            password: password.to_owned(),
+        }
+    }
+
+    /// Everything switched on.
+    fn everything() -> Choices {
+        Choices {
+            passwords: true,
+            ..Default::default()
         }
     }
 
@@ -702,14 +870,76 @@ mod tests {
                 };
                 self.server.create(&keys).unwrap();
             }
-            self.library.join(SyncState {
+            let state = SyncState {
                 user: USER.to_owned(),
                 email: "ana@example.com".to_owned(),
                 device: self.device.clone(),
                 generation: 1,
                 choices,
                 ..Default::default()
-            });
+            };
+            let unlocked = self.unlocked();
+            self.library.join(state, unlocked);
+        }
+
+        /// The passwords, sealed with a key that all pretend Macs have.
+        fn unlocked(&self) -> Option<Unlocked<'static>> {
+            let (sealed, _) = self.library.store().sealed_vault().unwrap();
+            Some(Unlocked {
+                vault: sealed.map_or_else(Vault::default, |sealed| {
+                    vault::open(&[9; 32], &sealed).unwrap()
+                }),
+                seal: &|vault| {
+                    let mut nonce = [0; 12];
+                    random()(&mut nonce);
+                    Ok(vault::seal(&[9; 32], &nonce, vault))
+                },
+            })
+        }
+
+        fn vault(&self) -> Vault {
+            self.unlocked().unwrap().vault
+        }
+
+        fn receive(&mut self, fetched: Fetched) -> Result<Vec<Change>, LibraryError> {
+            let unlocked = self.unlocked();
+            self.library.receive(fetched, unlocked)
+        }
+
+        fn sent(&mut self, sent: SentChanges) -> Result<Vec<Change>, LibraryError> {
+            let unlocked = self.unlocked();
+            self.library.sent(sent, unlocked)
+        }
+
+        fn choose(&mut self, choices: Choices) {
+            let unlocked = self.unlocked();
+            self.library.choose(choices, unlocked);
+        }
+
+        fn accept_older_server(&mut self) {
+            let unlocked = self.unlocked();
+            self.library.accept_older_server(unlocked);
+        }
+
+        fn change_vault(&mut self, change: impl FnOnce(&mut Vault)) {
+            self.tick();
+            let unlocked = self.unlocked().unwrap();
+            self.library.change_vault(unlocked, change).unwrap();
+        }
+
+        fn keep(&mut self, host: &str, password: &str) {
+            self.change_vault(|vault| vault.put(login(host, password)));
+        }
+
+        fn passwords(&self) -> Vec<(String, String)> {
+            let vault = self.vault();
+            let mut all: Vec<_> = vault
+                .logins
+                .into_iter()
+                .map(|login| (login.host, login.password))
+                .collect();
+            all.sort();
+            all
         }
 
         fn joined(server: &MemoryServer, device: &str) -> TestMac {
@@ -723,13 +953,13 @@ mod tests {
             self.tick();
             let state = self.library.sync_state().unwrap();
             let fetched = fetch(&self.server, &self.key, &state)?;
-            let mut changes = self.library.receive(fetched).unwrap();
+            let mut changes = self.receive(fetched).unwrap();
             for _ in 0..3 {
                 if changes.is_empty() {
                     break;
                 }
                 let sent = send(&self.server, &self.key, &state.owner(), &changes, &mut random())?;
-                changes = self.library.sent(sent).unwrap();
+                changes = self.sent(sent).unwrap();
             }
             Ok(())
         }
@@ -879,12 +1109,12 @@ mod tests {
         let state = a.library.sync_state().unwrap();
         let fetched = fetch(&a.server, &a.key, &state).unwrap();
         a.change(|settings| settings.search_engine = "Google".to_owned());
-        let changes = a.library.receive(fetched).unwrap();
+        let changes = a.receive(fetched).unwrap();
         assert_eq!(a.engine(), "Google");
         assert_eq!(changes.len(), 1);
         let sent = send(&a.server, &a.key, &state.owner(), &changes, &mut random()).unwrap();
         a.change(|settings| settings.search_engine = "Kagi".to_owned());
-        let changes = a.library.sent(sent).unwrap();
+        let changes = a.sent(sent).unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(a.engine(), "Kagi");
         b.sync().unwrap();
@@ -899,7 +1129,7 @@ mod tests {
         let (server, mut a, mut b) = pair();
         a.change(|settings| settings.search_engine = "Google".to_owned());
         let state = a.library.sync_state().unwrap();
-        let changes = a.library.receive(fetch(&a.server, &a.key, &state).unwrap()).unwrap();
+        let changes = a.receive(fetch(&a.server, &a.key, &state).unwrap()).unwrap();
         // Stored, but this Mac never hears about it.
         send(&a.server, &a.key, &state.owner(), &changes, &mut random()).unwrap();
         a.sync().unwrap();
@@ -996,7 +1226,7 @@ mod tests {
         assert_eq!(b.library.settings().ad_blocker_off_sites, ["b.org"]);
         assert_eq!(b.themes(), ["Night"]);
 
-        b.library.choose(Choices::default());
+        b.choose(Choices::default());
         b.sync().unwrap();
         a.sync().unwrap();
         for mac in [&a, &b] {
@@ -1006,7 +1236,7 @@ mod tests {
         }
 
         // Switching off keeps what is there, on this Mac and on the other.
-        b.library.choose(Choices {
+        b.choose(Choices {
             themes: false,
             ..Default::default()
         });
@@ -1042,8 +1272,8 @@ mod tests {
         let (mut a, mut b) = pair_without_themes_on_b();
         let state = b.library.sync_state().unwrap();
         let fetched = fetch(&b.server, &b.key, &state).unwrap();
-        b.library.choose(Choices::default());
-        let changes = b.library.receive(fetched).unwrap();
+        b.choose(Choices::default());
+        let changes = b.receive(fetched).unwrap();
         // Sending the themes before the account's are known would double them.
         assert_eq!(changes.len(), 0);
         b.sync().unwrap();
@@ -1057,10 +1287,10 @@ mod tests {
         let (mut a, mut b) = pair_without_themes_on_b();
         b.change(|settings| settings.search_engine = "Google".to_owned());
         let state = b.library.sync_state().unwrap();
-        let changes = b.library.receive(fetch(&b.server, &b.key, &state).unwrap()).unwrap();
+        let changes = b.receive(fetch(&b.server, &b.key, &state).unwrap()).unwrap();
         let sent = send(&b.server, &b.key, &state.owner(), &changes, &mut random()).unwrap();
-        b.library.choose(Choices::default());
-        assert_eq!(b.library.sent(sent).unwrap().len(), 0);
+        b.choose(Choices::default());
+        assert_eq!(b.sent(sent).unwrap().len(), 0);
         b.sync().unwrap();
         a.sync().unwrap();
         assert_eq!((a.themes(), b.themes()), (vec!["Night", "Dusk"], vec!["Night", "Dusk"]));
@@ -1080,13 +1310,13 @@ mod tests {
         let state = a.library.sync_state().unwrap();
         let settings = a.library.settings().clone();
         let fetched = fetch(&server, &a.key, &state).unwrap();
-        assert!(a.library.receive(fetched).is_err());
-        assert!(a.library.sent(SentChanges::default()).is_err());
-        a.library.choose(Choices {
+        assert!(a.receive(fetched).is_err());
+        assert!(a.sent(SentChanges::default()).is_err());
+        a.choose(Choices {
             sites: false,
             ..Default::default()
         });
-        a.library.accept_older_server();
+        a.accept_older_server();
         assert_eq!(*a.library.settings(), settings);
         assert_eq!(a.library.sync_state(), Some(state));
         // Settings can still be changed.
@@ -1106,9 +1336,11 @@ mod tests {
         *server.0.lock().unwrap() = old;
         a.change(|settings| settings.search_engine = "Google".to_owned());
         assert_eq!(a.sync(), Err(Stop::OlderServer));
-        assert_eq!(server.0.lock().unwrap().records.len(), items(&Settings::default()).len());
+        let all = items(&Settings::default());
+        let chosen = all.keys().filter(|item| Choices::default().has(category(item).unwrap()));
+        assert_eq!(server.0.lock().unwrap().records.len(), chosen.count());
         // Sending what this Mac has puts everything back.
-        a.library.accept_older_server();
+        a.accept_older_server();
         a.sync().unwrap();
         let mut c = TestMac::joined(&server, "c");
         c.sync().unwrap();
@@ -1142,6 +1374,28 @@ mod tests {
         a.sync().unwrap();
         assert_eq!((a.engine(), b.engine()), ("Google", "Google"));
         assert_eq!(b.themes(), ["Night"]);
+    }
+
+    #[test]
+    fn notices_that_somebody_started_over() {
+        for changes in [0, 9] {
+            let (server, mut a, mut b) = pair();
+            a.save_theme("Night", 1);
+            a.sync().unwrap();
+            // The new account has a key of its own, and counts from the beginning.
+            server.0.lock().unwrap().account = None;
+            server.0.lock().unwrap().records.clear();
+            b.library.leave();
+            b.key = SyncKey::from_bytes([8; 32]);
+            b.join(Choices::default());
+            b.sync().unwrap();
+            for page in 0..changes {
+                b.change(|settings| settings.awake_pages = page);
+                b.save_theme(&format!("Theme {page}"), page as u8);
+                b.sync().unwrap();
+            }
+            assert_eq!(a.sync(), Err(Stop::NewKeys), "{changes}");
+        }
     }
 
     #[test]
@@ -1223,6 +1477,207 @@ mod tests {
         assert_eq!(TestMac::joined(&server, "b").engine(), "Google");
     }
 
+    /// Two Macs that sync everything, also passwords.
+    fn pair_with_passwords() -> (MemoryServer, TestMac, TestMac) {
+        let server = MemoryServer::default();
+        let macs = ["a", "b"].map(|device| {
+            let mut mac = TestMac::new(&server, device);
+            mac.join(everything());
+            mac.sync().unwrap();
+            mac
+        });
+        let [a, b] = macs;
+        (server, a, b)
+    }
+
+    fn owned(logins: &[(&str, &str)]) -> Vec<(String, String)> {
+        logins
+            .iter()
+            .map(|(host, password)| ((*host).to_owned(), (*password).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn passwords_reach_other_macs() {
+        let (_, mut a, mut b) = pair_with_passwords();
+        a.keep("a.org", "one");
+        b.keep("b.org", "two");
+        a.change(|settings| settings.never_save_passwords.push("c.org".to_owned()));
+        for _ in 0..2 {
+            a.sync().unwrap();
+            b.sync().unwrap();
+        }
+        assert_eq!(a.passwords(), owned(&[("a.org", "one"), ("b.org", "two")]));
+        assert_eq!(b.passwords(), a.passwords());
+        assert_eq!(b.library.settings().never_save_passwords, ["c.org"]);
+        // Nothing was replaced, so nothing earlier is kept.
+        assert!(a.vault().earlier.is_empty() && b.vault().earlier.is_empty());
+    }
+
+    #[test]
+    fn passwords_are_never_written_down_unsealed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library");
+        let server = MemoryServer::default();
+        let mut a = TestMac::new(&server, "a");
+        a.library = Library::open(&path).unwrap();
+        let listed = [SavedLogin {
+            host: "listed-site.org".to_owned(),
+            username: "listed-name".to_owned(),
+        }];
+        a.library.store().set_value("logins", &listed).unwrap();
+        a.change_vault(|vault| vault.add_listed(listed.to_vec()));
+        a.join(everything());
+        a.keep("secret-site.org", "first-secret");
+        a.sync().unwrap();
+        a.keep("secret-site.org", "second-secret");
+        a.sync().unwrap();
+        let mut b = TestMac::new(&server, "b");
+        b.join(everything());
+        b.sync().unwrap();
+        assert_eq!(b.passwords(), owned(&[("secret-site.org", "second-secret")]));
+        assert_eq!(a.vault().missing, listed);
+        drop(a);
+        for file in std::fs::read_dir(directory.path()).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            for secret in ["first-secret", "second-secret", "secret-site", "listed-"] {
+                let has_it = bytes.windows(secret.len()).any(|part| part == secret.as_bytes());
+                assert!(!has_it, "{secret}");
+            }
+        }
+        for record in server.0.lock().unwrap().records.values() {
+            assert!(!record.sealed.contains("secret"));
+        }
+    }
+
+    #[test]
+    fn replaced_and_deleted_passwords_are_kept_for_a_while() {
+        let (_, mut a, mut b) = pair_with_passwords();
+        a.keep("a.org", "one");
+        a.keep("b.org", "two");
+        a.sync().unwrap();
+        b.sync().unwrap();
+        a.keep("a.org", "new");
+        a.change_vault(|vault| vault.forget("b.org", "ana"));
+        a.sync().unwrap();
+        b.sync().unwrap();
+        assert_eq!(b.passwords(), owned(&[("a.org", "new")]));
+        let earlier: Vec<_> = b.vault().earlier.into_iter().map(|earlier| earlier.login).collect();
+        assert_eq!(earlier, [login("a.org", "one"), login("b.org", "two")]);
+        // Whoever changed it knew what they did.
+        assert!(a.vault().earlier.is_empty());
+        // Taking one back is a change like any other, and it is no longer an earlier one.
+        b.keep("b.org", "two");
+        b.sync().unwrap();
+        a.sync().unwrap();
+        assert_eq!(a.passwords(), owned(&[("a.org", "new"), ("b.org", "two")]));
+        b.server.0.lock().unwrap().now += 31 * DAY;
+        b.keep("c.org", "three");
+        assert!(b.vault().earlier.is_empty());
+    }
+
+    #[test]
+    fn the_account_wins_when_a_mac_joins_with_passwords() {
+        let (server, mut a, _) = pair_with_passwords();
+        a.keep("a.org", "account");
+        a.sync().unwrap();
+        let mut c = TestMac::new(&server, "c");
+        c.keep("a.org", "mine");
+        c.keep("c.org", "only here");
+        c.join(everything());
+        c.sync().unwrap();
+        a.sync().unwrap();
+        assert_eq!(c.passwords(), owned(&[("a.org", "account"), ("c.org", "only here")]));
+        assert_eq!(a.passwords(), c.passwords());
+        assert_eq!(c.vault().earlier[0].login, login("a.org", "mine"));
+    }
+
+    #[test]
+    fn passwords_stay_here_until_they_are_chosen() {
+        let (server, mut a, mut b) = pair();
+        a.keep("a.org", "one");
+        a.sync().unwrap();
+        let count = server.0.lock().unwrap().records.len();
+        a.choose(everything());
+        a.sync().unwrap();
+        assert!(server.0.lock().unwrap().records.len() > count);
+        b.sync().unwrap();
+        assert!(b.passwords().is_empty());
+        b.choose(everything());
+        b.sync().unwrap();
+        assert_eq!(b.passwords(), owned(&[("a.org", "one")]));
+        // Switched off, a deletion stays on this Mac, and switching it on brings the login back.
+        b.choose(Choices::default());
+        b.change_vault(|vault| vault.forget("a.org", "ana"));
+        b.sync().unwrap();
+        a.sync().unwrap();
+        assert_eq!(a.passwords(), owned(&[("a.org", "one")]));
+        b.choose(everything());
+        b.sync().unwrap();
+        assert_eq!(b.passwords(), a.passwords());
+    }
+
+    #[test]
+    fn locked_passwords_stop_the_sync_without_losing_anything() {
+        let (server, mut a, mut b) = pair_with_passwords();
+        a.keep("a.org", "one");
+        a.sync().unwrap();
+        let state = b.library.sync_state().unwrap();
+        let fetched = fetch(&server, &b.key, &state).unwrap();
+        assert!(b.library.receive(fetched, None).unwrap().is_empty());
+        assert_eq!(b.library.sync_state(), Some(state));
+        b.sync().unwrap();
+        assert_eq!(b.passwords(), owned(&[("a.org", "one")]));
+    }
+
+    #[test]
+    fn leaving_and_joining_again_forgets_what_was_tracked() {
+        let (_, mut a, mut b) = pair_with_passwords();
+        a.keep("a.org", "one");
+        a.sync().unwrap();
+        b.sync().unwrap();
+        b.library.leave();
+        b.change_vault(|vault| vault.forget("a.org", "ana"));
+        b.keep("b.org", "two");
+        b.device = "b2".to_owned();
+        b.join(everything());
+        b.sync().unwrap();
+        a.sync().unwrap();
+        // Somebody who joins gets everything, and does not delete what they lack.
+        assert_eq!(b.passwords(), owned(&[("a.org", "one"), ("b.org", "two")]));
+        assert_eq!(a.passwords(), b.passwords());
+    }
+
+    #[test]
+    fn an_update_gets_what_the_last_version_skipped() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library");
+        let server = MemoryServer::default();
+        let mut a = TestMac::joined(&server, "a");
+        a.change(|settings| settings.show_visualizer = false);
+        a.sync().unwrap();
+        let mut b = TestMac::new(&server, "b");
+        b.library = Library::open(&path).unwrap();
+        b.join(Choices::default());
+        b.sync().unwrap();
+        // As if the version before did not know this setting: it has the record behind it, does
+        // not track it, and shows the default.
+        b.library.store().execute_for_test("DELETE FROM sync_items WHERE id = 'show_visualizer'");
+        let mut settings = b.library.settings().clone();
+        settings.show_visualizer = true;
+        b.library.store().set_value("settings", &settings).unwrap();
+        b.library.change_sync_state(|state| state.kinds = 0);
+        b.library = Library::in_memory().unwrap();
+        b.library = Library::open(&path).unwrap();
+        assert_eq!(b.library.sync_state().unwrap().fetched, 0);
+        b.sync().unwrap();
+        assert!(!b.library.settings().show_visualizer);
+        // That happens only once.
+        b.library = Library::in_memory().unwrap();
+        b.library = Library::open(&path).unwrap();
+        assert_ne!(b.library.sync_state().unwrap().fetched, 0);
+    }
+
     #[derive(Clone, Debug)]
     enum Step {
         Engine(u8),
@@ -1234,13 +1689,15 @@ mod tests {
         Delete(u8),
         Pick(u8),
         Clock(i8),
+        Password(u8, u8),
+        Forget(u8),
         Sync,
     }
 
     impl Arbitrary for Step {
         fn arbitrary(g: &mut Gen) -> Self {
             let (a, b) = (u8::arbitrary(g), u8::arbitrary(g) % 4);
-            match a % 13 {
+            match a % 16 {
                 0 => Step::Engine(b),
                 1 => Step::Site(b),
                 2 => Step::RemoveSite(b),
@@ -1250,6 +1707,8 @@ mod tests {
                 7 => Step::Delete(b),
                 8 => Step::Pick(b),
                 9 => Step::Clock(i8::arbitrary(g)),
+                10 | 11 => Step::Password(b, a),
+                12 => Step::Forget(b),
                 _ => Step::Sync,
             }
         }
@@ -1263,7 +1722,7 @@ mod tests {
             let mut macs = ["a", "b", "c"].map(|device| TestMac::new(&server, device));
             for (mac, is_joined) in macs.iter_mut().zip(joined) {
                 if is_joined {
-                    mac.join(Choices::default());
+                    mac.join(everything());
                 }
             }
             let mut deleted = std::collections::BTreeSet::new();
@@ -1317,16 +1776,22 @@ mod tests {
                         }
                     },
                     Step::Clock(days) => mac.off = i64::from(days) * DAY / 8,
+                    Step::Password(site, password) => {
+                        mac.keep(&format!("{site}.org"), &password.to_string());
+                    },
+                    Step::Forget(site) => mac.change_vault(|vault| {
+                        vault.forget(&format!("{site}.org"), "ana");
+                    }),
                     Step::Sync => match mac.library.sync_state() {
                         Some(_) => mac.sync().unwrap(),
-                        None => mac.join(Choices::default()),
+                        None => mac.join(everything()),
                     },
                 }
             }
             for _ in 0..3 {
                 for mac in &mut macs {
                     if mac.library.sync_state().is_none() {
-                        mac.join(Choices::default());
+                        mac.join(everything());
                     }
                     mac.sync().unwrap();
                 }
@@ -1339,7 +1804,8 @@ mod tests {
                 .iter()
                 .map(|theme| theme.id.clone())
                 .collect();
-            a == b && b == c && made.difference(&deleted).all(|id| ids.contains(id))
+            let [one, two, three] = macs.each_ref().map(TestMac::passwords);
+            one == two && two == three && a == b && b == c && made.difference(&deleted).all(|id| ids.contains(id))
         }
     }
 }

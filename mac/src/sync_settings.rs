@@ -23,6 +23,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDate, NSDateFormatter, NSDateFormatterStyle, NSPoint, NSSize};
 
+use zeroize::Zeroizing;
 use crate::app::App;
 use crate::auth::authenticate;
 use crate::run_loop::defer;
@@ -97,6 +98,7 @@ thread_local! {
                 themes: true,
                 shortcuts: true,
                 sites: true,
+                passwords: false,
             },
             code_sent: None,
             has_joined: false,
@@ -131,6 +133,10 @@ fn step(app: &App) -> Step {
 /// Show another step.
 fn go(app: &App, step: Step) {
     with(|state| {
+        // Whoever logs in next chooses for themselves, above all about passwords.
+        if matches!(step, Step::Email | Step::Overview) {
+            state.choices = Choices::default();
+        }
         state.step = step;
         state.visit += 1;
         state.is_busy = false;
@@ -172,6 +178,7 @@ pub fn closed() {
         state.is_busy = false;
         state.shown = None;
         state.email.clear();
+        state.choices = Choices::default();
         std::mem::take(&mut state.has_joined)
     });
     sync::cancel();
@@ -315,8 +322,8 @@ fn typed(index: usize) -> String {
 }
 
 /// The new password in the two fields, or a line about what is wrong with it.
-fn new_password(app: &App) -> Option<String> {
-    let (password, again) = (typed(0), typed(1));
+fn new_password(app: &App) -> Option<Zeroizing<String>> {
+    let (password, again) = (Zeroizing::new(typed(0)), Zeroizing::new(typed(1)));
     let email = match sync::email(app) {
         Some(email) => email,
         None => with(|state| state.email.clone()),
@@ -370,7 +377,7 @@ fn go_on(app: &App) {
             go(app, Step::Overview);
         },
         Step::Unlock => {
-            let password = typed(0);
+            let password = Zeroizing::new(typed(0));
             if password.is_empty() {
                 show_problem("Type your sync password.");
             } else if let Some(waiting) = wait() {
@@ -531,7 +538,7 @@ impl Builder {
             .setFrameOrigin(NSPoint::new(left, self.top - 37.0));
     }
 
-    /// The four switches with what they are about.
+    /// The switches with what they are about.
     fn switches(&mut self, choices: Choices, change: fn(&App, Category, bool)) {
         for category in Category::ALL {
             let (title, about) = match category {
@@ -539,12 +546,13 @@ impl Builder {
                 Category::Themes => ("Themes", "Chosen theme, your saved themes, transparency"),
                 Category::Shortcuts => ("Shortcuts", "Keyboard shortcuts you changed"),
                 Category::Sites => ("Site lists", "Sites with their own link or ad blocker rules"),
+                Category::Passwords => ("Passwords", "Saved logins, and how they are saved"),
             };
             let button = ui::text_button(title, self.view.mtm(), move |sender| {
                 let is_on = sender
                     .downcast_ref::<NSButton>()
                     .is_some_and(|button| button.state() == NSControlStateValueOn);
-                defer(move |app| change(app, category, is_on));
+                defer(move |app| switch(app, category, is_on, change));
             });
             button.setButtonType(NSButtonType::Switch);
             button.setFont(Some(&ui::font(13.0, 0.0)));
@@ -556,7 +564,7 @@ impl Builder {
             self.view.addSubview(&button);
             let label = ui::label(about, 12.0, self.view.mtm());
             label.setTextColor(Some(&crate::theme::secondary()));
-            label.setFrame(rect(LEFT + 126.0, self.top + 2.0, INNER - 2.0 * LEFT - 126.0, 16.0));
+            label.setFrame(rect(LEFT + 126.0, self.top + 2.0, INNER - 2.0 * LEFT - 126.0, 18.0));
             self.view.addSubview(&label);
             self.top += 28.0;
         }
@@ -612,6 +620,28 @@ impl Builder {
     }
 }
 
+/// Switch something on or off. Whoever knows the sync password gets the passwords of this Mac when
+/// they are switched on, so that takes its owner.
+fn switch(app: &App, category: Category, is_on: bool, change: fn(&App, Category, bool)) {
+    if category != Category::Passwords || !is_on {
+        change(app, category, is_on);
+        return;
+    }
+    let visit = with(|state| state.visit);
+    authenticate("sync your saved passwords", move |is_owner| {
+        defer(move |app| {
+            if with(|state| state.visit) != visit {
+                return;
+            }
+            match is_owner {
+                true => change(app, category, true),
+                // The switch goes back.
+                false => settings::refresh_tab(app, SYNC),
+            }
+        });
+    });
+}
+
 /// What the Sync tab shows.
 pub fn page(app: &App) -> Page {
     let mut page = Builder {
@@ -624,6 +654,7 @@ pub fn page(app: &App) -> Page {
         Step::Email => {
             page.title("Keep settings and themes the same on all your Macs");
             page.line("Encrypted on this Mac before they are sent. We can't read them.");
+            page.line("You choose what to sync, and can add your saved passwords.");
             page.line("Sync is a beta.");
             page.top += 14.0;
             let known = sync::email(app);
@@ -806,7 +837,7 @@ fn write_private(path: &str, text: &str) -> std::io::Result<()> {
     file.write_all(text.as_bytes())
 }
 
-fn date(time: i64) -> String {
+pub fn date(time: i64) -> String {
     let date = NSDate::dateWithTimeIntervalSince1970(time as f64 / 1000.0);
     NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(
         &date,
@@ -935,7 +966,7 @@ fn status_line(status: Status) -> (String, Option<&'static str>) {
         Status::Unreachable => ("Can't reach sync", Some("Try Again")),
         Status::Full => ("Sync is full", Some("Try Again")),
         Status::LogInAgain => ("Log in again. Your changes wait on this Mac.", Some("Log In")),
-        Status::Locked => ("macOS did not give T-Shirt its sync key.", Some("Unlock Sync")),
+        Status::Locked => ("macOS did not give T-Shirt its keys.", Some("Unlock Sync")),
         Status::NewPassword => (
             "Enter your new sync password. Your changes wait on this Mac.",
             Some("Log In"),
@@ -958,8 +989,8 @@ fn status_button(app: &App) {
         Status::OlderServer => confirm(
             app,
             "Send what this Mac has?",
-            "The server lost some of the latest changes. This Mac sends its settings and themes \
-             again, and your other Macs get them.",
+            "The server lost some of the latest changes. This Mac sends what it has again, and \
+             your other Macs get it.",
             "Send",
             sync::send_this_macs_data,
         ),
@@ -1039,6 +1070,9 @@ fn overview(app: &App, mut page: Builder) -> Page {
     if with(|state| state.has_joined) {
         page.top += 12.0;
         page.line("This Mac now has the settings of your account. It can go back to its own.");
+        if sync::choices(app).passwords {
+            page.line("Saved passwords stay as they are now.");
+        }
         page.top += 2.0;
         page.button("Undo", LEFT, 90.0, |app| {
             with(|state| state.has_joined = false);
@@ -1066,7 +1100,10 @@ fn overview(app: &App, mut page: Builder) -> Page {
     page.switches(sync::choices(app), |app, category, is_on| {
         let mut choices = sync::choices(app);
         choices.set(category, is_on);
-        sync::choose(app, choices);
+        if let Err(problem) = sync::choose(app, choices) {
+            settings::refresh_tab(app, SYNC);
+            show_problem(describe(problem, Step::Overview));
+        }
     });
     page.top += 14.0;
     let right = LEFT + 208.0;
@@ -1097,7 +1134,7 @@ fn overview(app: &App, mut page: Builder) -> Page {
             app,
             "Delete your sync account?",
             "Everything on the server is deleted at once, and this can't be undone. Your Macs keep \
-             their settings and themes, and stop syncing.",
+             what they have, and stop syncing.",
             "Delete Account",
             |_| {
                 owner_only("delete your sync account", |app| {
