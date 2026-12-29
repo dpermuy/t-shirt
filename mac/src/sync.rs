@@ -246,13 +246,9 @@ pub fn now() -> i64 {
         .map_or(0, |time| time.as_millis() as i64)
 }
 
-/// Whether people can see that there is a sync. During the preview, only its own server's team
-/// can get a code to log in, so everyone else would only be confused.
+/// Whether this build has a server to sync with.
 pub fn is_available() -> bool {
-    let is_shown = cfg!(feature = "automation") ||
-        objc2_foundation::NSUserDefaults::standardUserDefaults()
-            .boolForKey(objc2_foundation::ns_string!("SyncPreview"));
-    is_shown && network::project().is_some()
+    network::project().is_some()
 }
 
 pub fn status() -> Status {

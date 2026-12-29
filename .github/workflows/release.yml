@@ -78,6 +78,8 @@ jobs:
           zip="T-Shirt-${tag}-arm64.zip"
           ditto -c -k --keepParent target/release/T-Shirt.app "${zip}"
           shasum -a 256 "${zip}" > "${zip}.sha256"
+          # The website links to this name, which is the same in every release.
+          cp "${zip}" T-Shirt.zip
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
           echo "zip=${zip}" >> "${GITHUB_OUTPUT}"
 
@@ -103,7 +105,7 @@ jobs:
           time macOS refuses to open it: open System Settings, then Privacy & Security, and choose
           Open Anyway.
           EOF
-          gh release create "${TAG}" "${ZIP}" "${ZIP}.sha256" \
+          gh release create "${TAG}" "${ZIP}" "${ZIP}.sha256" T-Shirt.zip \
             --repo "${GITHUB_REPOSITORY}" \
             --target "${sha}" \
             --title "T-Shirt ${TAG}" \

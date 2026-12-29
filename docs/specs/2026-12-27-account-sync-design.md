@@ -42,11 +42,11 @@ Success: on a second Mac, logging in and typing one password brings over the set
 | Stage | What syncs | Who | Before it opens |
 |---|---|---|---|
 | 1 | Settings and themes | The owner's Macs, on Free | This design approved |
-| 2 | The same | Public beta, on Pro | The list under "Before strangers use it" |
-| 3 | Tees, notes, bookmarks | Built early, for the owner's Macs | Use on real Macs for a while |
-| 4 | Passwords | Built early, for the owner's Macs | For anyone else, an outside security review |
+| 2 | The same | Everyone, since 1.4.0 | The list under "Before strangers use it", which is not finished |
+| 3 | Tees, notes, bookmarks | Everyone, since 1.4.0 | Tried on the owner's Macs |
+| 4 | Passwords | Everyone, since 1.4.0 | An outside security review is still to come |
 
-This document covers all of them. Stages 3 and 4 were built before stage 2, while nobody else uses the sync, and are described under "Tees, notes and bookmarks" and "Passwords".
+This document covers all of them. Stages 3 and 4 were built before stage 2 and opened with it. They are described under "Tees, notes and bookmarks" and "Passwords".
 
 ## What people see
 
@@ -56,7 +56,7 @@ This document covers all of them. Stages 3 and 4 were built before stage 2, whil
 - **T-Shirt menu, Sync…:** below **Settings…**, opens that tab.
 - **The walkthrough of the first start:** one line on its first step, "Already use T-Shirt on another Mac? **Log In**".
 
-Nothing else mentions it. During stage 1 all three are hidden, unless the preview is switched on with `defaults write local.t-shirt.browser SyncPreview -bool YES`, because only the owner's address can get a code then.
+Nothing else mentions it. All three were hidden until version 1.4.0, which shows them to everyone.
 
 ### Turning it on
 
@@ -319,7 +319,7 @@ Each login is one record, named by its site and username, so the same login on t
 - **Without the vault's key, the sync stops.** If macOS does not give it out, nothing is fetched or sent, and the tab says so. macOS is not asked again until the person wants something with their passwords.
 - **Wiped from memory.** The sync password, keys and session tokens are wiped after use. The copies that macOS makes for text fields cannot be.
 
-This does not protect against a program that runs as the same person on an unlocked Mac, nor against a sync password that can be guessed. An outside review comes before anybody but the owner uses it.
+This does not protect against a program that runs as the same person on an unlocked Mac, nor against a sync password that can be guessed. An outside review has not happened yet.
 
 ## Calls made while writing this
 
