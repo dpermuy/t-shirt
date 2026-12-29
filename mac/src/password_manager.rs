@@ -24,8 +24,12 @@ use crate::ui::{self, LayoutView, rect};
 use crate::window::BrowserWindow;
 use crate::window::tools::{self, Tool, ToolKind};
 
-/// The width of the list.
+/// The width of the list when there is room.
 const LIST_WIDTH: f64 = 330.0;
+/// In a page narrower than this, the login shows below the list instead of beside it.
+const BESIDE: f64 = 560.0;
+/// With less width than this, buttons go below what they are about.
+const ROOM_FOR_BUTTONS: f64 = 330.0;
 /// Where the list begins, in line with the title of the page.
 const MARGIN: f64 = 32.0;
 const ROW_HEIGHT: f64 = 52.0;
@@ -53,6 +57,7 @@ struct Manager {
     window: Retained<NSWindow>,
     search: Retained<NSSearchField>,
     list: Retained<LayoutView>,
+    list_width: Cell<f64>,
     detail: Retained<LayoutView>,
     count: Retained<NSTextField>,
     entries: RefCell<Vec<Entry>>,
@@ -145,9 +150,17 @@ fn open(app: &App, browser: &Rc<BrowserWindow>) -> Tool {
     line.setBorderWidth(0.0);
     line.setFillColor(&crate::theme::separator());
     let detail = LayoutView::new(mtm);
-    // What the right side shows follows its width, except while something is typed into it.
-    detail.set_layout(|_| {
-        if let Some(manager) = manager() &&
+    let detail_scroll = NSScrollView::new(mtm);
+    detail_scroll.setHasVerticalScroller(true);
+    detail_scroll.setAutohidesScrollers(true);
+    detail_scroll.setDrawsBackground(false);
+    detail_scroll.setDocumentView(Some(&detail));
+    // What the login shows follows its width, except while something is typed into it.
+    let shown_width = Cell::new(0.0);
+    detail.set_layout(move |detail| {
+        let width = detail.frame().size.width;
+        if shown_width.replace(width) != width &&
+            let Some(manager) = manager() &&
             manager.mode.get() == Mode::Viewing
         {
             manager.show_detail();
@@ -162,7 +175,7 @@ fn open(app: &App, browser: &Rc<BrowserWindow>) -> Tool {
         &add,
         &import,
         &line,
-        &detail,
+        &detail_scroll,
     ] {
         content.addSubview(view);
     }
@@ -178,24 +191,36 @@ fn open(app: &App, browser: &Rc<BrowserWindow>) -> Tool {
         );
         content.set_layout(move |view| {
             let NSSize { width, height } = view.frame().size;
-            search.setFrame(rect(MARGIN, 12.0, LIST_WIDTH - 2.0 * MARGIN, 28.0));
-            scroll.setFrame(rect(0.0, 50.0, LIST_WIDTH, height - 50.0 - 44.0));
-            add.setFrame(rect(MARGIN, height - 40.0, 96.0, 28.0));
-            import.setFrame(rect(MARGIN + 100.0, height - 40.0, 84.0, 28.0));
-            count.setFrame(rect(
-                MARGIN + 188.0,
-                height - 34.0,
-                LIST_WIDTH - 2.0 * MARGIN - 188.0,
-                16.0,
-            ));
+            let is_beside = width >= BESIDE;
+            let (list_width, bottom) = match is_beside {
+                true => ((width * 0.42).round().min(LIST_WIDTH), height),
+                false => (width, (height * 0.42).round().max(150.0)),
+            };
+            search.setFrame(rect(MARGIN, 12.0, list_width - 2.0 * MARGIN, 28.0));
+            scroll.setFrame(rect(0.0, 50.0, list_width, (bottom - 50.0 - 44.0).max(0.0)));
+            add.setFrame(rect(MARGIN, bottom - 40.0, 96.0, 28.0));
+            import.setFrame(rect(MARGIN + 100.0, bottom - 40.0, 78.0, 28.0));
+            let room = list_width - 2.0 * MARGIN - 188.0;
+            count.setHidden(room < 70.0);
+            count.setFrame(rect(MARGIN + 188.0, bottom - 34.0, room.max(0.0), 16.0));
             count.setAlignment(objc2_app_kit::NSTextAlignment::Right);
-            line.setFrame(rect(LIST_WIDTH, 0.0, 1.0, height));
-            detail.setFrame(rect(
-                LIST_WIDTH + 1.0,
-                0.0,
-                width - LIST_WIDTH - 1.0,
-                height,
-            ));
+            let place = match is_beside {
+                true => {
+                    line.setFrame(rect(list_width, 0.0, 1.0, height));
+                    rect(list_width + 1.0, 0.0, width - list_width - 1.0, height)
+                },
+                false => {
+                    line.setFrame(rect(0.0, bottom, width, 1.0));
+                    rect(0.0, bottom + 1.0, width, (height - bottom - 1.0).max(0.0))
+                },
+            };
+            detail_scroll.setFrame(place);
+            detail.setFrameSize(NSSize::new(place.size.width, detail.frame().size.height));
+            if let Some(manager) = manager() &&
+                manager.list_width.replace(list_width) != list_width
+            {
+                manager.show_list();
+            }
         });
     }
 
@@ -203,6 +228,7 @@ fn open(app: &App, browser: &Rc<BrowserWindow>) -> Tool {
         window: browser.ns.clone(),
         search,
         list,
+        list_width: Cell::new(LIST_WIDTH),
         detail,
         count,
         entries: RefCell::default(),
@@ -315,6 +341,7 @@ impl Manager {
 
     fn show_list(&self) {
         let mtm = self.window.mtm();
+        let list_width = self.list_width.get();
         for view in self.list.subviews().iter() {
             view.removeFromSuperview();
         }
@@ -335,14 +362,14 @@ impl Manager {
                 fill.setFrame(rect(
                     MARGIN - 12.0,
                     top + 2.0,
-                    LIST_WIDTH - 2.0 * (MARGIN - 12.0),
+                    list_width - 2.0 * (MARGIN - 12.0),
                     ROW_HEIGHT - 4.0,
                 ));
                 self.list.addSubview(&fill);
             }
             let host = ui::label(&login.host, 13.0, mtm);
             host.setFont(Some(&ui::bold_font(13.0)));
-            host.setFrame(rect(MARGIN, top + 8.0, LIST_WIDTH - 2.0 * MARGIN - 20.0, 18.0));
+            host.setFrame(rect(MARGIN, top + 8.0, list_width - 2.0 * MARGIN - 20.0, 18.0));
             self.list.addSubview(&host);
             let username = match login.username.as_str() {
                 "" => "No username",
@@ -353,7 +380,7 @@ impl Manager {
             username.setFrame(rect(
                 MARGIN,
                 top + 27.0,
-                LIST_WIDTH - 2.0 * MARGIN - 20.0,
+                list_width - 2.0 * MARGIN - 20.0,
                 16.0,
             ));
             self.list.addSubview(&username);
@@ -361,7 +388,7 @@ impl Manager {
                 let warning = ui::label("!", 13.0, mtm);
                 warning.setFont(Some(&ui::bold_font(13.0)));
                 warning.setTextColor(Some(&NSColor::systemOrangeColor()));
-                warning.setFrame(rect(LIST_WIDTH - 36.0, top + 17.0, 14.0, 18.0));
+                warning.setFrame(rect(list_width - 36.0, top + 17.0, 14.0, 18.0));
                 self.list.addSubview(&warning);
             }
             let login = login.clone();
@@ -373,11 +400,11 @@ impl Manager {
             });
             button.setBordered(false);
             button.setTransparent(true);
-            button.setFrame(rect(0.0, top, LIST_WIDTH, ROW_HEIGHT));
+            button.setFrame(rect(0.0, top, list_width, ROW_HEIGHT));
             self.list.addSubview(&button);
         }
         let height = (visible.len() as f64 * ROW_HEIGHT).max(10.0);
-        self.list.setFrame(rect(0.0, 0.0, LIST_WIDTH, height));
+        self.list.setFrame(rect(0.0, 0.0, list_width, height));
         let total = entries.len();
         self.count
             .setStringValue(&ui::string(&match (visible.len(), total) {
@@ -387,14 +414,24 @@ impl Manager {
             }));
     }
 
+    /// Show the chosen login, or the fields for one, as tall as that needs.
     fn show_detail(&self) {
+        let height = self.fill_detail() + PADDING;
+        let width = self.detail.frame().size.width;
+        self.detail.setFrameSize(NSSize::new(width, height));
+    }
+
+    /// Returns where what it shows ends.
+    fn fill_detail(&self) -> f64 {
         let mtm = self.window.mtm();
         for view in self.detail.subviews().iter() {
             view.removeFromSuperview();
         }
         *self.fields.borrow_mut() = None;
-        let width = self.detail.frame().size.width.max(360.0);
+        let width = self.detail.frame().size.width.max(200.0);
         let inner = width - 2.0 * PADDING;
+        let is_tight = inner < ROOM_FOR_BUTTONS;
+        let small = ((inner - 8.0) / 2.0).min(90.0);
         let mode = self.mode.get();
         let entries = self.entries.borrow();
         let entry = self
@@ -456,8 +493,8 @@ impl Manager {
             top += 64.0;
             let password = make("Password", password, true, top, true);
             top += 76.0;
-            button("Save", PADDING, top, 90.0, Manager::save);
-            button("Cancel", PADDING + 98.0, top, 90.0, |manager| {
+            button("Save", PADDING, top, small, Manager::save);
+            button("Cancel", PADDING + small + 8.0, top, small, |manager| {
                 manager.mode.set(Mode::Viewing);
                 manager.show_detail();
             });
@@ -467,13 +504,13 @@ impl Manager {
             };
             self.window.makeFirstResponder(Some(first));
             *self.fields.borrow_mut() = Some([site, username, password]);
-            return;
+            return top + 30.0;
         }
         let Some(entry) = entry else {
             let empty = ui::label(
                 match entries.is_empty() {
                     true => "No saved passwords yet.",
-                    false => "Choose a login on the left.",
+                    false => "Choose a login.",
                 },
                 15.0,
                 mtm,
@@ -481,7 +518,7 @@ impl Manager {
             empty.setTextColor(Some(&crate::theme::secondary()));
             empty.setFrame(rect(PADDING, PADDING + 8.0, inner, 20.0));
             self.detail.addSubview(&empty);
-            return;
+            return PADDING + 28.0;
         };
         let heading = ui::label(&entry.login.host, 26.0, mtm);
         heading.setFont(Some(&ui::display_font(26.0, 0.23)));
@@ -521,7 +558,7 @@ impl Manager {
             let label = NSTextField::wrappingLabelWithString(&ui::string(warning), mtm);
             label.setFont(Some(&ui::font(12.0, 0.0)));
             label.setTextColor(Some(&NSColor::systemOrangeColor()));
-            let height = label.sizeThatFits(NSSize::new(inner, 200.0)).height;
+            let height = label.sizeThatFits(NSSize::new(inner, 1000.0)).height;
             label.setFrame(rect(PADDING, top, inner, height));
             self.detail.addSubview(&label);
             top += height + 10.0;
@@ -530,7 +567,11 @@ impl Manager {
         let value = |text: &str, top: f64, selectable: bool| {
             let label = ui::label(text, 15.0, mtm);
             label.setSelectable(selectable);
-            label.setFrame(rect(PADDING, top, inner - 200.0, 22.0));
+            let width = match is_tight {
+                true => inner,
+                false => inner - 200.0,
+            };
+            label.setFrame(rect(PADDING, top, width, 22.0));
             self.detail.addSubview(&label);
         };
         caption("Username", top);
@@ -542,18 +583,26 @@ impl Manager {
             top + 20.0,
             true,
         );
+        // Where the last button of a line goes, and how far below the caption.
+        let (last, below) = match is_tight {
+            true => (PADDING, 46.0),
+            false => (PADDING + inner - 90.0, 14.0),
+        };
         if !entry.login.username.is_empty() {
             button(
                 "Copy",
-                PADDING + inner - 90.0,
-                top + 14.0,
-                90.0,
+                last,
+                top + below,
+                small,
                 |manager| {
                     if let Some(login) = manager.selected.borrow().as_ref() {
                         ui::copy_text(&login.username);
                     }
                 },
             );
+            if is_tight {
+                top += 34.0;
+            }
         }
         top += 64.0;
         caption("Password", top);
@@ -571,25 +620,30 @@ impl Manager {
             );
             label.setFont(Some(&ui::font(13.0, 0.0)));
             label.setTextColor(Some(&crate::theme::secondary()));
-            let height = label.sizeThatFits(NSSize::new(inner - 110.0, 200.0)).height;
-            label.setFrame(rect(PADDING, top + 20.0, inner - 110.0, height));
+            let width = match is_tight {
+                true => inner,
+                false => inner - 110.0,
+            };
+            let height = label.sizeThatFits(NSSize::new(width, 1000.0)).height;
+            label.setFrame(rect(PADDING, top + 20.0, width, height));
             self.detail.addSubview(&label);
             if is_missing {
-                button(
-                    "Import…",
-                    PADDING + inner - 90.0,
-                    top + 14.0,
-                    90.0,
-                    Manager::import,
-                );
+                let below = match is_tight {
+                    true => height + 28.0,
+                    false => below,
+                };
+                button("Import…", last, top + below, small, Manager::import);
+                if is_tight {
+                    top += 34.0;
+                }
             }
             top += 44.0 + height.max(30.0);
-            button("Edit", PADDING, top, 90.0, |manager| {
+            button("Edit", PADDING, top, small, |manager| {
                 manager.mode.set(Mode::Editing);
                 manager.show_detail();
             });
-            button("Delete", PADDING + 98.0, top, 90.0, Manager::confirm_delete);
-            return;
+            button("Delete", PADDING + small + 8.0, top, small, Manager::confirm_delete);
+            return top + 30.0;
         };
         let shown = match self.is_revealed.get() {
             true => password.clone(),
@@ -602,9 +656,12 @@ impl Manager {
         };
         button(
             reveal,
-            PADDING + inner - 180.0,
-            top + 14.0,
-            90.0,
+            match is_tight {
+                true => PADDING,
+                false => last - 98.0,
+            },
+            top + below,
+            small,
             |manager| {
                 manager.is_revealed.set(!manager.is_revealed.get());
                 manager.show_detail();
@@ -612,9 +669,12 @@ impl Manager {
         );
         button(
             "Copy",
-            PADDING + inner - 90.0,
-            top + 14.0,
-            90.0,
+            match is_tight {
+                true => PADDING + small + 8.0,
+                false => last,
+            },
+            top + below,
+            small,
             |manager| {
                 let password = manager.selected_password();
                 if let Some(password) = password {
@@ -622,21 +682,24 @@ impl Manager {
                 }
             },
         );
-        top += 50.0;
-        let note = ui::label(
-            "Copied passwords leave the clipboard after a minute.",
-            11.0,
+        top += below + 36.0;
+        let note = NSTextField::wrappingLabelWithString(
+            ns_string!("Copied passwords leave the clipboard after a minute."),
             mtm,
         );
+        note.setFont(Some(&ui::font(11.0, 0.0)));
+        note.setSelectable(false);
         note.setTextColor(Some(&NSColor::tertiaryLabelColor()));
-        note.setFrame(rect(PADDING, top, inner, 14.0));
+        let height = note.sizeThatFits(NSSize::new(inner, 1000.0)).height;
+        note.setFrame(rect(PADDING, top, inner, height));
         self.detail.addSubview(&note);
-        top += 40.0;
-        button("Edit", PADDING, top, 90.0, |manager| {
+        top += height + 26.0;
+        button("Edit", PADDING, top, small, |manager| {
             manager.mode.set(Mode::Editing);
             manager.show_detail();
         });
-        button("Delete", PADDING + 98.0, top, 90.0, Manager::confirm_delete);
+        button("Delete", PADDING + small + 8.0, top, small, Manager::confirm_delete);
+        top + 30.0
     }
 
     fn selected_password(&self) -> Option<String> {

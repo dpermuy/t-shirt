@@ -217,6 +217,7 @@ fn show_problem(problem: &str) {
             }
         }
     });
+    settings::place_again();
 }
 
 /// Turn the button off while something is asked. Returns nothing if something is already, and
@@ -1001,6 +1002,7 @@ fn show_status() {
             button.setEnabled(status != Status::Syncing);
         }
     });
+    settings::place_again();
 }
 
 /// Count the minutes since the last sync for as long as the overview shows.

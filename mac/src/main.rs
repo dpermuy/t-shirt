@@ -31,6 +31,7 @@ mod delegate;
 mod downloads;
 #[cfg(target_os = "macos")]
 mod engine;
+mod flow;
 mod icons;
 #[cfg(target_os = "macos")]
 mod import;

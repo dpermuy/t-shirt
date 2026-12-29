@@ -16,7 +16,7 @@ use objc2_app_kit::{
     NSForegroundColorAttributeName, NSGradient, NSGraphicsContext, NSImage, NSView,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString,
+    NSArray, NSAttributedString, NSDictionary, NSRect, NSSize, NSString,
 };
 
 use crate::theme::ns_color;
@@ -52,7 +52,8 @@ fn draw_desktop(frame: NSRect, radius: f64) {
     }
 }
 
-fn draw_text(text: &str, font: &NSFont, color: &NSColor, x: f64, y: f64) {
+/// Draw the words that fit on one line before `end`.
+fn draw_text(text: &str, font: &NSFont, color: &NSColor, x: f64, y: f64, end: f64) {
     // SAFETY: The keys are constants, and the values have the types that they need.
     let text = unsafe {
         NSAttributedString::new_with_attributes(
@@ -63,7 +64,8 @@ fn draw_text(text: &str, font: &NSFont, color: &NSColor, x: f64, y: f64) {
             ),
         )
     };
-    text.drawAtPoint(NSPoint::new(x, y));
+    let height = text.size().height;
+    text.drawInRect(rect(x, y, (end - x).max(0.0), height));
 }
 
 /// Draw a window in a flipped view. A large one has words in it, a small one only lines.
@@ -152,6 +154,7 @@ fn draw_window(frame: NSRect, look: Look, is_large: bool) {
             &accent_text,
             x + 14.0,
             y + 36.0,
+            x + side,
         );
         selection.setFill();
         rounded(rect(x + 7.0, y + 52.0, side - 14.0, 22.0), 5.0).fill();
@@ -162,9 +165,11 @@ fn draw_window(frame: NSRect, look: Look, is_large: bool) {
                 &text,
                 x + 14.0,
                 y + 56.0 + 24.0 * row as f64,
+                x + side,
             );
         }
         let left = card.origin.x + 22.0;
+        let end = card.origin.x + card.size.width - 6.0;
         let title = pick(|c| c.foreground, NSColor::labelColor());
         draw_text(
             "Title",
@@ -172,6 +177,7 @@ fn draw_window(frame: NSRect, look: Look, is_large: bool) {
             &title,
             left,
             y + 24.0,
+            end,
         );
         draw_text(
             "Accent heading",
@@ -179,6 +185,7 @@ fn draw_window(frame: NSRect, look: Look, is_large: bool) {
             &accent_text,
             left,
             y + 66.0,
+            end,
         );
         let quiet = colors.map_or(0.66, |colors| colors.text_alpha(0.65));
         draw_text(
@@ -187,6 +194,7 @@ fn draw_window(frame: NSRect, look: Look, is_large: bool) {
             &text.colorWithAlphaComponent(quiet),
             left,
             y + 88.0,
+            end,
         );
         accent.setFill();
         NSBezierPath::fillRect(rect(left, y + 116.0, card.size.width - 44.0, 1.5));
@@ -243,10 +251,14 @@ define_class!(
         fn draw_rect(&self, _: NSRect) {
             let bounds = self.bounds();
             draw_desktop(bounds, 10.0);
+            let margin = match bounds.size.width < 400.0 {
+                true => 12.0,
+                false => 40.0,
+            };
             let frame = rect(
-                40.0,
+                margin,
                 24.0,
-                bounds.size.width - 80.0,
+                bounds.size.width - 2.0 * margin,
                 bounds.size.height - 48.0,
             );
             draw_window(frame, self.ivars().get(), true);

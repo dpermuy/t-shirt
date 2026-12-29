@@ -22,11 +22,12 @@ use objc2_app_kit::{
     NSTextDelegate, NSTextField, NSTextView, NSTextViewDelegate, NSWindow, NSWindowOrderingMode,
 };
 use objc2_foundation::{
-    NSMutableAttributedString, NSNotification, NSObject, NSPoint, NSRange, NSRect, NSSize,
+    NSMutableAttributedString, NSNotification, NSObject, NSRange, NSRect, NSSize,
     ns_string,
 };
 
 use crate::app::App;
+use crate::flow::Flow;
 use crate::run_loop::defer;
 use crate::theme_preview::{Look, TILE, WindowPreview};
 use crate::ui::{self, LayoutView, rect};
@@ -215,6 +216,8 @@ pub(crate) struct Page {
 struct Open {
     body: Retained<LayoutView>,
     scroll: Retained<NSScrollView>,
+    /// How the tab fits into narrow windows.
+    flow: Rc<RefCell<Option<Flow>>>,
     tabs: Vec<(&'static str, Retained<NSButton>)>,
 }
 
@@ -254,6 +257,14 @@ pub(crate) fn refresh_tab(app: &App, tab: &'static str) {
     }
 }
 
+/// Make room again after words on a tab changed.
+pub(crate) fn place_again() {
+    let body = OPEN.with_borrow(|open| open.as_ref().map(|open| open.body.clone()));
+    if let Some(body) = body {
+        body.place_subviews();
+    }
+}
+
 /// Show what is new about the filter lists, if the settings are open.
 pub fn refresh_extensions(_: &App) {
     FILTER_STATUS.with_borrow(|status| {
@@ -261,6 +272,7 @@ pub fn refresh_extensions(_: &App) {
             status.setStringValue(&ui::string(&crate::ad_blocker::status()));
         }
     });
+    place_again();
 }
 
 /// Show the settings in the page area of the front window.
@@ -327,17 +339,22 @@ fn create(app: &App) -> Retained<LayoutView> {
     scroll.setAutohidesScrollers(true);
     scroll.setDrawsBackground(false);
     body.addSubview(&scroll);
+    let flow = Rc::new(RefCell::new(None));
     {
-        let (tabs, scroll) = (tabs.clone(), scroll.clone());
+        let (tabs, scroll, flow) = (tabs.clone(), scroll.clone(), flow.clone());
         let shown = Cell::new("");
         body.set_layout(move |body| {
             let NSSize { width, height } = body.frame().size;
             let column = INNER - 2.0 * EDGE;
             let left = ((width - column) / 2.0).round().max(32.0);
-            let mut x = left;
+            let (mut x, mut y) = (left, 0.0);
             for (name, tab) in &tabs {
                 let size = tab.intrinsicContentSize().width.ceil() + 20.0;
-                let frame = rect(x, 0.0, size, 28.0);
+                // The tabs go on below each other when there is no room.
+                if x > left && x + size > width - left {
+                    (x, y) = (left, y + 30.0);
+                }
+                let frame = rect(x, y, size, 28.0);
                 tab.setFrame(frame);
                 if *name == TAB.get() {
                     match shown.replace(name) {
@@ -347,32 +364,36 @@ fn create(app: &App) -> Retained<LayoutView> {
                 }
                 x += size + 2.0;
             }
-            scroll.setFrame(rect(0.0, TAB_BAR, width, (height - TAB_BAR).max(0.0)));
-            place_page(&scroll);
+            let top = TAB_BAR + y;
+            scroll.setFrame(rect(0.0, top, width, (height - top).max(0.0)));
+            if let Some(flow) = &*flow.borrow() {
+                place_page(&scroll, flow);
+            }
         });
     }
     OPEN.set(Some(Open {
         body: body.clone(),
         scroll,
+        flow,
         tabs,
     }));
     fill_tab(app);
     body
 }
 
-/// Put the tab in the middle of the page.
-fn place_page(scroll: &NSScrollView) {
+/// Put the tab in the middle of the page, and fit it into a narrow one.
+fn place_page(scroll: &NSScrollView, flow: &Flow) {
     let Some(document) = scroll.documentView() else {
         return;
     };
     let width = scroll.contentSize().width;
-    document.setFrameSize(NSSize::new(
-        width.max(INNER),
-        document.frame().size.height,
-    ));
+    let left = ((width - INNER) / 2.0).round().max(32.0 - EDGE);
+    // In the narrowest windows the surfaces come closer to the right side.
+    let column = (width - 2.0 * left).max((width - left).min(200.0)).clamp(160.0, INNER);
+    let height = flow.place(column);
+    document.setFrameSize(NSSize::new(width, height + 24.0));
     if let Some(page) = document.subviews().firstObject() {
-        let left = ((width - INNER) / 2.0).round().max(32.0 - EDGE);
-        page.setFrameOrigin(NSPoint::new(left, 0.0));
+        page.setFrame(rect(left, 0.0, column, height));
     }
 }
 
@@ -415,6 +436,7 @@ fn fill_tab(app: &App) {
         view.setFrame(rect(0.0, 0.0, INNER, height));
         document.setFrame(rect(0.0, 0.0, INNER, height + 24.0));
         document.addSubview(&view);
+        open.flow.replace(Some(Flow::new(&view, INNER, height, LEFT)));
         open.scroll.setDocumentView(Some(&document));
         open.body.place_subviews();
     });
