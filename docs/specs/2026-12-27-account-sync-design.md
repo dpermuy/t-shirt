@@ -170,13 +170,14 @@ New crates: `argon2`, `hkdf`, `hmac`, `sha2`, `unicode-normalization`, `zeroize`
 
 ### The sync password
 
-At least 12 characters, and a `zxcvbn` score of 3 or more out of 4. **Suggest One** makes five random words from a list in the app. This matters more than anything else here: an attacker with a copy of the database can guess as often as they like, and only a good password and Argon2id stand in the way.
+At least 12 characters, and a `zxcvbn` score of 4 out of 4. **Suggest One** makes five random words from a list in the app. This matters more than anything else here: an attacker with a copy of the database can guess as often as they like, and only a good password and Argon2id stand in the way.
 
 ### Logging in
 
 Supabase Auth, called directly over HTTPS:
 
 - One-time codes of 6 digits, sent by email, that last 10 minutes. The server never gets a password, not even a scrambled one: the sync password is only used on the Mac, after the code was accepted.
+- The database clears any password that is set for a login, and refuses to move a login to another address (`0003_only_codes.sql`). Otherwise somebody who got into an inbox once could keep the login.
 - The refresh token is encrypted in the library with a key derived from the sync key. The keychain then holds one item for sync, and macOS asks about at most one more item after an update.
 
 The publishable Supabase key is part of the app and is not a secret. The service key is only ever in Supabase, never in the app, the repository or its workflows.
@@ -186,12 +187,12 @@ The publishable Supabase key is part of the app and is not a secret. The service
 | Attacker has | Can | Cannot |
 |---|---|---|
 | Copy of the database | See emails, times, sizes and number of records; guess sync passwords | Read data without a correct guess |
-| Control of the server | The same, and block, delete or hold back data | Change a record unnoticed |
+| Control of the server | The same, and block, delete or hold back data, also by giving a Mac that joins an old copy | Change a record, or have a Mac go back to an older one than it has |
 | Somebody's email account | Download the encrypted data and guess; ask to start over, which takes 7 days | Read it, or change it, without the sync password |
 | The sync password alone | Nothing | Log in |
 | An unlocked Mac with malware | Read what that Mac can read | Be stopped by this design |
 
-A Mac remembers the highest revision it has seen and stops with a warning if the server goes back to an older one. A Mac that has never synced cannot notice this, and neither can any Mac tell that the server is holding back a single record.
+A Mac remembers the highest revision it has seen and stops with a warning if the server goes back to an older one. A Mac that has never synced cannot notice this, and neither can any Mac tell that the server is holding back a single record. If the server sends an older edit of something than the Mac has, the Mac keeps its own and sends it again. This relies on the times of edits. A server that lies about the time can only upset the order of edits that it has not received yet.
 
 ### Write key
 

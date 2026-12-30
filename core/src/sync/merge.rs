@@ -337,14 +337,16 @@ fn merge(tracked: &mut Items, item: Item, edit: Edit, revision: i64) {
         return;
     }
     let is_later = (edit.time, &edit.device) >= (ours.edit.time, &ours.edit.device);
-    ours.based_on = match !ours.is_changed || ours.is_from_joining() || is_later {
-        true => {
-            ours.edit = edit;
-            ours.is_changed = false;
-            revision
-        },
-        false => revision,
-    };
+    let is_theirs = ours.is_from_joining() || is_later;
+    ours.based_on = revision;
+    if is_theirs {
+        ours.edit = edit;
+        ours.is_changed = false;
+    } else if edit.value != ours.edit.value {
+        // Every edit is later than the one it replaces, so a Mac never replaces an edit with an
+        // older one. The server did, and gets the later one again.
+        ours.is_changed = true;
+    }
 }
 
 /// Forget themes of a Mac that joins if the account has the same ones under other IDs.
@@ -423,6 +425,13 @@ fn correct_time(time: i64, server_time: i64) -> i64 {
     match time > server_time + MOST_AHEAD {
         true => server_time,
         false => time,
+    }
+}
+
+/// Correct the times of the edits that the server has yet to hear of.
+fn correct_times(tracked: &mut Items, server_time: i64) {
+    for ours in tracked.values_mut().filter(|ours| ours.is_changed) {
+        ours.edit.time = correct_time(ours.edit.time, server_time);
     }
 }
 
@@ -730,9 +739,7 @@ impl Library {
             return Ok(Vec::new());
         }
         let mut tracked = self.tracked_with(&state, unlocked.as_mut())?;
-        for ours in tracked.values_mut().filter(|ours| ours.is_changed) {
-            ours.edit.time = correct_time(ours.edit.time, fetched.server_time);
-        }
+        correct_times(&mut tracked, fetched.server_time);
         let edits: Vec<_> = fetched
             .edits
             .into_iter()
@@ -776,6 +783,8 @@ impl Library {
                 ours.is_changed &= ours.edit.time != time;
             }
         }
+        // The rest was changed meanwhile, and is sent next.
+        correct_times(&mut tracked, sent.server_time);
         let mut edits = Vec::new();
         for (item, edit, revision) in sent.refused {
             match edit {
@@ -965,6 +974,7 @@ mod tests {
     use crate::{Node, NodeId, NodeKind, Place, Settings};
     use crate::logins::SavedLogin;
     use crate::sync::keys::PasswordWrap;
+    use crate::sync::server::Sealed;
     use crate::sync::server::memory::{MemoryServer, USER};
     use crate::theme::{Colors, Rgb};
     use crate::vault::{self, StoredLogin};
@@ -1703,6 +1713,64 @@ mod tests {
         assert_eq!(b.library.settings().never_save_passwords, ["c.org"]);
         // Nothing was replaced, so nothing earlier is kept.
         assert!(a.vault().earlier.is_empty() && b.vault().earlier.is_empty());
+    }
+
+    /// Have the server pass off a record that it kept as a new one.
+    fn send_again(server: &MemoryServer, name: &str, old: &Sealed) {
+        let mut data = server.0.lock().unwrap();
+        let account = &mut data.account.as_mut().unwrap().0;
+        account.revision += 1;
+        let revision = account.revision;
+        data.records.insert(name.to_owned(), Sealed { revision, ..old.clone() });
+    }
+
+    #[test]
+    fn an_old_password_does_not_come_back() {
+        let (server, mut a, mut b) = pair_with_passwords();
+        let name = a.key.name_of(&Item::new(LOGIN, &json!(["bank.example", "ana"]).to_string()));
+        let mut kept = Vec::new();
+        // The first and the last are the same, which must not open the way for the one between.
+        for password in ["one", "two", "one"] {
+            a.keep("bank.example", password);
+            a.sync().unwrap();
+            b.sync().unwrap();
+            kept.push(server.0.lock().unwrap().records[&name].clone());
+        }
+        for old in &kept[..2] {
+            send_again(&server, &name, old);
+            b.sync().unwrap();
+            assert_eq!(b.passwords(), owned(&[("bank.example", "one")]));
+        }
+        // The newer one is on the server again, for Macs that only have the old one.
+        a.sync().unwrap();
+        assert_eq!(a.passwords(), owned(&[("bank.example", "one")]));
+        let mut c = TestMac::new(&server, "c");
+        c.join(everything());
+        c.sync().unwrap();
+        assert_eq!(c.passwords(), a.passwords());
+        // Real changes still arrive.
+        a.keep("bank.example", "three");
+        a.sync().unwrap();
+        b.sync().unwrap();
+        assert_eq!(b.passwords(), owned(&[("bank.example", "three")]));
+    }
+
+    #[test]
+    fn a_deleted_password_does_not_come_back() {
+        let (server, mut a, mut b) = pair_with_passwords();
+        let name = a.key.name_of(&Item::new(LOGIN, &json!(["bank.example", "ana"]).to_string()));
+        a.keep("bank.example", "one");
+        a.sync().unwrap();
+        b.sync().unwrap();
+        let old = server.0.lock().unwrap().records[&name].clone();
+        a.change_vault(|vault| vault.forget("bank.example", "ana"));
+        a.sync().unwrap();
+        b.sync().unwrap();
+        send_again(&server, &name, &old);
+        for mac in [&mut b, &mut a] {
+            mac.sync().unwrap();
+            assert!(mac.passwords().is_empty());
+        }
     }
 
     #[test]
