@@ -91,10 +91,13 @@ jobs:
           ZIP: ${{ steps.zip.outputs.zip }}
         run: |
           sha=$(git rev-parse HEAD)
-          # What changed since the last release, as the app shows it when it offers the update.
+          # What changed in the app since the last release, as the app shows it when it offers the
+          # update: neither changes of only the website, server or documents, nor of the version.
           git fetch --quiet --tags origin
           previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)
-          changes=$(git log --first-parent --no-merges --format='- %s' ${previous:+"${previous}..HEAD"} | head -n 30)
+          changes=$(git log --first-parent --no-merges --format='- %s' \
+            --extended-regexp --invert-grep --grep='^Release [0-9]+\.[0-9]+\.[0-9]+$' \
+            ${previous:+"${previous}..HEAD"} -- core mac | head -n 30)
           cat > notes.md <<EOF
           ${changes}
 
