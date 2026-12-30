@@ -12,7 +12,7 @@ not secret.
 Use one project for tests and another for real use.
 
 1. **Tables and rules.** In the dashboard, open **SQL Editor**, paste
-   `supabase/migrations/0001_sync.sql`, and run it once.
+   the files in `supabase/migrations`, and run each once, in order.
 2. **Deleting accounts.** Deploy the function `delete-account` from
    `supabase/functions/delete-account/index.ts`, with **Verify JWT** switched off: it checks the
    login itself.

@@ -259,3 +259,28 @@ test("the_backup_role_reads_everything_and_changes_nothing", async ({ db, a, b }
   await refuses(() => db.run("delete from public.records"), "permission denied");
   await refuses(() => db.run("update auth.users set email = 'x'"), "permission denied");
 });
+
+test("logs_in_only_with_codes", async ({ db, a }) => {
+  const password = async (id: string) =>
+    (await db.run("select encrypted_password from auth.users where id = $1", [id]))[0]
+      .encrypted_password;
+  // The login server gives everyone who is new a random password.
+  const [added] = await db.run(
+    "insert into auth.users (email, encrypted_password) values ('c@example.com', 'x') returning id",
+  );
+  assertEquals(await password(added.id), null);
+  await db.run("update auth.users set encrypted_password = 'x' where id = $1", [a]);
+  assertEquals(await password(a), null);
+});
+
+test("keeps_the_address_of_a_login", async ({ db, a }) => {
+  const move = (email: string | null) =>
+    db.run("update auth.users set email = $1 where id = $2", [email, a]);
+  await refuses(() => move("thief@example.com"), "email_change");
+  await refuses(() => move(null), "email_change");
+  await move("A@example.com");
+  await db.run("update auth.users set last_sign_in_at = now() where id = $1", [a]);
+  const [user] = await db.run("select email, last_sign_in_at from auth.users where id = $1", [a]);
+  assertEquals(user.email, "A@example.com");
+  assertEquals(user.last_sign_in_at !== null, true);
+});
