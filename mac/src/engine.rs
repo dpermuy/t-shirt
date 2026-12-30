@@ -49,6 +49,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// What a page did, for [`crate::delegate::event`].
 pub enum Event {
+    /// The page that is shown has another address. While a new page loads, that is still the
+    /// address of the one before.
     UrlChanged(Url),
     TitleChanged(Option<String>),
     /// Loading a new page started.
@@ -93,8 +95,11 @@ pub enum Event {
     /// Something the page loads is to be saved as a file.
     Download(Retained<WKDownload>),
     /// The script of `passwords.js` saw somebody log in, as a report that
-    /// [`linktree::logins::LoginReport`] reads.
-    LoginReported(String),
+    /// [`linktree::logins::LoginReport`] reads, and the site it did so on, if it has one.
+    LoginReported {
+        message: String,
+        site: Option<Url>,
+    },
     /// Text that somebody selected, from `selection.js`.
     TextSelected(String),
     /// Whether the page plays something that can be heard, from `media.js`, with the frame that
@@ -228,6 +233,32 @@ const MARGIN: f64 = 18.0;
 
 pub struct ObserverState {
     id: WebViewId,
+    /// T-Shirt itself asked for the page that starts to load next.
+    is_asked: Cell<bool>,
+}
+
+/// The address of the page that a view shows. Its `URL` is already that of the next page as soon
+/// as that begins to load, which a page can have happen without ever going away. So nothing that
+/// depends on whose page it is may use that.
+fn shown_url(view: &WKWebView) -> Option<Url> {
+    // SAFETY: The property is there on every `WKWebView`, and is an address or nothing.
+    let url: Option<Retained<NSURL>> = unsafe { msg_send![view, _committedURL] };
+    url.and_then(|url| url_of(&url))
+}
+
+fn loading_url(view: &WKWebView) -> Option<Url> {
+    // SAFETY: The property is there on every `WKWebView`.
+    unsafe { view.URL() }.and_then(|url| url_of(&url))
+}
+
+/// The site a frame belongs to, as WebKit knows it.
+fn site_of(frame: &WKFrameInfo) -> Option<Url> {
+    // SAFETY: The properties are there on every frame.
+    let (scheme, host) = unsafe {
+        let origin = frame.securityOrigin();
+        (origin.protocol().to_string(), origin.host().to_string())
+    };
+    linktree::logins::site(&scheme, &host)
 }
 
 define_class!(
@@ -257,11 +288,14 @@ define_class!(
             };
             let id = self.ivars().id;
             let event = match key_path.map(|path| path.to_string()).as_deref() {
-                // SAFETY: The properties are there on every `WKWebView`.
-                Some("URL") => match unsafe { view.URL() }.and_then(|url| url_of(&url)) {
-                    Some(url) => Event::UrlChanged(url),
-                    None => return,
+                // While another page loads, this is not yet the address of what is shown.
+                Some("URL") => match shown_url(view) {
+                    Some(url) if loading_url(view).as_ref() == Some(&url) => {
+                        Event::UrlChanged(url)
+                    },
+                    _ => return,
                 },
+                // SAFETY: The property is there on every `WKWebView`.
                 Some("title") => {
                     Event::TitleChanged(unsafe { view.title() }.map(|title| title.to_string()))
                 },
@@ -451,12 +485,22 @@ define_class!(
         }
 
         #[unsafe(method(webView:didStartProvisionalNavigation:))]
-        fn did_start(&self, _: &WKWebView, _: Option<&WKNavigation>) {
+        fn did_start(&self, view: &WKWebView, _: Option<&WKNavigation>) {
+            // The row has the address that somebody typed. If the page goes elsewhere instead, it
+            // gets that of the page again until the next one is there.
+            if !self.ivars().is_asked.take() &&
+                let Some(url) = shown_url(view)
+            {
+                crate::delegate::event(self.ivars().id, Event::UrlChanged(url));
+            }
             crate::delegate::event(self.ivars().id, Event::LoadStarted);
         }
 
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn did_commit(&self, _: &WKWebView, _: Option<&WKNavigation>) {
+        fn did_commit(&self, view: &WKWebView, _: Option<&WKNavigation>) {
+            if let Some(url) = shown_url(view) {
+                crate::delegate::event(self.ivars().id, Event::UrlChanged(url));
+            }
             crate::delegate::event(self.ivars().id, Event::LoadCommitted);
         }
 
@@ -713,7 +757,10 @@ define_class!(
                 return;
             };
             let event = match name.to_string().as_str() {
-                LOGINS_HANDLER => Event::LoginReported(text.to_string()),
+                LOGINS_HANDLER => Event::LoginReported {
+                    message: text.to_string(),
+                    site: site_of(&frame),
+                },
                 SELECTION_HANDLER => Event::TextSelected(text.to_string()),
                 MEDIA_HANDLER => Event::MediaChanged {
                     state: text.to_string(),
@@ -852,7 +899,10 @@ impl WebView {
                 configuration,
             )
         };
-        let observer = Observer::alloc(mtm).set_ivars(ObserverState { id });
+        let observer = Observer::alloc(mtm).set_ivars(ObserverState {
+            id,
+            is_asked: Cell::new(false),
+        });
         // SAFETY: This is the right signature for `init`.
         let observer: Retained<Observer> = unsafe { msg_send![super(observer), init] };
         // SAFETY: The observer lives as long as the view, see `Inner`, which takes these away again.
@@ -883,9 +933,15 @@ impl WebView {
         &self.0.view
     }
 
+    /// The address of the page that is shown.
     pub fn url(&self) -> Option<Url> {
-        // SAFETY: The property is there on every `WKWebView`.
-        unsafe { self.0.view.URL() }.and_then(|url| url_of(&url))
+        shown_url(&self.0.view)
+    }
+
+    /// The address of the page that is loading, or else of the one that is shown. Never use this
+    /// to tell whose page it is.
+    pub fn loading_url(&self) -> Option<Url> {
+        loading_url(&self.0.view)
     }
 
     pub fn page_title(&self) -> Option<String> {
@@ -910,6 +966,7 @@ impl WebView {
                 &NSString::from_str("Referer"),
             );
         }
+        self.0.observer.ivars().is_asked.set(true);
         // SAFETY: The request is a valid one.
         unsafe { self.0.view.loadRequest(&request) };
     }

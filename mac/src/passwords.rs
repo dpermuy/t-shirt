@@ -12,10 +12,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use linktree::logins::{ExportedLogin, FieldPlace, LoginReport, SavedLogin, logins_for};
+use linktree::logins::{
+    ExportedLogin, FieldPlace, LoginReport, SavedLogin, host_for_passwords, logins_for,
+};
 use linktree::sync::logins::Unlocked;
 use linktree::vault::{self, EarlierLogin, KEY_LENGTH, StoredLogin, Vault};
 use security_framework::random::SecRandom;
+use url::Url;
 
 use crate::app::App;
 use crate::key_store;
@@ -207,21 +210,17 @@ fn delete_old_item(host: &str, username: &str) {
     keychain_items::delete(None, host, username);
 }
 
-/// The host of a page, when passwords may be saved and filled in on it: only on secure pages,
-/// which as in other browsers include those of this Mac.
-fn host_for_passwords(page: &Page) -> Option<String> {
-    let url = page.webview.url()?;
-    let host = url.host_str()?.to_ascii_lowercase();
-    let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
-    (url.scheme() == "https" || is_local).then_some(host)
-}
-
-/// A page reported a login: offer to save it, unless it is saved already.
-pub fn offer_to_save(app: &App, window: &Rc<BrowserWindow>, page: &Page, report: LoginReport) {
+/// A page of `site` reported a login: offer to save it, unless it is saved already.
+pub fn offer_to_save(
+    app: &App,
+    window: &Rc<BrowserWindow>,
+    site: Option<&Url>,
+    report: LoginReport,
+) {
     if window.is_private {
         return;
     }
-    let Some(host) = host_for_passwords(page) else {
+    let Some(host) = site.and_then(host_for_passwords) else {
         return;
     };
     if !app
@@ -366,12 +365,12 @@ pub fn import(app: &App, logins: &[ExportedLogin]) -> (usize, Option<String>) {
     }
 }
 
-/// The saved logins of the page's site, if passwords are filled in.
-fn logins_of(app: &App, page: &Page) -> Vec<SavedLogin> {
+/// The saved logins of a site, if passwords are filled in.
+fn logins_of(app: &App, site: Option<&Url>) -> Vec<SavedLogin> {
     if !app.library.borrow().settings().save_passwords {
         return Vec::new();
     }
-    let Some(host) = host_for_passwords(page) else {
+    let Some(host) = site.and_then(host_for_passwords) else {
         return Vec::new();
     };
     let logins = saved(app);
@@ -381,7 +380,7 @@ fn logins_of(app: &App, page: &Page) -> Vec<SavedLogin> {
 /// Get the page ready to suggest its saved logins, if it has any: when somebody clicks a field
 /// of its login form, `suggest` is called.
 pub fn fill(app: &App, page: &Page) {
-    if !logins_of(app, page).is_empty() {
+    if !logins_of(app, page.webview.url().as_ref()).is_empty() {
         page.webview.evaluate_apps_own_javascript(
             "window.__teeOfferLogin && window.__teeOfferLogin()",
             None,
@@ -389,10 +388,11 @@ pub fn fill(app: &App, page: &Page) {
     }
 }
 
-/// Somebody clicked a field of the page's login form: suggest the site's saved logins below it.
+/// Somebody clicked a field of the login form of a page of `site`: suggest the site's saved logins
+/// below it.
 /// Only their usernames are shown, and the page never sees them unless one is chosen.
-pub fn suggest(app: &App, page: &Page, place: FieldPlace) {
-    let logins = logins_of(app, page);
+pub fn suggest(app: &App, page: &Page, site: Option<&Url>, place: FieldPlace) {
+    let logins = logins_of(app, site);
     if logins.is_empty() {
         return;
     }
@@ -487,20 +487,28 @@ fn fill_when_allowed(id: crate::engine::WebViewId, login: SavedLogin) {
                     .find_map(|window| Some(window.page_of(id)?.1));
                 // The page may have gone somewhere else meanwhile.
                 if let Some(page) = page &&
-                    logins_of(app, &page).contains(&login)
+                    let Some(site) = page.webview.url() &&
+                    let Some(host) = host_for_passwords(&site) &&
+                    logins_of(app, Some(&site)).contains(&login)
                 {
-                    fill_now(app, &page, &login);
+                    fill_now(app, &page, &host, &login);
                 }
             });
         },
     );
 }
 
-fn fill_now(app: &App, page: &Page, login: &SavedLogin) {
+/// Fill in a login on a page of `host`. The script checks that itself, as the page may go away
+/// before it runs.
+fn fill_now(app: &App, page: &Page, host: &str, login: &SavedLogin) {
     let Some(password) = password(app, login) else {
         return;
     };
-    let details = serde_json::json!({ "username": login.username, "password": password });
+    let details = serde_json::json!({
+        "host": host,
+        "username": login.username,
+        "password": password,
+    });
     page.webview.evaluate_apps_own_javascript(
         format!("window.__teeFillLogin && window.__teeFillLogin({details})"),
         None,

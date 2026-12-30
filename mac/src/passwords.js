@@ -149,6 +149,11 @@
     // Fill in a saved login, also when the form shows up later, over what was typed in. T-Shirt
     // calls this for the page's own site only, once somebody chose the login.
     window.__teeFillLogin = (login) => {
+        // Another page may have taken the place of the one that T-Shirt meant.
+        const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+        if (location.hostname !== login.host || !(location.protocol === "https:" || isLocal)) {
+            return;
+        }
         const set = (field, value) => {
             const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
             setter.call(field, value);

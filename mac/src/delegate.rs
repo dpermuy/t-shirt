@@ -204,13 +204,13 @@ pub fn event(id: WebViewId, event: Event) {
                 window.copy_selected(app, &text);
             }
         }),
-        Event::LoginReported(message) => with_page(id, move |app, window, _, page| {
+        Event::LoginReported { message, site } => with_page(id, move |app, window, _, page| {
             if let Some(place) = linktree::logins::FieldPlace::from_message(&message) {
-                crate::passwords::suggest(app, page, place);
+                crate::passwords::suggest(app, page, site.as_ref(), place);
             } else if let Some(report) =
                 linktree::logins::LoginReport::from_console_message(&message)
             {
-                crate::passwords::offer_to_save(app, window, page, report);
+                crate::passwords::offer_to_save(app, window, site.as_ref(), report);
             }
         }),
         Event::Download(download) => {
@@ -317,7 +317,8 @@ fn handle_navigation(
         controls::offer_external(app, window, url);
         return;
     }
-    let current = page.webview.url().map(String::from).unwrap_or_default();
+    // For a file that somebody opens, this is already the address of the file.
+    let current = page.webview.loading_url().map(String::from).unwrap_or_default();
     if request.is_top_level && !may_navigate(&current, &request.url) {
         log::warn!("Blocked a page from opening {}", request.url);
         request.deny();

@@ -6,6 +6,7 @@
 //! this only knows which sites have which accounts, and reads what pages report about logins.
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 /// What a page logs to the console when somebody logs in on it, before the details as JSON. The
 /// script that reports it is part of the app; a page could log it too, but the site of a login is
@@ -66,6 +67,27 @@ impl LoginReport {
             report.username.len() < 1024)
             .then_some(report)
     }
+}
+
+/// The address of a site from the parts of what WebKit calls its origin, if it has any.
+pub fn site(scheme: &str, host: &str) -> Option<Url> {
+    if host.is_empty() {
+        return None;
+    }
+    // Addresses of version 6 need brackets.
+    match host.contains(':') && !host.starts_with('[') {
+        true => Url::parse(&format!("{scheme}://[{host}]/")),
+        false => Url::parse(&format!("{scheme}://{host}/")),
+    }
+    .ok()
+}
+
+/// The host of a page, when passwords may be saved and filled in on it: only on secure pages,
+/// which as in other browsers include those of this Mac.
+pub fn host_for_passwords(url: &Url) -> Option<String> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    let is_local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+    (url.scheme() == "https" || is_local).then_some(host)
 }
 
 /// The saved logins of a host, from all of them.
@@ -228,6 +250,19 @@ fn csv_rows(text: &str) -> Vec<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passwords_belong_to_secure_sites() {
+        let host = |scheme, host| site(scheme, host).as_ref().and_then(host_for_passwords);
+        assert_eq!(host("https", "Bank.example").as_deref(), Some("bank.example"));
+        assert_eq!(host("http", "bank.example"), None);
+        assert_eq!(host("http", "localhost").as_deref(), Some("localhost"));
+        assert_eq!(host("http", "::1").as_deref(), Some("[::1]"));
+        assert_eq!(host("http", "[::1]").as_deref(), Some("[::1]"));
+        // Pages without a site of their own.
+        assert_eq!(host("", ""), None);
+        assert_eq!(host("https", ""), None);
+    }
 
     #[test]
     fn finds_weak_passwords() {

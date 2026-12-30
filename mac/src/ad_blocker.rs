@@ -218,7 +218,7 @@ fn load_rule_lists(app: &App, folder: PathBuf, rules: Rules, key: String) {
 fn prepare_every_page(app: &App) {
     for window in app.windows() {
         for page in window.pages() {
-            if let Some(url) = page.webview.url() {
+            if let Some(url) = page.webview.loading_url() {
                 crate::delegate::prepare_page(app, &page.webview, &url);
             }
         }
