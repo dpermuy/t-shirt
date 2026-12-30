@@ -36,7 +36,7 @@ pub fn password_problem(password: &str, email: &str) -> Option<&'static str> {
     }
     let judged: String = password.chars().take(JUDGED).collect();
     let name = email.split('@').next().unwrap_or_default();
-    match zxcvbn::zxcvbn(&judged, &[email, name, "t-shirt", "tshirt"]).score() >= Score::Three {
+    match zxcvbn::zxcvbn(&judged, &[email, name, "t-shirt", "tshirt"]).score() >= Score::Four {
         true => None,
         false => Some("This is easy to guess. Try adding unrelated words."),
     }
@@ -135,6 +135,9 @@ mod tests {
         assert_eq!(password_problem("123456789012", EMAIL), easy);
         assert_eq!(password_problem(EMAIL, EMAIL), easy);
         assert_eq!(password_problem("ana.lopez2026", EMAIL), easy);
+        for guessable in ["liverpool4ever!", "sunnybeach2026", "correcthorse99", "Tr0ub4dour&3xy"] {
+            assert_eq!(password_problem(guessable, EMAIL), easy, "{guessable}");
+        }
         assert_eq!(password_problem("plum orbit canyon velvet", EMAIL), None);
     }
 
