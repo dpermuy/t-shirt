@@ -5,8 +5,8 @@
 //! Keeping T-Shirt up to date.
 //!
 //! At every launch, and when the user chooses Check for Updates, a thread asks GitHub for the
-//! latest release. When that is newer than the running app, the app shows its notes and asks
-//! whether to install it. If so, a thread downloads it, checks it and unpacks it next to the app.
+//! latest release. When that is newer than the running app, the app shows what changed and asks
+//! whether to install it. A version that the user skips is only offered again when they ask. If so, a thread downloads it, checks it and unpacks it next to the app.
 //! The main thread then puts it in the place of the running app, quits, and a small script opens
 //! the new app once this one is gone. Settings, pages and everything else live in Application Support, so they stay
 //! as they are.
@@ -37,8 +37,8 @@ pub fn site(page: &str) -> String {
     format!("{SITE}/{page}.html")
 }
 
-/// How much of a release's notes to show.
-const NOTES_LENGTH: usize = 1200;
+/// How many of a release's changes to show, so that the window fits on small screens.
+const MOST_CHANGES: usize = 12;
 
 /// Where the new app is unpacked, next to the running one, so that moving it in place is a rename.
 const STAGING: &str = ".T-Shirt-update";
@@ -229,7 +229,12 @@ pub fn check(asked: bool) {
         .spawn(move || {
             let result = latest(build, &short_version());
             CHECKING.store(false, Ordering::Release);
-            run_loop::defer_from_any_thread(move |_| match result {
+            run_loop::defer_from_any_thread(move |browser| match result {
+                Ok(Some(update))
+                    if !asked && browser.settings().skipped_version == update.version =>
+                {
+                    log::info!("T-Shirt {} was skipped", update.version);
+                },
                 Ok(Some(update)) => offer(app, update),
                 Ok(None) if asked => tell(
                     "T-Shirt is up to date",
@@ -259,14 +264,11 @@ fn offer(app: PathBuf, update: update::Update) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let mut notes = update.notes.clone();
-    if notes.chars().count() > NOTES_LENGTH {
-        notes = notes.chars().take(NOTES_LENGTH).collect::<String>() + "…";
-    }
     let message = format!(
         "You have {}. T-Shirt will quit and open again, with your Tees and settings as they \
-         are.\n\n{notes}",
-        version()
+         are.{}",
+        version(),
+        whats_new(&update.changes())
     );
     let version = match update.build {
         Some(build) => format!("{} ({build})", update.version),
@@ -277,15 +279,34 @@ fn offer(app: PathBuf, update: update::Update) {
         None,
         &title,
         &message,
-        &["Update", "Not Now"],
+        &["Update", "Not Now", "Skip This Version"],
         None,
         mtm,
-        move |button| {
-            if button == 0 {
-                download(app, update);
-            }
+        move |button| match button {
+            0 => download(app, update),
+            2 => {
+                if let Some(browser) = App::get() {
+                    browser.change_settings(|settings| settings.skipped_version = update.version);
+                }
+            },
+            _ => {},
         },
     );
+}
+
+/// The changes of a release as a list under a heading, or nothing if there are none.
+fn whats_new(changes: &[&str]) -> String {
+    if changes.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("\n\nWhat’s new:");
+    for change in changes.iter().take(MOST_CHANGES) {
+        text += &format!("\n• {change}");
+    }
+    if changes.len() > MOST_CHANGES {
+        text += &format!("\n• And {} more", changes.len() - MOST_CHANGES);
+    }
+    text
 }
 
 /// Download, check and install an update the user accepted.
@@ -381,21 +402,40 @@ fn unpack(update: &update::Update, folder: &Path, identifier: &str) -> Result<Pa
     Ok(new)
 }
 
-/// Put the new app in the place of the running one, quit, and have the new one opened.
-fn install(app: &App, staged: Staged) {
+/// Put the new app in the place of the running one, or leave everything as it was and say why.
+fn swap(staged: &Staged) -> Result<(), String> {
     let old = staged.folder.join("Old.app");
     if let Err(error) = fs::rename(&staged.app, &old) {
-        log::warn!("Could not move {} aside: {error}", staged.app.display());
         let _ = fs::remove_dir_all(&staged.folder);
-        return;
+        return Err(format!(
+            "The new version could not replace {}: {error}. You still have the version you had.",
+            staged.app.display()
+        ));
     }
     if let Err(error) = fs::rename(&staged.new, &staged.app) {
-        log::warn!("Could not put T-Shirt {} in place: {error}", staged.tag);
         if fs::rename(&old, &staged.app).is_err() {
-            log::error!("T-Shirt was left at {}", old.display());
-            return;
+            // The folder has the only copy of the app now, so it has to stay.
+            return Err(format!(
+                "The new version could not be put in place: {error}. Your T-Shirt is now at {}. \
+                 Move it back to {}, or download T-Shirt again from {SITE}.",
+                old.display(),
+                staged.app.display()
+            ));
         }
         let _ = fs::remove_dir_all(&staged.folder);
+        return Err(format!(
+            "The new version could not be put in place: {error}. You still have the version you \
+             had."
+        ));
+    }
+    Ok(())
+}
+
+/// Put the new app in the place of the running one, quit, and have the new one opened.
+fn install(app: &App, staged: Staged) {
+    if let Err(error) = swap(&staged) {
+        log::error!("Could not install T-Shirt {}: {error}", staged.tag);
+        tell("Could not update T-Shirt", &error);
         return;
     }
     log::info!("Installed T-Shirt {}; opening it", staged.tag);
@@ -412,6 +452,10 @@ fn install(app: &App, staged: Staged) {
     if let Err(error) = relaunch {
         // The new app starts at the next launch.
         log::warn!("Could not reopen T-Shirt: {error}");
+        tell(
+            "T-Shirt was updated",
+            "It could not open again by itself. Quit T-Shirt and open it to use the new version.",
+        );
         return;
     }
     NSApplication::sharedApplication(app.mtm).terminate(None);
@@ -458,4 +502,66 @@ fn run(program: &str, arguments: &[&str]) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A running app and a new one, each a folder with a file that tells them apart.
+    fn staged(name: &str) -> (PathBuf, Staged) {
+        let root = std::env::temp_dir().join(format!("t-shirt-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let staged = Staged {
+            app: root.join("T-Shirt.app"),
+            new: root.join(STAGING).join("T-Shirt.app"),
+            folder: root.join(STAGING),
+            tag: "v1.0.1".into(),
+        };
+        for (app, version) in [(&staged.app, "old"), (&staged.new, "new")] {
+            fs::create_dir_all(app).unwrap();
+            fs::write(app.join("version"), version).unwrap();
+        }
+        (root, staged)
+    }
+
+    fn installed(staged: &Staged) -> Option<String> {
+        fs::read_to_string(staged.app.join("version")).ok()
+    }
+
+    #[test]
+    fn puts_the_new_app_in_place() {
+        let (root, staged) = staged("swap");
+        assert_eq!(swap(&staged), Ok(()));
+        assert_eq!(installed(&staged).as_deref(), Some("new"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn keeps_the_old_app_and_says_why_when_the_new_one_does_not_fit() {
+        let (root, staged) = staged("missing");
+        fs::remove_dir_all(&staged.new).unwrap();
+        let error = swap(&staged).unwrap_err();
+        assert!(error.contains("You still have the version you had"), "{error}");
+        assert_eq!(installed(&staged).as_deref(), Some("old"));
+        assert!(!staged.folder.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn says_why_when_the_old_app_cannot_be_moved() {
+        let (root, mut staged) = staged("stuck");
+        staged.app = root.join("Elsewhere.app");
+        let error = swap(&staged).unwrap_err();
+        assert!(error.contains("Elsewhere.app"), "{error}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn lists_what_is_new() {
+        assert_eq!(whats_new(&[]), "");
+        assert_eq!(whats_new(&["A", "B"]), "\n\nWhat’s new:\n• A\n• B");
+        let many = vec!["A"; MOST_CHANGES + 3];
+        assert!(whats_new(&many).ends_with("\n• And 3 more"));
+    }
 }

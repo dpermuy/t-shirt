@@ -108,6 +108,25 @@ pub fn update_from(latest_release: &str, running: Running) -> Option<Update> {
     })
 }
 
+impl Update {
+    /// What changed, one change each. Releases list their changes, and then say things that
+    /// somebody who has the app already does not need, such as how to install it.
+    pub fn changes(&self) -> Vec<&str> {
+        let changes = self.notes.lines().filter_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("- ").or_else(|| line.strip_prefix("* "))
+        });
+        changes
+            .map(str::trim)
+            // The change of the version itself says nothing new.
+            .filter(|change| {
+                let version = change.strip_prefix("Release ");
+                !change.is_empty() && version.is_none_or(|version| version_of(version).is_none())
+            })
+            .collect()
+    }
+}
+
 /// The SHA-256 in the output of `shasum -a 256`, in lower case.
 pub fn checksum_in(text: &str) -> Option<String> {
     let checksum = text.split_whitespace().next()?;
@@ -172,6 +191,24 @@ mod tests {
         );
         assert!(update_from(&release("v1.1.0"), ONE).is_some());
         assert!(update_from(&release("v2.0.0"), ONE).is_some());
+    }
+
+    #[test]
+    fn lists_only_the_changes() {
+        let update = |notes: &str| Update {
+            notes: notes.into(),
+            ..update_from(&release("v1.0.1"), ONE).unwrap()
+        };
+        assert_eq!(
+            update(
+                "- Release 1.0.1\n- Faster scrolling\r\n  * Release notes look better\n\n\
+                 T-Shirt for Macs with Apple silicon, built from abc.\n\nOpen Anyway.",
+            )
+            .changes(),
+            ["Faster scrolling", "Release notes look better"]
+        );
+        assert!(update("Nothing in a list").changes().is_empty());
+        assert!(update("").changes().is_empty());
     }
 
     #[test]

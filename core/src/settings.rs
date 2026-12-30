@@ -51,6 +51,8 @@ pub struct Settings {
     pub show_visualizer: bool,
     /// Whether the walkthrough of the first start was done or skipped.
     pub welcomed: bool,
+    /// The version that the user chose not to be offered again, such as `1.0.1`, if any.
+    pub skipped_version: String,
 }
 
 /// The most see-through that a window can be, in percent, so that its text stays readable.
@@ -87,6 +89,7 @@ impl Default for Settings {
             new_window_page: String::new(),
             show_visualizer: true,
             welcomed: false,
+            skipped_version: String::new(),
         }
     }
 }

@@ -36,6 +36,8 @@ const NOT_SYNCED: &[&str] = &[
     // This depends on how much memory the Mac has.
     "awake_pages",
     "welcomed",
+    // The other Mac may not have been asked yet.
+    "skipped_version",
 ];
 
 /// What people can choose to sync.
@@ -353,6 +355,7 @@ mod tests {
             new_window_page: "https://a.org/".to_owned(),
             show_visualizer: false,
             welcomed: true,
+            skipped_version: "1.0.1".to_owned(),
         }
     }
 
@@ -383,6 +386,7 @@ mod tests {
         let expected = Settings {
             awake_pages: unsynced.awake_pages,
             welcomed: unsynced.welcomed,
+            skipped_version: unsynced.skipped_version,
             ..from.clone()
         };
         assert_eq!(to, expected);
