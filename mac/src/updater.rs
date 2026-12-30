@@ -27,6 +27,11 @@ use objc2_foundation::{NSBundle, NSString, ns_string};
 use crate::app::App;
 use crate::{run_loop, ui};
 
+/// What the signature of every release has to satisfy, see `mac/package.sh`. To sign with another
+/// certificate, first release a version that accepts both.
+const SIGNER: &str = "=identifier \"local.t-shirt.browser\" and \
+    certificate leaf = H\"b92202758291d78d1bb77500228d07bd41759262\"";
+
 /// Where to write to about T-Shirt.
 const SUPPORT: &str = "support@trytshirt.app";
 /// T-Shirt's own website.
@@ -380,7 +385,7 @@ fn unpack(update: &update::Update, folder: &Path, identifier: &str) -> Result<Pa
     let _ = fs::remove_file(&zip);
 
     let new = folder.join("T-Shirt.app");
-    run("/usr/bin/codesign", &["--verify", "--strict", path(&new)])?;
+    check_signer(&new)?;
     let plist = new.join("Contents/Info.plist");
     let read = |key: &str| {
         run(
@@ -400,6 +405,19 @@ fn unpack(update: &update::Update, folder: &Path, identifier: &str) -> Result<Pa
         return Err("The download is not the release that it claims to be".into());
     }
     Ok(new)
+}
+
+/// Check that an app is T-Shirt and was signed with the certificate of its releases, so that
+/// putting a file on the release page is not enough to get it onto Macs.
+fn check_signer(app: &Path) -> Result<(), String> {
+    run("/usr/bin/codesign", &["--verify", "--strict", &format!("-R{SIGNER}"), path(app)])
+        .map(|_| ())
+        .map_err(|error| {
+            format!(
+                "The download is not signed by the makers of T-Shirt, so it was not installed. \
+                 {error}"
+            )
+        })
 }
 
 /// Put the new app in the place of the running one, or leave everything as it was and say why.
@@ -554,6 +572,22 @@ mod tests {
         staged.app = root.join("Elsewhere.app");
         let error = swap(&staged).unwrap_err();
         assert!(error.contains("Elsewhere.app"), "{error}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_an_app_that_somebody_else_signed() {
+        let root = std::env::temp_dir().join(format!("t-shirt-signed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let fake = root.join("fake");
+        fs::copy("/usr/bin/true", &fake).unwrap();
+        // It claims to be T-Shirt, and nothing is wrong with its signature.
+        let identifier = ["--force", "--sign", "-", "--identifier", "local.t-shirt.browser"];
+        run("/usr/bin/codesign", &[&identifier[..], &[path(&fake)]].concat()).unwrap();
+        run("/usr/bin/codesign", &["--verify", "--strict", path(&fake)]).unwrap();
+        let error = check_signer(&fake).unwrap_err();
+        assert!(error.contains("not signed by the makers of T-Shirt"), "{error}");
         fs::remove_dir_all(root).unwrap();
     }
 
