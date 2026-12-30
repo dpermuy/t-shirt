@@ -69,6 +69,27 @@ define_class!(
                 path.setLineWidth(1.0);
                 path.stroke();
             }
+            // Inside the shape, on whole pixels.
+            let line = rect(
+                shape.origin.x + 0.5,
+                shape.origin.y + 0.5,
+                shape.size.width - 1.0,
+                shape.size.height - 1.0,
+            );
+            let radius = ui::ROW_RADIUS - 0.5;
+            crate::theme::selection_line().setStroke();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(line, radius, radius).stroke();
+        }
+
+        #[unsafe(method(setSelected:))]
+        fn set_selected(&self, is_selected: bool) {
+            // SAFETY: This passes on the same argument.
+            let _: () = unsafe { msg_send![super(self), setSelected: is_selected] };
+            for view in self.subviews() {
+                if let Some(cell) = view.downcast_ref::<RowCell>() {
+                    cell.show_colors();
+                }
+            }
         }
     }
 );
@@ -113,6 +134,8 @@ pub struct Parts {
     has_lock: Cell<bool>,
     is_bare_project: Cell<bool>,
     title: RefCell<String>,
+    /// The text of the label, and the same for when the row is selected.
+    texts: RefCell<Option<[Retained<NSAttributedString>; 2]>>,
     arrow: Retained<NSButton>,
     icon: Retained<NSButton>,
     spinner: Retained<NSProgressIndicator>,
@@ -156,6 +179,12 @@ define_class!(
             self.place_parts();
         }
 
+        #[unsafe(method(viewDidMoveToSuperview))]
+        fn view_did_move_to_superview(&self) {
+            // The row may have been selected before this was put in it.
+            self.show_colors();
+        }
+
         #[unsafe(method(updateTrackingAreas))]
         fn update_tracking_areas(&self) {
             // SAFETY: There are no arguments.
@@ -190,10 +219,7 @@ define_class!(
         fn draw_rect(&self, _: NSRect) {
             self.draw_branches();
             // The row the pointer is on, unless it is selected and shows that instead.
-            let is_selected = unsafe { self.superview() }
-                .and_then(|view| view.downcast::<NSTableRowView>().ok())
-                .is_some_and(|row| row.isSelected());
-            if self.ivars().is_hovered.get() && !is_selected && self.ivars().node.get().is_some() {
+            if self.ivars().is_hovered.get() && !self.is_selected() && self.ivars().node.get().is_some() {
                 let size = self.bounds().size;
                 let top = (size.height - ROW_HEIGHT).max(0.0);
                 let shape = rect(0.0, top + 1.0, size.width, ROW_HEIGHT - 2.0);
@@ -265,6 +291,7 @@ impl RowCell {
             has_lock: Cell::default(),
             is_bare_project: Cell::default(),
             title: RefCell::default(),
+            texts: RefCell::default(),
             arrow: cell_button("chevron.right", "Expand", CellAction::Toggle, mtm),
             icon,
             spinner,
@@ -381,9 +408,9 @@ impl RowCell {
             .icon
             .setHidden(content.is_loading || parts.is_bare_project.get());
 
-        parts
-            .label
-            .setAttributedStringValue(&row_text(node, content.is_awake));
+        parts.texts.replace(Some(
+            [false, true].map(|is_selected| row_text(node, content.is_awake, is_selected)),
+        ));
         parts.label.setToolTip(Some(&ui::string(node.label())));
 
         parts
@@ -419,13 +446,50 @@ impl RowCell {
                 self.addSubview(&editor);
             }
         }
+        self.show_colors();
         self.place_parts();
+    }
+
+    fn is_selected(&self) -> bool {
+        // SAFETY: The superview is only used here, while it exists.
+        unsafe { self.superview() }
+            .and_then(|view| view.downcast::<NSTableRowView>().ok())
+            .is_some_and(|row| row.isSelected())
+    }
+
+    /// Color the text and symbols to be legible on what is behind them, which is something else
+    /// when the row is selected.
+    fn show_colors(&self) {
+        let parts = self.ivars();
+        let is_selected = self.is_selected();
+        if let Some(texts) = &*parts.texts.borrow() {
+            parts
+                .label
+                .setAttributedStringValue(&texts[usize::from(is_selected)]);
+        }
+        let color = match is_selected {
+            true => crate::theme::selection_secondary(),
+            false => crate::theme::secondary(),
+        };
+        parts.count.setTextColor(Some(&color));
+        for button in [
+            &parts.arrow,
+            &parts.icon,
+            &parts.media,
+            &parts.lock,
+            &parts.add,
+            &parts.more,
+            &parts.close,
+        ] {
+            button.setContentTintColor(Some(&color));
+        }
     }
 
     /// Show only the icon, or the whole row, as the sidebar narrows or widens.
     pub fn set_compact(&self, is_compact: bool) {
         if self.ivars().is_compact.replace(is_compact) != is_compact {
             self.show_compact_look();
+            self.show_colors();
             self.place_parts();
             self.setNeedsDisplay(true);
         }
@@ -658,7 +722,7 @@ fn styled(text: &str, font: &NSFont, color: &NSColor) -> Retained<NSAttributedSt
     }
 }
 
-fn row_text(node: &Node, is_awake: bool) -> Retained<NSAttributedString> {
+fn row_text(node: &Node, is_awake: bool, is_selected: bool) -> Retained<NSAttributedString> {
     // SAFETY: The constants are always there.
     let medium = unsafe { NSFontWeightMedium };
     // The name of a project is a heading, quieter than the Tees below it.
@@ -672,16 +736,20 @@ fn row_text(node: &Node, is_awake: bool) -> Retained<NSAttributedString> {
         NodeKind::Page => !is_awake,
         kind => kind == NodeKind::Project,
     };
-    let color = match is_quiet {
-        true => crate::theme::secondary(),
-        false => crate::theme::foreground(),
+    let (text, secondary) = match is_selected {
+        true => (
+            crate::theme::selection_text(),
+            crate::theme::selection_secondary(),
+        ),
+        false => (crate::theme::foreground(), crate::theme::secondary()),
     };
+    let color = if is_quiet { &secondary } else { &text };
     let result = NSMutableAttributedString::new();
-    result.appendAttributedString(&styled(node.label(), &font, &color));
+    result.appendAttributedString(&styled(node.label(), &font, color));
     if !node.detail().is_empty() {
         let detail = format!("  {}", node.detail());
         let font = crate::ui::font(13.0, 0.0);
-        result.appendAttributedString(&styled(&detail, &font, &crate::theme::secondary()));
+        result.appendAttributedString(&styled(&detail, &font, &secondary));
     }
     Retained::into_super(result)
 }

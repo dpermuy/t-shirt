@@ -63,6 +63,20 @@ impl Rgb {
         )
     }
 
+    /// This color made brighter, with its hue kept for as long as it can be, until it has a
+    /// contrast of `wanted` with `background`.
+    fn brighter_on(self, background: Rgb, wanted: f64) -> Rgb {
+        let most = f64::from(self.0.max(self.1).max(self.2).max(1));
+        let scaled = |to: f64| {
+            let part = |part: u8| (f64::from(part) * to / most).round() as u8;
+            Rgb(part(self.0), part(self.1), part(self.2))
+        };
+        (most as u8..=255)
+            .map(|to| scaled(f64::from(to)))
+            .find(|color| color.contrast(background) >= wanted)
+            .unwrap_or_else(|| scaled(255.0).legible_on(background, wanted))
+    }
+
     /// How bright the color looks, from 0 for black to 1 for white.
     fn luminance(self) -> f64 {
         let linear = |part: u8| {
@@ -89,6 +103,9 @@ pub struct Colors {
 pub const LEGIBLE: f64 = 4.8;
 /// The least contrast that lines and other shapes that matter have: WCAG's 3:1.
 pub const VISIBLE: f64 = 3.0;
+/// The contrast of the shape behind the selected row where the accent is too dark to show. Not
+/// more, as the text on it has to stay legible.
+const SELECTED: f64 = 1.35;
 
 impl Colors {
     /// The color of text: the foreground, or, when that is too close to the background to read,
@@ -117,6 +134,44 @@ impl Colors {
     /// as far as it takes to stand out as much as WCAG asks of such things.
     pub fn accent_line(&self) -> Rgb {
         self.accent.legible_on(self.background, VISIBLE)
+    }
+
+    /// The color of the shape behind the selected row, and its opacity: the accent, let through.
+    /// Where that all but disappears into a dark background, as a dark accent does, it is the
+    /// accent made brighter instead, or the background, if the accent is darker still.
+    pub fn selection(&self) -> (Rgb, f64) {
+        const ALPHA: f64 = 0.3;
+        if !self.hides_selection() {
+            return (self.accent, ALPHA);
+        }
+        let color = match self.accent.luminance() > self.background.luminance() {
+            true => self.accent,
+            false => self.background,
+        };
+        (color.brighter_on(self.background, SELECTED), 1.0)
+    }
+
+    /// The color of a line around the selected row, where its shape alone says too little.
+    pub fn selection_line(&self) -> Option<Rgb> {
+        self.hides_selection()
+            .then(|| self.selection().0.legible_on(self.background, VISIBLE))
+    }
+
+    /// The color of text on the selected row, where that is not the color of other text: the
+    /// text, moved as far as it takes to stay legible on a shape made brighter.
+    pub fn selection_text(&self) -> Option<Rgb> {
+        let text = self.text();
+        let (shape, _) = self.selection();
+        (self.hides_selection() && text.contrast(shape) < LEGIBLE)
+            .then(|| text.legible_on(shape, LEGIBLE))
+    }
+
+    /// Whether the accent, let through, cannot be told from a dark background.
+    fn hides_selection(&self) -> bool {
+        let is_dark = Rgb(255, 255, 255).contrast(self.background)
+            > Rgb(0, 0, 0).contrast(self.background);
+        let shape = self.accent.over(self.background, 0.3);
+        is_dark && shape.contrast(self.background) < 1.1
     }
 
     /// Whether the theme has light text on a darker background, so that system controls
@@ -343,6 +398,31 @@ mod tests {
         assert_eq!(warm_clay.text_alpha(0.65), 0.65);
     }
 
+
+    #[test]
+    fn selection_shows_in_every_theme() {
+        for (name, _) in THEMES {
+            let colors = Colors::named(name).unwrap();
+            let (color, alpha) = colors.selection();
+            let shape = color.over(colors.background, alpha);
+            let contrast = shape.contrast(colors.background);
+            assert!(contrast >= 1.1, "{name}: {contrast:.2}");
+            // Only the themes whose accent does not show get another color.
+            let is_changed = ["Violette", "Dakota"].contains(name);
+            assert_eq!((color, alpha) != (colors.accent, 0.3), is_changed, "{name}");
+            assert_eq!(colors.selection_line().is_some(), is_changed, "{name}");
+        }
+        // Red on the brighter blue needs to be lighter, but green on purple does not.
+        let violette = Colors::named("Violette").unwrap();
+        let text = violette.selection_text().unwrap();
+        assert!(text.contrast(violette.selection().0) >= LEGIBLE);
+        assert_eq!(Colors::named("Dakota").unwrap().selection_text(), None);
+        // Still Violette's blue, and Dakota's purple.
+        let (blue, _) = Colors::named("Violette").unwrap().selection();
+        assert!(blue.0 == 0 && blue.1 == 0 && blue.2 >= 0x7a, "{blue:?}");
+        let (purple, _) = Colors::named("Dakota").unwrap().selection();
+        assert!(purple.2 > purple.0 && purple.0 > purple.1, "{purple:?}");
+    }
 
     #[test]
     fn uses_the_accent_where_it_stands_out_enough() {

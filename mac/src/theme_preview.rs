@@ -78,7 +78,10 @@ fn draw_window(frame: NSRect, look: Look, is_large: bool) {
     let text = pick(Colors::text, NSColor::labelColor());
     let accent = pick(Colors::accent_line, NSColor::controlAccentColor());
     let accent_text = pick(Colors::accent_text, NSColor::controlAccentColor());
-    let selection = pick(|c| c.accent, NSColor::controlAccentColor()).colorWithAlphaComponent(0.3);
+    let selection = match colors.map(|colors| colors.selection()) {
+        Some((color, alpha)) => ns_color(color, alpha),
+        None => NSColor::controlAccentColor().colorWithAlphaComponent(0.3),
+    };
     let (x, y) = (frame.origin.x, frame.origin.y);
     let NSSize { width, height } = frame.size;
     let radius = if is_large { 11.0 } else { 6.0 };

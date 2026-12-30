@@ -166,9 +166,36 @@ part!(
 part!(
     /// The shape behind the selected row.
     selection,
-    |colors| ns_color(colors.accent, 0.3),
+    |colors| {
+        let (color, alpha) = colors.selection();
+        ns_color(color, alpha)
+    },
     // The system's accent, as the themes use theirs.
     || NSColor::controlAccentColor().colorWithAlphaComponent(0.3)
+);
+part!(
+    /// The line around the selected row, in themes whose accent is too dark to show without it.
+    selection_line,
+    |colors| match colors.selection_line() {
+        Some(color) => ns_color(color, 1.0),
+        None => NSColor::clearColor(),
+    },
+    NSColor::clearColor
+);
+part!(
+    /// Text on the selected row.
+    selection_text,
+    |colors| ns_color(colors.selection_text().unwrap_or(colors.text()), 1.0),
+    NSColor::labelColor
+);
+part!(
+    /// Text and symbols on the selected row that say less.
+    selection_secondary,
+    |colors| match colors.selection_text() {
+        Some(color) => ns_color(color, 1.0),
+        None => ns_color(colors.text(), colors.text_alpha(0.65)),
+    },
+    || NSColor::labelColor().colorWithAlphaComponent(0.66)
 );
 part!(
     /// The surface behind things that belong together, just apart from the page.
