@@ -27,8 +27,8 @@ use objc2_foundation::{NSBundle, NSString, ns_string};
 use crate::app::App;
 use crate::{run_loop, ui};
 
-/// The website of T-Shirt's maker.
-const WEBSITE: &str = "dylanpermuy.com";
+/// Where to write to about T-Shirt.
+const SUPPORT: &str = "support@trytshirt.app";
 /// T-Shirt's own website.
 const SITE: &str = "https://trytshirt.app";
 
@@ -81,7 +81,7 @@ fn info(key: &str) -> Option<String> {
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
 /// Show the About window: the icon, name and version, when this version was released, and where
-/// to find its maker, the policies and the licenses.
+/// to write to, the policies and the licenses.
 pub fn show_about(mtm: MainThreadMarker) {
     use objc2_app_kit::{
         NSAboutPanelOptionCredits, NSFont, NSFontAttributeName, NSLinkAttributeName,
@@ -95,7 +95,7 @@ pub fn show_about(mtm: MainThreadMarker) {
         (None, _) => String::new(),
     };
     let mut links = vec![
-        (WEBSITE, format!("https://{WEBSITE}")),
+        (SUPPORT, format!("mailto:{SUPPORT}")),
         ("Privacy Policy", site("privacy")),
         ("Terms", site("terms")),
     ];
