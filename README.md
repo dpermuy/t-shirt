@@ -179,6 +179,13 @@ cargo test -p t-shirt
 
 To drive the real app, build it with `--features automation` and write commands to its standard input, such as `open https://example.com`, `key main+t` or `shot /tmp/picture.png`. All of them are in `mac/src/automation.rs`.
 
+That build can also be attacked by a page that claims to be another site to get at its saved passwords:
+
+```sh
+cargo build -p t-shirt --features automation
+mac/tests/attack_page.py target/debug/t-shirt
+```
+
 ### History
 
 T-Shirt began on Servo, in a fork of its repository, and moved to WebKit because WebKit plays video, scrolls and handles today's sites better. Then it moved here, with the history of its own code. Its releases there were numbered 0.1.0 (1) to 0.1.0 (17); the numbers went on here up to 0.1.0 (19), before 1.0.0.
