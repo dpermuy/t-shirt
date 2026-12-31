@@ -4,3 +4,17 @@
 # Design review reports, kept on this Mac.
 /.unslop-anything/
 /site/fonts/
+
+# Notes and plans for Claude and other coding agents, kept on this Mac.
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+GEMINI.md
+MEMORY.md
+.claude/
+.superpowers/
+/docs/plans/
+/docs/superpowers/
+/docs/specs/*
+# SECURITY.md sends people to this one.
+!/docs/specs/2026-12-27-account-sync-design.md

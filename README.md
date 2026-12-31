@@ -164,7 +164,7 @@ A new certificate makes macOS take the next release for a new app once, so keep 
 | `mac` | The app. `app.rs` owns everything, `window.rs` is a browser window, `sidebar.rs` and `cell.rs` are its rows, `engine.rs` wraps `WKWebView`, `page_view.rs` holds it, and `delegate.rs` is what pages report. `updater.rs` installs new releases, which `core/src/update.rs` picks. |
 | `server` | The sync server: a Supabase project's tables and rules, and the tests. See [server/README.md](server/README.md). |
 | `site` | The website, which is published whenever it changes on `main`. `docs/readme/media.sh` draws its clips and the animation on this page. |
-| `docs` | The design, in [docs/specs/2026-12-16-tee-browser-design.md](docs/specs/2026-12-16-tee-browser-design.md), and the pictures on this page. |
+| `docs` | [How sync works](docs/specs/2026-12-27-account-sync-design.md) and protects what it carries, and the pictures on this page. |
 
 `engine.rs` turns WebKit's delegate calls into `Event`s for `delegate.rs`. WebKit calls the app while it is busy, so `delegate.rs` puts its work off with `defer`, as explained in `mac/src/run_loop.rs`. When WebKit waits for an answer, such as to a dialog, it gets a `Reply`, which answers on its own if it is dropped.
 
