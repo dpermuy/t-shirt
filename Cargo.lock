@@ -1173,7 +1173,7 @@ dependencies = [
 
 [[package]]
 name = "linktree"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "adblock",
  "aes-gcm",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "t-shirt"
-version = "1.4.1"
+version = "1.4.2"
 dependencies = [
  "block2",
  "core-foundation",
