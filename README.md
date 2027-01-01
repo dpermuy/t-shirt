@@ -63,7 +63,7 @@ Every shortcut can be changed in Settings.
   - Private windows keep nothing.
 - **Notes beside your pages.** Notes support bold, italic, struck-out text, bullets and to-do lists, and live in the tree with the pages they belong to.
 - **The same on all your Macs.** Log in under Settings, Sync, and choose what to sync: Tees, bookmarks, passwords, themes and settings. Everything is encrypted on your Mac before it is sent. Everything else works without an account.
-- **Looks how you like it.** Pick one of 20 themes, or make your own and save them by name, and let the desktop show through.
+- **Looks how you like it.** Pick one of 21 themes, or make your own and save them by name, and let the desktop show through.
 - **Copies what you select.** Select text on a page or in a note, and it is on the clipboard. You can turn this off in Settings.
 - **Brings your things with you.** Import bookmarks from Safari, Chrome, Firefox, Edge, Brave and Arc, and passwords exported from the Passwords app, Safari, Chrome or Firefox.
 
@@ -185,6 +185,8 @@ That build can also be attacked by a page that claims to be another site to get 
 cargo build -p t-shirt --features automation
 mac/tests/attack_page.py target/debug/t-shirt
 ```
+
+And `mac/tests/theme_restart.py target/debug/t-shirt` checks that a see-through theme keeps its colors when the app starts again.
 
 ### History
 

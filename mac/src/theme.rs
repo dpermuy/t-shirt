@@ -111,6 +111,14 @@ part!(
     |colors| ns_color(colors.background, 1.0),
     NSColor::windowBackgroundColor
 );
+/// What [`background`] is now, and `opacity` of it. It does not follow the theme.
+pub fn background_with(opacity: f64) -> Retained<NSColor> {
+    match CURRENT.get() {
+        Some(colors) => ns_color(colors.background, opacity),
+        None => NSColor::windowBackgroundColor().colorWithAlphaComponent(opacity),
+    }
+}
+
 part!(
     /// Text and symbols, legible on the background whatever the theme.
     foreground,

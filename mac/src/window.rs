@@ -699,12 +699,15 @@ impl BrowserWindow {
     /// Let as much of what is behind the window through as the settings say. With no theme, the
     /// sidebar is as see-through as macOS makes it.
     pub fn set_transparency(&self, settings: &linktree::Settings) {
+        // The color is see-through and not the view: AppKit does not draw a view in a material that
+        // is see-through before its window first shows, until it was hidden once.
+        let see_through = crate::theme::background_with(settings.opacity());
         for fill in &self.theme_fills {
-            fill.setAlphaValue(settings.opacity());
+            fill.setFillColor(&see_through);
         }
         if self.is_sidebar_solid() {
             // The page is right behind it.
-            self.theme_fills[0].setAlphaValue(1.0);
+            self.theme_fills[0].setFillColor(&crate::theme::background());
             self.theme_fills[0].setHidden(false);
         } else {
             self.theme_fills[0].setHidden(settings.theme_colors().is_none());
