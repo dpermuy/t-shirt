@@ -218,6 +218,8 @@ pub const THEMES: &[(&str, [&str; 3])] = &[
     ("Dakota", ["#18013C", "#B9FD4F", "#000000"]),
     ("Caroline", ["#80271B", "#D0CCDB", "#F4EDF0"]),
     ("Blake", ["#6A4F3A", "#8EFC5B", "#EB489E"]),
+    // For the night: little light, and hardly any of it blue.
+    ("Amber", ["#1F1510", "#DDB07C", "#D98032"]),
 ];
 
 impl Colors {
@@ -332,7 +334,7 @@ mod tests {
 
     #[test]
     fn has_the_themes_of_the_list() {
-        assert_eq!(THEMES.len(), 20);
+        assert_eq!(THEMES.len(), 21);
         assert_eq!(THEMES[0], ("Warm Clay", ["#442f29", "#e7e0de", "#7ebab5"]));
         assert_eq!(THEMES[19], ("Blake", ["#6A4F3A", "#8EFC5B", "#EB489E"]));
         assert!(Colors::named("Cameron").is_some());

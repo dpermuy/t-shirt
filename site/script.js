@@ -24,6 +24,7 @@ const THEMES = [
   ["Dakota", "#18013c", "#b9fd4f", "#000000"],
   ["Caroline", "#80271b", "#d0ccdb", "#f4edf0"],
   ["Blake", "#6a4f3a", "#8efc5b", "#eb489e"],
+  ["Amber", "#1f1510", "#ddb07c", "#d98032"],
 ];
 const parts = (hex) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
 const hex = (color) => "#" + color.map((part) => Math.round(part).toString(16).padStart(2, "0")).join("");
@@ -47,7 +48,8 @@ function colorsOf([name, ...colors]) {
   const [page, text, accent] = colors.map(parts);
   const words = legible(text, page, 7);
   return {
-    page, text: words, accent: legible(accent, page, 1.6),
+    // Large text keeps the theme's own color, as in the app, which tells Robbie from Green.
+    page, text: words, display: legible(text, page, 1.8), accent: legible(accent, page, 1.6),
     side: name === "Default" ? parts("#282828") : mix(page, words, 0.045),
     link: legible(accent, page, 5),
   };
@@ -80,7 +82,7 @@ addEventListener("DOMContentLoaded", () => {
     const button = document.createElement("button"), colors = colorsOf(theme);
     button.type = "button";
     button.title = button.ariaLabel = theme[0];
-    for (const [key, color] of [["--a", colors.page], ["--b", colors.text], ["--c", colors.link]]) button.style.setProperty(key, hex(color));
+    for (const [key, color] of [["--a", colors.page], ["--b", colors.display], ["--c", colors.link]]) button.style.setProperty(key, hex(color));
     button.addEventListener("click", () => {
       wear(theme[0]);
       try { localStorage.theme = theme[0]; } catch { /* Then it is only for this visit. */ }
