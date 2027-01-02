@@ -73,7 +73,7 @@ pub fn parse_address(input: &str, engine: &SearchEngine) -> Option<Url> {
     if input.is_empty() {
         return None;
     }
-    if input.starts_with('/') &&
+    if is_path(input) &&
         let Ok(url) = Url::from_file_path(input)
     {
         return Some(url);
@@ -97,6 +97,17 @@ pub fn parse_address(input: &str, engine: &SearchEngine) -> Option<Url> {
     match looks_like_host(input) {
         Some(url) => Some(url),
         None => Some(engine.search(input)),
+    }
+}
+
+/// Whether this is the whole path of a file, as this system writes them.
+fn is_path(input: &str) -> bool {
+    match cfg!(windows) {
+        true => matches!(
+            input.as_bytes(),
+            [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic()
+        ),
+        false => input.starts_with('/'),
     }
 }
 
@@ -303,8 +314,22 @@ mod tests {
             ("8.8.8.8", "https://8.8.8.8/"),
             ("münchen.de", "https://xn--mnchen-3ya.de/"),
             ("about:blank", "about:blank"),
-            ("/tmp/a.html", "file:///tmp/a.html"),
         ] {
+            assert_eq!(parse(input).as_deref(), Some(expected), "{input}");
+        }
+    }
+
+    #[test]
+    fn opens_files() {
+        #[cfg(not(windows))]
+        let files = [("/tmp/a.html", "file:///tmp/a.html")];
+        #[cfg(windows)]
+        let files = [
+            (r"C:\pages\a b.html", "file:///C:/pages/a%20b.html"),
+            ("C:/pages/a.html", "file:///C:/pages/a.html"),
+            (r"c:\a.html", "file:///C:/a.html"),
+        ];
+        for (input, expected) in files {
             assert_eq!(parse(input).as_deref(), Some(expected), "{input}");
         }
     }

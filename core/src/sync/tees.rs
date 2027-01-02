@@ -197,20 +197,25 @@ fn fill(
     from: usize,
     to: usize,
 ) {
-    if from == to {
-        return;
+    // A list of what is left instead of calls within calls, as thousands of those at an end would
+    // need more stack than Windows gives.
+    let mut left = vec![(from, to)];
+    while let Some((from, to)) = left.pop() {
+        if from == to {
+            continue;
+        }
+        let low = from.checked_sub(1).and_then(|index| result[index].clone());
+        let high = result.get(to).cloned().flatten();
+        // At an end they count up or down. Between two, halving keeps them short.
+        let index = match (&low, &high) {
+            (_, None) => from,
+            (None, _) => to - 1,
+            _ => (from + to) / 2,
+        };
+        result[index] = Some(between(low.as_deref(), high.as_deref(), &rows[index].0));
+        left.push((index + 1, to));
+        left.push((from, index));
     }
-    let low = from.checked_sub(1).and_then(|index| result[index].clone());
-    let high = result.get(to).cloned().flatten();
-    // At an end they count up or down. Between two, halving keeps them short.
-    let index = match (&low, &high) {
-        (_, None) => from,
-        (None, _) => to - 1,
-        _ => (from + to) / 2,
-    };
-    result[index] = Some(between(low.as_deref(), high.as_deref(), &rows[index].0));
-    fill(rows, result, from, index);
-    fill(rows, result, index + 1, to);
 }
 
 // From the sidebar to items.
@@ -774,6 +779,26 @@ mod tests {
         assert!(doubled.is_sorted_by(|a, b| a < b), "{doubled:?}");
         let odd = orders(&rows(&["b0", "?", ""]));
         assert!(odd.is_sorted_by(|a, b| a < b), "{odd:?}");
+    }
+
+    /// Windows gives the main thread of an app 1 MB of stack, an eighth of what a Mac does.
+    #[test]
+    fn many_rows_need_little_stack() {
+        let many = |before: &[&str], after: &[&str]| {
+            let new = [""; 5000];
+            let rows = rows(&[before, &new, after].concat());
+            let found = std::thread::Builder::new()
+                .stack_size(256 * 1024)
+                .spawn(move || orders(&rows))
+                .unwrap()
+                .join()
+                .unwrap();
+            assert!(found.is_sorted_by(|a, b| a < b));
+        };
+        many(&[], &[]);
+        many(&["i1"], &[]);
+        many(&[], &["i1"]);
+        many(&["i1"], &["i2"]);
     }
 
     #[test]

@@ -1,0 +1,26 @@
+# Tests the part of T-Shirt that all systems share. GitHub's own computers run it, so that changes
+# from anybody can be tested without reaching the owner's Mac.
+name: Core
+
+on:
+  push:
+    branches: ["main", "testing"]
+    paths: ["core/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/core.yml"]
+  pull_request:
+    paths: ["core/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/core.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --package linktree
+      - run: cargo clippy --locked --package linktree --all-targets
